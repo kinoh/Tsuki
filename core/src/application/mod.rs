@@ -10,7 +10,6 @@ pub mod improve_service;
 pub mod module_bootstrap;
 pub mod pipeline_service;
 pub mod router_symbolization_service;
-pub mod scheduler_notice_service;
 pub mod scheduler_service;
 pub mod skill_admin_service;
 pub mod state_record_admin_service;

@@ -2,6 +2,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::app_state::AppState;
 use crate::application::debug_service::{self, PersistedIngress};
+use crate::event::Event;
+use crate::input_ingress::RouterInput;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PipelineIngressOutcome {
@@ -77,4 +79,56 @@ pub(crate) async fn handle_input(
         pipeline_started.elapsed().as_millis(),
     );
     Ok(outcome)
+}
+
+pub(crate) async fn handle_scheduler_notice(
+    event: Event,
+    state: &AppState,
+) -> Result<PipelineIngressOutcome, String> {
+    if event.source != "scheduler"
+        || !event.meta.tags.iter().any(|tag| tag == "scheduler.notice")
+        || !event.meta.tags.iter().any(|tag| tag == "input")
+        || !event
+            .meta
+            .tags
+            .iter()
+            .any(|tag| tag == "type:scheduler_notice")
+    {
+        return Err(format!(
+            "scheduler notice event contract mismatch: event_id={}",
+            event.event_id
+        ));
+    }
+    let text = event
+        .payload
+        .get("text")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "scheduler notice event text is required: event_id={}",
+                event.event_id
+            )
+        })?
+        .to_string();
+    let persisted = debug_service::persist_eligible_input(
+        event,
+        RouterInput::from_text("scheduler_notice", text),
+        state,
+    )
+    .await?;
+    match persisted {
+        PersistedIngress::EligibleInput {
+            event_id,
+            execution_id,
+            ..
+        } => Ok(PipelineIngressOutcome::Enqueued {
+            event_id,
+            execution_id,
+        }),
+        PersistedIngress::RecordedOnly { event_id } => Err(format!(
+            "scheduler notice was recorded without durable execution: event_id={event_id}"
+        )),
+    }
 }

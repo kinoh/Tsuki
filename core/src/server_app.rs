@@ -497,8 +497,6 @@ pub(crate) async fn run_server() {
     )
     .await
     .expect("failed to start scheduler");
-    crate::application::scheduler_notice_service::start_notice_consumer(state.clone());
-
     let admin_router = Router::new()
         .route("/styles/{name}", get(debug_style))
         .route("/prompts", get(debug_ui))

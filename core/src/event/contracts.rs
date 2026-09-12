@@ -185,7 +185,11 @@ pub(crate) fn scheduler_notice(payload: Value) -> Event {
         "scheduler",
         "text",
         payload,
-        vec!["scheduler.notice".to_string()],
+        vec![
+            "scheduler.notice".to_string(),
+            "input".to_string(),
+            "type:scheduler_notice".to_string(),
+        ],
     )
 }
 
@@ -224,4 +228,25 @@ pub(crate) fn tool_observation(
             format!("outcome:{}", outcome),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::scheduler_notice;
+
+    #[test]
+    fn scheduler_notice_is_a_runtime_input_event() {
+        let event = scheduler_notice(json!({"text": "scheduled check"}));
+
+        assert_eq!(event.source, "scheduler");
+        assert!(event.meta.tags.iter().any(|tag| tag == "scheduler.notice"));
+        assert!(event.meta.tags.iter().any(|tag| tag == "input"));
+        assert!(event
+            .meta
+            .tags
+            .iter()
+            .any(|tag| tag == "type:scheduler_notice"));
+    }
 }

@@ -83,27 +83,35 @@ pub(crate) async fn persist_ingress(
             } else {
                 emit_input_text(source, input.kind.as_str(), display_text.as_str())
             };
-            let event_id = input_event.event_id.clone();
-            let config = capture_runtime_execution_config(state).await?;
-            let enqueue_request = RuntimeExecutionEnqueueRequest::new_now()?;
-            let persisted = persist_runtime_input(
-                &ExecutionStore::new(state.services.db.clone()),
-                &input_event,
-                &input,
-                &config,
-                enqueue_request,
-            )
-            .await?;
-            publish_and_project_persisted_event(state, input_event).await;
-            wake_runtime_execution_worker();
-
-            Ok(PersistedIngress::EligibleInput {
-                input,
-                event_id,
-                execution_id: persisted.execution.execution_id,
-            })
+            persist_eligible_input(input_event, input, state).await
         }
     }
+}
+
+pub(crate) async fn persist_eligible_input(
+    input_event: crate::event::Event,
+    input: RouterInput,
+    state: &AppState,
+) -> Result<PersistedIngress, String> {
+    let event_id = input_event.event_id.clone();
+    let config = capture_runtime_execution_config(state).await?;
+    let enqueue_request = RuntimeExecutionEnqueueRequest::new_now()?;
+    let persisted = persist_runtime_input(
+        &ExecutionStore::new(state.services.db.clone()),
+        &input_event,
+        &input,
+        &config,
+        enqueue_request,
+    )
+    .await?;
+    publish_and_project_persisted_event(state, input_event).await;
+    wake_runtime_execution_worker();
+
+    Ok(PersistedIngress::EligibleInput {
+        input,
+        event_id,
+        execution_id: persisted.execution.execution_id,
+    })
 }
 
 fn parse_input_message(raw: &str) -> Result<ParsedIngress, &'static str> {

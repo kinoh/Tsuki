@@ -1,5 +1,6 @@
 use crate::app_state::AppState;
 use crate::application::event_service::record_event;
+use crate::application::pipeline_service::{self, PipelineIngressOutcome};
 use crate::clock::now_iso8601;
 use crate::config::SchedulerConfig;
 use crate::event::contracts::{named_trigger, scheduler_fired, scheduler_notice};
@@ -205,15 +206,30 @@ async fn emit_scheduler_notice(
     scheduled_at: &str,
 ) -> Result<(), String> {
     let action_json = serde_json::to_value(action).map_err(|err| err.to_string())?;
+    let input_text = scheduler_notice_input_text(schedule_id, scheduled_at, &action_json);
     let notice_event = scheduler_notice(json!({
         "schedule_id": schedule_id,
         "scheduled_at": scheduled_at,
         "noticed_at": now_iso8601(),
         "action": action_json,
+        "text": input_text,
     }));
-    record_event(state, notice_event)
-        .await
-        .map_err(|err| err.to_string())?;
+    let (notice_event_id, execution_id) =
+        match pipeline_service::handle_scheduler_notice(notice_event, state).await? {
+            PipelineIngressOutcome::Enqueued {
+                event_id,
+                execution_id,
+            } => (event_id, execution_id),
+            PipelineIngressOutcome::RecordedOnly { event_id } => {
+                return Err(format!(
+                    "scheduler notice did not enqueue durable execution: event_id={event_id}"
+                ));
+            }
+        };
+    println!(
+        "SCHEDULER_NOTICE_ENQUEUED schedule_id={} scheduled_at={} event_id={} execution_id={}",
+        schedule_id, scheduled_at, notice_event_id, execution_id
+    );
 
     let fired_event = scheduler_fired(
         json!({
@@ -229,4 +245,19 @@ async fn emit_scheduler_notice(
         .await
         .map_err(|err| err.to_string())?;
     Ok(())
+}
+
+fn scheduler_notice_input_text(
+    schedule_id: &str,
+    scheduled_at: &str,
+    action: &serde_json::Value,
+) -> String {
+    let action_kind = action
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
+    format!(
+        "scheduler notice: schedule_id={} scheduled_at={} action.kind={} action={}",
+        schedule_id, scheduled_at, action_kind, action
+    )
 }

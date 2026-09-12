@@ -1,7 +1,7 @@
 # Event Execution Workbench Status
 
-Updated: 2026-09-12T18:30:00+09:00
-State: durable runtime execution is committed; component experiments and projection repair are assigned in parallel while orchestrator integrates server lifecycle and embedding accounting.
+Updated: 2026-09-12T18:45:00+09:00
+State: durable runtime execution is committed; component experiments and projection repair are active in parallel while orchestrator integrates direct scheduler ingress, server lifecycle, and embedding accounting.
 Owner: `tsuki-event-orch`, independent `gpt-5.6-sol` orchestrator in Herdr `w4:p6`.
 Brief: [brief.md](brief.md).
 Repository: `/home/kino/src/tsuki`, branch `main`, initial HEAD `dbae0ea`.
@@ -49,6 +49,7 @@ Initial uncommitted changes: none.
 - Runtime worker handoff is complete: its final offline check passed, focused execution-store/application tests passed 15/15, 9/9, 24/24, 8/8, and 3/3, scoped Rustfmt passed, and the full shared-tree diff check passed. The orchestrator is independently reviewing and rerunning proportional checks before committing only the recorded runtime paths.
 - Orchestrator integration verification ran `env CARGO_HOME=/tmp/tsuki-event-workbench-cargo-home CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target cargo test --bin tsuki-core-rust --offline --no-fail-fast` from `core/`: 130 passed, 0 failed. No provider, graph, server, production service, or repository-local ignored output was used. The only `unused_must_use` is the known scheduler-notice ingress result, which remains an orchestrator-owned lifecycle fix; runtime execution APIs remain dead-code warnings until that wiring lands.
 - Interruption audit: an attempt to send `Ctrl+C` to `tsuki-event-store` (`w4:p5`) was denied by automatic review. A later rendered transcript contains a `Ran ...` block with no output, but neither successful key delivery nor any affected foreground operation was independently verified; both remain unknown. Read-only pane evidence establishes that the nested handoff returned, the worker subsequently ran its final Git/Rust/Cargo checks, wrote the complete durable record, and reached Herdr `done`; no implementation/test process interruption or lost artifact is visible. No further interruption investigation or operation will be attempted.
+- Scheduler notices now enter the same atomic canonical-event/execution/source-reference path directly from the Scheduler module. The lossy broadcast consumer and its discarded pipeline `Result` were removed; the canonical `scheduler.notice` is itself the runtime input. Offline scheduler-contract/runtime-snapshot tests passed 3/3, the existing runtime execution tests passed 9/9 after the change, and the integrated main-binary unit suite passed 132/132 with no `unused_must_use` warning.
 - `rustfmt --edition 2021 --check core/src/application/event_service.rs` and formatting of the other changed Rust files succeeded; `git diff --check` succeeded before both implementation commits.
 - Initial focused Rust test preparation found the pinned `rmcp` Git dependency absent from the local Cargo cache. The director clarified that pinned dependency downloads are authorized while offline verification still forbids live provider/production-service calls. `env CARGO_HOME=/tmp/tsuki-event-workbench-cargo-home CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target cargo fetch --locked` then completed successfully with escalation. Focused/full compilation waits for the two active workers to reach coherent checkpoints so their shared-worktree partial edits are not mistaken for integration failures.
 
@@ -57,5 +58,6 @@ Initial uncommitted changes: none.
 - Durable persistence was serialized as `fbebd54 feat: add durable execution persistence`, including the director-only continuation amendment and final 11/11 focused-test evidence.
 - Provider request budgeting was serialized as `45c0590 feat: enforce provider request budgets` without staging runtime/API work in progress.
 - Durable runtime execution was serialized as `41ccce9 feat: process events through durable executions` without the unrelated component-experiment record or static UI drafts.
+- Serialize the verified direct scheduler-ingress increment with its same-day event-contract documentation.
 - Wire atomic ingress to durable runtime claims, restart recovery, explicit terminal outcomes, component inspection records, source/consumed/produced references, and projection repair state.
 - Complete persisted execution/component APIs, Web UI save/import/run/compare flows, experiment capability isolation, embedding accounting, API/design/ADR documentation, and full offline verification. The initial component milestone is not the terminal state.

@@ -26,6 +26,13 @@ canonical event + pending runtime execution + source event reference
 After commit, the event may be broadcast and projected. Failure before commit publishes nothing.
 Projection failure does not roll back canonical history; it produces visible repair state.
 
+WebSocket input and scheduler notice input use this same ingress transaction. The Scheduler module
+owns production of `scheduler.notice`; application orchestration consumes it as a runtime source
+event. The event is tagged `scheduler.notice`, `input`, and `type:scheduler_notice`, and the pending
+execution points directly to that canonical event. `scheduler.fired` remains a separate scheduler
+audit fact. A broadcast subscriber must not create a second scheduler input or control whether the
+notice is processed.
+
 A processor claims pending work, records consumed history references in their exact order, and
 executes the shared component contracts. Terminal states are:
 
@@ -97,3 +104,7 @@ The admin API lists executions globally or through an explicit event reference a
 with component calls, event references, per-call usage, and projection state. Resolving a
 `completion_unknown` execution is an explicit state-changing operator action. Rerunning one saved
 component creates an experiment; it does not silently rerun upstream components.
+
+## Compatibility Impact
+
+breaking-by-default (no compatibility layer)

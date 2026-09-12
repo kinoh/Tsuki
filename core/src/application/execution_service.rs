@@ -965,7 +965,7 @@ fn validate_runtime_input_snapshot(input: &RuntimeExecutionInput) -> Result<(), 
         return Err("persisted media input is not normalized".to_string());
     }
     let expected_source = if router_input.kind == "scheduler_notice" {
-        "system"
+        "scheduler"
     } else {
         "user"
     };
@@ -990,19 +990,25 @@ fn validate_runtime_input_snapshot(input: &RuntimeExecutionInput) -> Result<(), 
     {
         return Err("source event input tags do not match the typed input".to_string());
     }
-    let expected_payload = if router_input.has_media() || router_input.kind == "sensory" {
-        router_input.event_payload()
+    let display_text = router_input.display_text();
+    let payload_matches = if router_input.kind == "scheduler_notice" {
+        input
+            .source_event
+            .payload
+            .get("text")
+            .and_then(Value::as_str)
+            == Some(display_text.as_str())
+    } else if router_input.has_media() || router_input.kind == "sensory" {
+        input.source_event.payload == router_input.event_payload()
     } else {
-        json!({"text": router_input.display_text()})
+        input.source_event.payload == json!({"text": display_text})
     };
     let expected_modality = if router_input.has_media() || router_input.kind == "sensory" {
         "sensory"
     } else {
         "text"
     };
-    if input.source_event.modality != expected_modality
-        || input.source_event.payload != expected_payload
-    {
+    if input.source_event.modality != expected_modality || !payload_matches {
         return Err("source event modality or payload differs from the typed input".to_string());
     }
     Ok(())
@@ -1250,6 +1256,27 @@ mod tests {
             json!({"text": "hello"}),
             vec!["input".to_string(), "type:message".to_string()],
         )
+    }
+
+    #[test]
+    fn scheduler_notice_snapshot_accepts_the_same_canonical_event_as_its_source() {
+        let source_event = crate::event::contracts::scheduler_notice(json!({
+            "schedule_id": "morning-check",
+            "scheduled_at": "2026-09-12T09:00:00Z",
+            "action": {"kind": "emit_message", "message": "check in"},
+            "text": "scheduler notice: morning-check",
+        }));
+        let input = RuntimeExecutionInput {
+            source_event,
+            input: RuntimeInputSnapshot {
+                kind: "scheduler_notice".to_string(),
+                text: "scheduler notice: morning-check".to_string(),
+                images: Vec::new(),
+                audio: Vec::new(),
+            },
+        };
+
+        validate_runtime_input_snapshot(&input).expect("scheduler input contract must validate");
     }
 
     fn test_config() -> RuntimeExecutionConfig {
