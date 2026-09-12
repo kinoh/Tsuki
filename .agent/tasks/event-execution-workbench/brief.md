@@ -4,7 +4,7 @@ Updated: 2026-09-12T15:30:00+09:00
 Director: user-facing Astra session in Herdr pane `w4:p2`.
 Repository: `/home/kino/src/tsuki`, branch `main`.
 Initial HEAD: `dbae0ea`; initial worktree was clean.
-Assigned execution role: independent `gpt-5.6-sol` orchestrator.
+Assigned execution role: user-facing Astra directly leads implementation and integration; only explicitly bounded Terra/Luna workers are delegated (user revision below).
 
 ## User Requirements and Authorization
 
@@ -83,8 +83,8 @@ Clarification after the first test preparation check: fetching the repository's 
 - Do not install into system Python. Do not stop existing processes or interfere with occupied ports. Do not restore any existing database or launch repository integration tasks that restore snapshots.
 - Production rollout is CI/CD only. Local implementation completion does not authorize a push/deploy. Verify relevant workflow/build/config propagation and docs as part of delivery.
 - Use `apply_patch` for edits. No destructive Git commands. No built-in subagents.
-- Delegation: follow `/home/kino/.codex/skills/agent-coordination/SKILL.md` with orchestrator role; use independent Herdr sessions and explicit models, same repository/cwd and sibling panes. No inherited/resumed conversations. Read task-state and Herdr skill before controlling panes. You own orchestration and may create bounded workers according to those instructions.
-- The director handles scope and user dialogue; complete routine design choices, integration, tests, and commits autonomously. Do not ask routine progress approval. Report scope blockers explicitly.
+- Delegation: follow `/home/kino/.codex/skills/agent-coordination/SKILL.md` with the user-directed hierarchy override below: main Astra leads directly, independent Terra/Luna workers receive bounded assignments. Use Herdr, explicit models, same repository/cwd, and sibling panes. No inherited/resumed conversations or further worker delegation. Read task-state and Herdr skill before controlling panes.
+- Main Astra handles scope, technical decisions, integration, tests, commits and user dialogue. Workers own only their assigned files. Do not ask routine progress approval. Report scope blockers explicitly.
 
 ## Completion Criteria
 
@@ -97,13 +97,33 @@ Clarification after the first test preparation check: fetching the repository's 
 
 ## Implementation Order
 
-Fix persistence and isolation correctness first; deliver a complete Decision save/run/compare slice; extend the shared execution model across components, event management, cost accounting, memory observability, and UI; complete integration and regression verification. Sequence work to reduce conflict and maintain a usable intermediate state. The orchestrator determines bounded work items and concurrency.
+Fix persistence and isolation correctness first; deliver a complete Decision save/run/compare slice; extend the shared execution model across components, event management, cost accounting, memory observability, and UI; complete integration and regression verification. Main Astra determines bounded work items and concurrency and keeps file ownership disjoint.
 
 ## Open Requirement Questions
 
 None blocking implementation. Monetary pricing is deliberately not presumed: report observed tokens/calls and explicit budget units truthfully. Live paid/provider verification and production rollout are outside this authorization.
 
 ## Continuation
+
+### User-directed team replacement (2026-09-12)
+
+The user explicitly directed: "OrchestratorやSol agentを破棄。君が主導し、明確な切り分けられたタスクはterra/luna agentへ適切に委託せよ".
+This supersedes the earlier Sol orchestration hierarchy and continuation instruction. The main
+Astra session owns task decomposition, technical decisions, integration, verification, commits,
+and user dialogue directly. Delegate only bounded independent work to explicit
+`gpt-5.6-terra` or `gpt-5.6-luna` independent Herdr sessions; do not create another orchestrator.
+The existing Terra component worker may continue after its reporting destination is transferred.
+
+Retire only the task's two identified Sol agents, `tsuki-event-orch` (`w4:p6`) and
+`tsuki-event-store` (`w4:p5`), preserving all committed and uncommitted work. First request a
+cooperative handoff and no further code edits, Git operations, or delegation. Inspect pending
+commands and require ownership release before replacement. The user's explicit retirement
+instruction authorizes ending those agent sessions, not unrelated processes, panes, or services.
+Do not delete transcripts or repository artifacts. No additional feature scope is authorized by
+the team change. Avoid routine progress supervision and repeated verification; use concrete
+handoffs and perform useful local integration work while workers own independent files.
+
+The historical continuation notes below describe the superseded arrangement.
 
 The user explicitly said "continue" after the initial persistence/component implementation. The full assignment and authorization remain in force. Director inspection found the Sol orchestrator idle with a prior Codex usage-limit error; retry the same role/model and reconcile existing worker sessions and pending test results from durable records. Do not silently substitute a different orchestrator model or assume unfinished work is complete.
 

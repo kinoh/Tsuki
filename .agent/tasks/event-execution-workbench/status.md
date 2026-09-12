@@ -1,18 +1,107 @@
 # Event Execution Workbench Status
 
-Updated: 2026-09-12T18:48:56+09:00
-State: persisted Decision/contributor experiments are worker-complete and under server/API integration; projection repair is finishing focused verification; kind-isolated runtime recovery and lease-safe lifecycle integration are active.
-Owner: `tsuki-event-orch`, independent `gpt-5.6-sol` orchestrator in Herdr `w4:p6`.
+Updated: 2026-09-12T19:12:52+09:00
+State: main Astra leads directly after Sol retirement. Component work continues under Terra; disjoint Web UI and contract/example work is reassigned to Terra and Luna. Main owns backend integration and serialized verification/commits. Prior uncommitted work is preserved.
+Owner: main user-facing Astra session in Herdr `w4:p2`.
 Brief: [brief.md](brief.md).
 Repository: `/home/kino/src/tsuki`, branch `main`, initial HEAD `dbae0ea`.
 Initial uncommitted changes: none.
 
+## Sol Retirement Handoff (2026-09-12)
+
+This section supersedes the historical ownership statements below. Current `HEAD` is `21e7b75`.
+No path is staged. No implementation, formatting, test, staging, or commit command is running from
+`tsuki-event-orch`; its final read-only status/record/Herdr inspections completed successfully.
+Do not stop or interrupt any existing process or agent while reconciling this handoff.
+
+Ownership released directly to main Astra `w4:p2`:
+
+- Director-owned requirement change: `.agent/tasks/event-execution-workbench/brief.md`.
+- Overall handoff record: `.agent/tasks/event-execution-workbench/status.md`.
+- Main Astra concurrently created two untracked replacement assignments, not owned by either Sol
+  agent: `.agent/tasks/event-execution-workbench/work/contracts-and-examples-completion.md` assigns
+  the API/docs/fixture paths below to a pending Luna session, and
+  `.agent/tasks/event-execution-workbench/work/web-workbench-completion.md` assigns the static UI
+  paths below to a pending Terra session. Their records said pane/start confirmation was pending
+  when read. This Sol handoff releases the predecessor files for those assignments without
+  starting or directing either worker.
+- Completed Sol API work, uncommitted: `api-specs/openapi.yaml` and
+  `.agent/tasks/event-execution-workbench/work/api-contracts.md`. Its final offline evidence is
+  `yaml_ok 3.0.3 22 73`, `yaml_unique_keys_ok paths=22 schemas=73`,
+  `contract_ok paths=22 schemas=73 refs=resolved operation_ids=24`, passing JSON-schema examples,
+  and `execution_call_usage_contract_ok refs=resolved elapsed_nullable_nonnegative_int64
+  error_nullable_nonempty paths=22 schemas=73`; scoped diff/whitespace checks passed. The Sol worker
+  `tsuki-event-store` (`w4:p5`) was still writing its cooperative retirement handoff when last read;
+  no new source edit, test, staging, or commit was visible after those completed results.
+- Former orchestrator integration changes, all uncommitted:
+  `core/config.toml`, `core/src/app_state.rs`,
+  `core/src/application/component_experiment_service.rs`, `core/src/application/mod.rs`,
+  `core/src/config.rs`, `core/src/db.rs`, `core/src/debug_api.rs`,
+  `core/src/execution_store.rs`, `core/src/server_app.rs`, `core/static/debug_ui.html`,
+  `core/static/monitor_ui.html`, `docs/core/spec/execution-workbench.md`, new
+  `core/src/application/execution_lifecycle_service.rs`, and new
+  `core/tests/fixtures/component-experiments/{decision-input.json,decision-response.json}`.
+  These cover the in-progress lease-safe runtime drainer, persisted Decision/contributor and
+  projection-repair HTTP/UI assembly, provider-call timing/error persistence and migration,
+  Decision fixtures/docs, and UI save/import/run/compare work. None is represented as integrated or
+  fully verified.
+
+The existing bounded Terra worker `tsuki-component-lab` (`w4:p7`) retains only these uncommitted
+paths and now reports directly to main Astra `w4:p2`:
+`.agent/tasks/event-execution-workbench/work/isolated-components-and-embedding.md`,
+`core/src/application/thought_process_service.rs`,
+`core/src/application/concept_retrieval_service.rs`, `core/src/activation_concept_graph.rs`,
+`core/src/multimodal_embedding.rs`, and `core/src/application/execution_service.rs`. Its latest
+recorded offline results are isolated cognition/action 5/5, scoped Gemini 6/6, and scoped
+concept-retrieval 7/7. Herdr still reported that agent as working and displayed one background
+terminal; the last visible focused Cargo commands had completed successfully and the agent was
+inspecting `execution_service.rs`. The background process identity and completion state were not
+verified and must not be interrupted or assumed complete.
+
+Known defects and next integration actions for main Astra:
+
+- The Terra work is not a final handoff yet. Confirm cognition uses the same extracted runtime
+  snapshot-to-`DecisionContext` composer and action experiments use
+  `ActionExecutionService`'s real ordering/input/prior-result dispatch with fixtures only at the
+  external-effect boundary; do not accept whole-result replay as component execution.
+- Reconcile every `CallUsageRecord` constructor with nullable `elapsed_ms` and `error`, then run the
+  existing-table migration test. Verify an embedding refusal/success/failure is durably scoped to
+  the execution/component before treating accounting as complete; post-transport persistence
+  failure must remain non-retryable/`completion_unknown`.
+- Finish cognition/action persisted service, CLI, HTTP, UI, OpenAPI, and documentation integration.
+  The current OpenAPI deliberately exposes only Decision/contributor experiments and leaves legacy
+  cognition/action dispatch until the corrected shared boundary lands.
+- Reinspect `core/static/debug_ui.html` import/export edits and rerun its JavaScript syntax check;
+  that post-edit check was pending. Run the checked-in exact no-server/no-provider Decision inspect
+  and fixture-run commands from `docs/core/spec/execution-workbench.md`; they have not yet been
+  exercised against this combined tree.
+- Reconcile the lifecycle/server/config and projection-repair assembly, address the currently
+  observed concurrent `server_app.rs` unused `ThoughtProcessInspection` import warning, and verify
+  every fallible canonical persistence/emission result is handled without discarded failures.
+- After worker ownership is released, run scoped Rustfmt/diff checks, focused lifecycle/store/
+  component/server tests, OpenAPI validation, static UI checks, and the full Cargo offline suite
+  with `CARGO_HOME=/tmp/tsuki-event-workbench-cargo-home` and
+  `CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target`. No combined-tree Cargo test or check has run
+  after the latest concurrent changes. Serialize only coherent increments with normal commits; do
+  not amend existing commits.
+
 ## Sessions
 
-- Director: Herdr `w4:p2`, user-facing Astra session.
-- Orchestrator: created sibling pane `w4:p6`; starting `tsuki-event-orch` with model `gpt-5.6-sol`, `--approve-for-me --no-alt-screen`.
-- Persistence worker: `tsuki-event-store`, independent `gpt-5.6-sol` in Herdr `w4:p5`; [execution-persistence](work/execution-persistence.md) is committed and its related runtime-execution continuation is done/commit-ready.
-- Component worker: `tsuki-component-lab`, independent `gpt-5.6-terra` in Herdr `w4:p7`; the initial component workbench and LLM-call accounting are committed, and provider-request-budget is reclaimed for the orchestrator's commit.
+- Main lead: user-facing Astra, Herdr `w4:p2`; no intermediate orchestrator.
+- Retired Sol worker: `tsuki-event-store`, handoff complete; exited to its shell, confirmed by foreground process inspection. Pane `w4:p5` now hosts independent `tsuki-contract-examples`, explicitly started with `gpt-5.6-luna`.
+- Retired Sol orchestrator: `tsuki-event-orch`, handoff and ownership release complete; session exit requested after final handoff. Shell confirmation and independent Terra replacement in `w4:p6` pending.
+- Component worker: `tsuki-component-lab`, `gpt-5.6-terra`, `w4:p7`; only [isolated-components-and-embedding](work/isolated-components-and-embedding.md), reports directly to main.
+- Contract/example worker: `tsuki-contract-examples`, `gpt-5.6-luna`, `w4:p5`; only [contracts-and-examples-completion](work/contracts-and-examples-completion.md), startup and assignment delivered.
+- Web worker: `tsuki-web-workbench`, `gpt-5.6-terra`; only [web-workbench-completion](work/web-workbench-completion.md), startup pending shell release.
+
+### Direct ownership and immediate work
+
+- Main: `server_app.rs`, `debug_api.rs`, `main.rs`, `cli.rs`, runtime lifecycle/config/AppState/module wiring, `db.rs`, `execution_store.rs`, `component_experiment_service.rs`, overall state and commits. Review and close legacy side-effecting admin experiment routes, then integrate and verify the existing runtime lifecycle/persisted experiment slice.
+- Terra component worker: six paths explicitly listed in retirement handoff; no HTTP/CLI/UI/schema changes.
+- Terra Web worker: two static HTML files and new Web behavioral tests only.
+- Luna contract worker: OpenAPI, workbench spec, component example fixtures and new contract validation tests only.
+- Existing uncommitted changes at `21e7b75` were reconciled against the two retirement handoffs. The index is empty; no predecessor test/format/commit command remains running. Component-worker commands remain worker-owned.
+- Main will commit task-state reorganization first, then coherent implementation increments; no broad staging or history rewrite. Do not report the historical 172-test checkpoint as verification of current concurrent edits.
 
 ## Work Items
 
@@ -21,10 +110,13 @@ Initial uncommitted changes: none.
 - [llm-call-accounting](work/llm-call-accounting.md): complete in `80e50dd`; every tool-loop provider call, unknown-aware aggregation, per-call errors/usage, and component-envelope mapping.
 - [runtime-execution](work/runtime-execution.md): complete in `41ccce9`; atomic ingress enqueue, durable claim processing, restart recovery, execution/component/event-reference persistence, and experiment isolation.
 - [provider-request-budget](work/provider-request-budget.md): complete in `45c0590`; concurrency-safe finite allowance is enforced before every actual LLM or paid embedding provider request and is wired into both main and standalone crate roots.
-- [component-experiments](work/component-experiments.md): worker checkpoint complete and commit-ready; 7/7 service, 1/1 saved Decision, 1/1 individual contributor, and 4/4 CLI tests pass offline. Orchestrator is wiring authenticated persisted HTTP runs with the configured explicit claim lease.
-- [projection-repair](work/projection-repair.md): implementation and focused verification in progress in `w4:p5`; includes atomic pending projection state, explicit canonical-event replay, earliest same-kind lease query, and kind-filtered stale recovery.
-- [isolated-components-and-embedding](work/isolated-components-and-embedding.md): planned immediately after component/projection serialization; isolated cognition/action experiments plus explicit execution-scoped Gemini embedding observations.
-- Orchestrator-owned integration: ingress/event publication correctness, pipeline execution management, AppState/server/API/UI wiring, architectural docs/ADR, full verification, and serialized commits.
+- [component-experiments](work/component-experiments.md): complete in `fd1b47c`; 7/7 service, 1/1 saved Decision, 1/1 individual contributor, and 4/4 CLI tests pass offline. Authenticated persisted HTTP assembly uses the configured explicit claim lease.
+- [projection-repair](work/projection-repair.md): complete in `21e7b75`; atomic pending state, exact saved-event replay, kind-filtered recovery/deadline reads, 8/8 projection tests, 4/4 event-service tests, 19/19 execution-store tests, and 172/172 offline binary tests.
+- [api-contracts](work/api-contracts.md): completed Sol handoff, uncommitted API draft transferred to Luna's bounded continuation.
+- [isolated-components-and-embedding](work/isolated-components-and-embedding.md): active in `w4:p7`; cognition must reuse runtime context composition, action must reuse runtime dispatch/sequencing with fixtures only at effect boundaries, and Gemini observations must be explicitly execution/component scoped.
+- [web-workbench-completion](work/web-workbench-completion.md): Terra-owned static UI and offline behavior verification.
+- [contracts-and-examples-completion](work/contracts-and-examples-completion.md): Luna-owned API/docs/fixture completion.
+- Main-owned integration: backend transport/lifecycle/CLI assembly, cross-component review, final verification and serialized commits.
 
 ## Checks and Evidence
 
@@ -54,6 +146,10 @@ Initial uncommitted changes: none.
 - Runtime lifecycle integration is in progress with a required 60,000 ms claim lease interpreted only as a crash-recovery deadline. The target replaces indefinitely stuck running claims with one-minute post-claim detection; it is not claimed as provider-latency tuning. The worker sleeps until the earliest persisted deadline or a `Notify` wake, never an arbitrary poll interval. A concurrent lease-expiry test is being added to prove an in-flight paid/effect boundary transitions to non-claimable `completion_unknown` and cannot be duplicated.
 - The lease-expiry paid-effect test now passes at the shared checkpoint: recovery after the durable `completion_may_be_unknown` checkpoint changes the execution to `completion_unknown`, a replacement same-kind claim finds no work, and the original claim's late terminal write is rejected. Runtime recovery now calls `recover_stale_of_kind(RUNTIME_EXECUTION_KIND, now_ms)`; expired foreign component experiments remain outside runtime recovery.
 - Persisted Decision and one-contributor HTTP handlers now assemble the shared experiment service with `AppConfigState.execution.claim_lease_ms`, exact-ID claiming, and separate adapter-invocation/provider-request accounting. The legacy unbudgeted Decision and batch-deliberation component route is being disabled; OpenAPI and UI integration remain before serialization.
+- `fd1b47c feat: persist isolated component experiments` serializes the shared saved-input service, strict fixture/live configuration, nested provider observations, exact-ID persistence, truthful CLI flags, and Decision/contributor DTOs.
+- `21e7b75 fix: make conversation projection repairable` serializes atomic projection lag state, exact replay, kind-isolated lifecycle reads/recovery, long-running paid-effect non-duplication evidence, and the example-root fix needed for the unqualified offline suite.
+- The admin full thought-process experiment now fails with HTTP 410 before any provider call because it had no finite paid-provider-request budget. Decision and individual contributor runs use persisted isolated endpoints; cognition/action are disabled in the UI until their corrected shared-runtime-logic experiment paths are integrated.
+- Checked-in Decision input/response fixtures and exact offline inspect/run documentation are in progress; JSON and static debug UI script syntax checks pass, and the final command execution remains pending a coherent component-worker compile checkpoint.
 - `rustfmt --edition 2021 --check core/src/application/event_service.rs` and formatting of the other changed Rust files succeeded; `git diff --check` succeeded before both implementation commits.
 - Initial focused Rust test preparation found the pinned `rmcp` Git dependency absent from the local Cargo cache. The director clarified that pinned dependency downloads are authorized while offline verification still forbids live provider/production-service calls. `env CARGO_HOME=/tmp/tsuki-event-workbench-cargo-home CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target cargo fetch --locked` then completed successfully with escalation. Focused/full compilation waits for the two active workers to reach coherent checkpoints so their shared-worktree partial edits are not mistaken for integration failures.
 
