@@ -2,10 +2,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    application::component_experiment_service::{
+        ComponentExperimentConfig, ComponentExperimentEnvelope,
+    },
     application::thought_process_service::{
-        ActionExecutionContext, ActionResult, AvailableAction, ComponentTrace, DecisionContext,
-        DecisionOutput, DeliberationContributions, ExecutableAction, ThoughtProcessRunMode,
-        ThoughtProcessTrace,
+        ActionExecutionContext, ActionResult, AvailableAction, ComponentTrace,
+        ContributorComponentInput, ContributorComponentOutput, DecisionComponentInput,
+        DecisionContext, DecisionOutput, DeliberationContributions, ExecutableAction,
+        ThoughtProcessRunMode, ThoughtProcessTrace,
     },
     event::Event,
     execution_store::{
@@ -114,6 +118,33 @@ pub(crate) struct ThoughtProcessComponentRunResponse {
     pub(crate) output: Value,
     #[serde(default)]
     pub(crate) trace: Vec<ComponentTrace>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DecisionExperimentRunRequest {
+    pub(crate) input: DecisionComponentInput,
+    pub(crate) configuration: ComponentExperimentConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ContributorExperimentRunRequest {
+    pub(crate) input: ContributorComponentInput,
+    pub(crate) configuration: ComponentExperimentConfig,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct DecisionExperimentRunResponse {
+    pub(crate) execution: ExecutionRecord,
+    pub(crate) result: ComponentExperimentEnvelope<DecisionComponentInput, DecisionOutput>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ContributorExperimentRunResponse {
+    pub(crate) execution: ExecutionRecord,
+    pub(crate) result:
+        ComponentExperimentEnvelope<ContributorComponentInput, ContributorComponentOutput>,
 }
 
 #[derive(Debug, Deserialize)]

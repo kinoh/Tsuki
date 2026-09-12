@@ -48,7 +48,7 @@ async fn run() -> Result<(), String> {
             let input =
                 application::thought_process_service::load_decision_component_input(&input_path)?;
             let inspection =
-                application::thought_process_service::inspect_decision_component(input);
+                application::thought_process_service::inspect_saved_decision_experiment(input)?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&inspection)
@@ -56,58 +56,110 @@ async fn run() -> Result<(), String> {
             );
             Ok(())
         }
+        cli::CliCommand::InspectContributor { input_path } => {
+            let input = application::thought_process_service::load_contributor_component_input(
+                &input_path,
+            )?;
+            let inspection =
+                application::thought_process_service::inspect_contributor_component(input)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&inspection).map_err(|err| {
+                    format!("contributor inspection serialization failed: {}", err)
+                })?
+            );
+            Ok(())
+        }
         cli::CliCommand::RunDecision {
             input_path,
-            adapter,
-            paid_call_budget,
+            configuration,
         } => {
             let input =
                 application::thought_process_service::load_decision_component_input(&input_path)?;
-            let adapter = match adapter {
-                cli::DecisionAdapterCli::Fixture { fixture_path } => {
-                    application::thought_process_service::ComponentAdapterConfig::Fixture {
-                        fixture_path: fixture_path.display().to_string(),
-                    }
-                }
-                cli::DecisionAdapterCli::ResponseApi {
-                    model,
-                    instructions,
-                    temperature,
-                    max_output_tokens,
-                } => application::thought_process_service::ComponentAdapterConfig::ResponseApi {
-                    model,
-                    instructions,
-                    temperature,
-                    max_output_tokens,
-                },
-            };
-            let configuration = application::thought_process_service::ComponentExecutionConfig {
-                adapter,
-                authorization: application::thought_process_service::ComponentExecutionAuthorization::Experiment {
-                    paid_call_budget: application::thought_process_service::PaidCallBudget {
-                        unit: application::thought_process_service::PaidCallBudgetUnit::LlmAdapterCall,
-                        limit: paid_call_budget,
-                        consumed: 0,
-                    },
-                },
-            };
-            let execution = application::thought_process_service::execute_saved_decision_component(
-                input,
-                configuration,
-            )
-            .await;
+            let execution =
+                application::thought_process_service::execute_saved_decision_experiment(
+                    input,
+                    component_experiment_config(configuration),
+                )
+                .await;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&execution)
                     .map_err(|err| format!("decision execution serialization failed: {}", err))?
             );
             match execution.state {
-                application::thought_process_service::ComponentExecutionState::Completed => Ok(()),
+                application::component_experiment_service::ComponentExperimentState::Completed => {
+                    Ok(())
+                }
                 _ => Err(execution
                     .error
                     .map(|failure| failure.message())
                     .unwrap_or_else(|| "decision execution did not complete".to_string())),
             }
         }
+        cli::CliCommand::RunContributor {
+            input_path,
+            configuration,
+        } => {
+            let input = application::thought_process_service::load_contributor_component_input(
+                &input_path,
+            )?;
+            let execution =
+                application::thought_process_service::execute_saved_contributor_experiment(
+                    input,
+                    component_experiment_config(configuration),
+                )
+                .await;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&execution).map_err(|err| {
+                    format!("contributor execution serialization failed: {}", err)
+                })?
+            );
+            match execution.state {
+                application::component_experiment_service::ComponentExperimentState::Completed => {
+                    Ok(())
+                }
+                _ => Err(execution
+                    .error
+                    .map(|failure| failure.message())
+                    .unwrap_or_else(|| "contributor execution did not complete".to_string())),
+            }
+        }
+    }
+}
+
+fn component_experiment_config(
+    configuration: cli::ComponentExperimentCliConfig,
+) -> application::component_experiment_service::ComponentExperimentConfig {
+    use application::component_experiment_service::{
+        AdapterInvocationLimit, ComponentExperimentConfig, ExperimentAdapterConfig,
+    };
+
+    let adapter = match configuration.adapter {
+        cli::ComponentExperimentAdapterCli::Fixture { fixture_path } => {
+            ExperimentAdapterConfig::Fixture {
+                fixture_path: fixture_path.display().to_string(),
+            }
+        }
+        cli::ComponentExperimentAdapterCli::ResponseApi {
+            model,
+            instructions,
+            temperature,
+            max_output_tokens,
+            paid_provider_request_limit,
+        } => ExperimentAdapterConfig::ResponseApi {
+            model,
+            instructions,
+            temperature,
+            max_output_tokens,
+            paid_provider_request_limit,
+        },
+    };
+    ComponentExperimentConfig {
+        adapter,
+        adapter_invocation_limit: AdapterInvocationLimit {
+            limit: configuration.adapter_invocation_limit,
+        },
     }
 }

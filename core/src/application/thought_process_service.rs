@@ -9,16 +9,26 @@ use uuid::Uuid;
 use crate::{
     app_state::AppState,
     application::{
+        component_experiment_service::{
+            begin_persisted_component_experiment, current_epoch_milliseconds,
+            execute_component_experiment, finish_persisted_component_experiment,
+            reject_component_experiment, ComponentExperimentConfig, ComponentExperimentEnvelope,
+            ComponentExperimentPersistence, ComponentExperimentPersistenceRequest,
+        },
         concept_activation_service::activate_concepts,
         concept_retrieval_service::retrieve_concepts,
-        conversation_recall_service::format_recalled_event_history, event_service::record_event,
-        history_service::format_event_lines, module_bootstrap::ModuleRuntime,
-        router_symbolization_service::symbolize, usage_service::DbLlmUsageRecorder,
+        conversation_recall_service::format_recalled_event_history,
+        event_service::record_event,
+        history_service::format_event_lines,
+        module_bootstrap::ModuleRuntime,
+        router_symbolization_service::symbolize,
+        usage_service::DbLlmUsageRecorder,
     },
     event::{
         contracts::{action_result, response_text, thought_process_component},
         Event,
     },
+    execution_store::ExecutionRecord,
     input_ingress::{MediaAttachment, RouterInput},
     llm::{
         build_response_api_llm, LlmAdapter, LlmProviderCall, LlmRequest, LlmResponse, LlmUsage,
@@ -1746,13 +1756,15 @@ pub(crate) fn load_decision_component_input(path: &Path) -> Result<DecisionCompo
             err
         )
     })?;
-    serde_json::from_str(&text).map_err(|err| {
+    let input = serde_json::from_str(&text).map_err(|err| {
         format!(
             "decision input parse failed path={} error={}",
             path.display(),
             err
         )
-    })
+    })?;
+    validate_decision_component_input(&input)?;
+    Ok(input)
 }
 
 pub(crate) fn inspect_decision_component(input: DecisionComponentInput) -> DecisionInspection {
@@ -1786,6 +1798,232 @@ pub(crate) async fn execute_saved_decision_component(
                 failure,
             )
         }
+    }
+}
+
+pub(crate) fn load_contributor_component_input(
+    path: &Path,
+) -> Result<ContributorComponentInput, String> {
+    let text = fs::read_to_string(path).map_err(|error| {
+        format!(
+            "contributor input read failed path={} error={}",
+            path.display(),
+            error
+        )
+    })?;
+    let input = serde_json::from_str::<ContributorComponentInput>(&text).map_err(|error| {
+        format!(
+            "contributor input parse failed path={} error={}",
+            path.display(),
+            error
+        )
+    })?;
+    validate_contributor_component_input(&input)?;
+    Ok(input)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ContributorInspection {
+    pub(crate) input: ContributorComponentInput,
+    pub(crate) rendered_prompt: String,
+}
+
+pub(crate) fn inspect_contributor_component(
+    input: ContributorComponentInput,
+) -> Result<ContributorInspection, String> {
+    validate_contributor_component_input(&input)?;
+    Ok(ContributorInspection {
+        rendered_prompt: render_contributor_input(&input.context_template, &input.context),
+        input,
+    })
+}
+
+pub(crate) fn inspect_saved_decision_experiment(
+    input: DecisionComponentInput,
+) -> Result<DecisionInspection, String> {
+    validate_decision_component_input(&input)?;
+    Ok(inspect_decision_component(input))
+}
+
+pub(crate) async fn execute_saved_decision_experiment(
+    input: DecisionComponentInput,
+    configuration: ComponentExperimentConfig,
+) -> ComponentExperimentEnvelope<DecisionComponentInput, DecisionOutput> {
+    let rendered_prompt = render_decision_input(&input.context, &input.contributions);
+    if let Err(message) = validate_decision_component_input(&input) {
+        return reject_component_experiment(
+            "decision",
+            input,
+            configuration,
+            rendered_prompt,
+            message,
+        );
+    }
+    execute_component_experiment(
+        "decision",
+        input.clone(),
+        rendered_prompt,
+        configuration,
+        move |response| decode_decision_output(&input, response).map_err(|error| error.message()),
+    )
+    .await
+}
+
+pub(crate) async fn execute_saved_contributor_experiment(
+    input: ContributorComponentInput,
+    configuration: ComponentExperimentConfig,
+) -> ComponentExperimentEnvelope<ContributorComponentInput, ContributorComponentOutput> {
+    let rendered_prompt = render_contributor_input(&input.context_template, &input.context);
+    if let Err(message) = validate_contributor_component_input(&input) {
+        return reject_component_experiment(
+            format!("deliberation:{}", input.contributor_name),
+            input,
+            configuration,
+            rendered_prompt,
+            message,
+        );
+    }
+    let contributor_name = input.contributor_name.clone();
+    execute_component_experiment(
+        format!("deliberation:{}", contributor_name),
+        input,
+        rendered_prompt,
+        configuration,
+        move |response| {
+            Ok(contributor_output_from_response(
+                &contributor_name,
+                response,
+            ))
+        },
+    )
+    .await
+}
+
+pub(crate) async fn execute_persisted_saved_decision_experiment(
+    persistence: &dyn ComponentExperimentPersistence,
+    request: ComponentExperimentPersistenceRequest,
+    input: DecisionComponentInput,
+    configuration: ComponentExperimentConfig,
+) -> Result<
+    (
+        ComponentExperimentEnvelope<DecisionComponentInput, DecisionOutput>,
+        ExecutionRecord,
+    ),
+    String,
+> {
+    let rendered_prompt = render_decision_input(&input.context, &input.contributions);
+    let persisted = begin_persisted_component_experiment(
+        persistence,
+        request,
+        "decision",
+        &input,
+        &configuration,
+        &rendered_prompt,
+    )
+    .await?;
+    let execution = execute_saved_decision_experiment(input, configuration).await;
+    let completed_no_action = execution
+        .output
+        .as_ref()
+        .is_some_and(|output| output.actions.is_empty());
+    let record = finish_persisted_component_experiment(
+        persistence,
+        &persisted,
+        &execution,
+        completed_no_action,
+        current_epoch_milliseconds()?,
+    )
+    .await?;
+    Ok((execution, record))
+}
+
+pub(crate) async fn execute_persisted_saved_contributor_experiment(
+    persistence: &dyn ComponentExperimentPersistence,
+    request: ComponentExperimentPersistenceRequest,
+    input: ContributorComponentInput,
+    configuration: ComponentExperimentConfig,
+) -> Result<
+    (
+        ComponentExperimentEnvelope<ContributorComponentInput, ContributorComponentOutput>,
+        ExecutionRecord,
+    ),
+    String,
+> {
+    let rendered_prompt = render_contributor_input(&input.context_template, &input.context);
+    let component = format!("deliberation:{}", input.contributor_name);
+    let persisted = begin_persisted_component_experiment(
+        persistence,
+        request,
+        &component,
+        &input,
+        &configuration,
+        &rendered_prompt,
+    )
+    .await?;
+    let execution = execute_saved_contributor_experiment(input, configuration).await;
+    let record = finish_persisted_component_experiment(
+        persistence,
+        &persisted,
+        &execution,
+        false,
+        current_epoch_milliseconds()?,
+    )
+    .await?;
+    Ok((execution, record))
+}
+
+fn validate_decision_component_input(input: &DecisionComponentInput) -> Result<(), String> {
+    if input.context.context.trim().is_empty() {
+        return Err("decision component input context must not be empty".to_string());
+    }
+    let mut names = HashSet::new();
+    for action in &input.context.available_actions {
+        if action.name.trim().is_empty() {
+            return Err("decision component input action name must not be empty".to_string());
+        }
+        if !names.insert(action.name.as_str()) {
+            return Err(format!(
+                "decision component input contains duplicate action name={}",
+                action.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_contributor_component_input(input: &ContributorComponentInput) -> Result<(), String> {
+    if input.contributor_name.trim().is_empty() {
+        return Err("contributor component input contributor_name must not be empty".to_string());
+    }
+    if input.context_template.trim().is_empty() {
+        return Err("contributor component input context_template must not be empty".to_string());
+    }
+    validate_decision_component_input(&DecisionComponentInput {
+        origin: input.origin.clone(),
+        context: input.context.clone(),
+        contributions: DeliberationContributions::default(),
+    })
+}
+
+fn contributor_output_from_response(
+    contributor_name: &str,
+    response: &LlmResponse,
+) -> ContributorComponentOutput {
+    let text = response.text.trim().to_string();
+    let contributions = if text.is_empty() {
+        DeliberationContributions::default()
+    } else {
+        DeliberationContributions {
+            intent_candidates: vec![IntentCandidate {
+                source: contributor_name.to_string(),
+                text,
+            }],
+            constraints: Vec::new(),
+        }
+    };
+    ContributorComponentOutput {
+        contributions,
+        trace: None,
     }
 }
 
@@ -3036,6 +3274,9 @@ fn component_llm_usage_from_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::component_experiment_service::{
+        AdapterInvocationLimit, ComponentExperimentState, ExperimentAdapterConfig,
+    };
     use crate::llm::{LlmError, LlmResponse};
     use std::sync::Mutex;
 
@@ -3246,6 +3487,15 @@ mod tests {
                     consumed: 0,
                 },
             },
+        }
+    }
+
+    fn component_experiment_fixture_config(path: &std::path::Path) -> ComponentExperimentConfig {
+        ComponentExperimentConfig {
+            adapter: ExperimentAdapterConfig::Fixture {
+                fixture_path: path.display().to_string(),
+            },
+            adapter_invocation_limit: AdapterInvocationLimit { limit: 1 },
         }
     }
 
@@ -4142,5 +4392,91 @@ mod tests {
         assert!(matches!(err, ThoughtProcessError::Deliberation(_)));
         assert!(decision_requests.lock().expect("lock").is_empty());
         assert!(emitted.lock().expect("lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn saved_decision_experiment_preserves_origin_and_runs_fixture_without_provider() {
+        let input_path = temporary_component_path("experiment-saved-decision-input");
+        let fixture_path = temporary_component_path("experiment-saved-decision-fixture");
+        let saved_input = DecisionComponentInput {
+            origin: ComponentInputOrigin::Edited {
+                source_record_id: "decision-record-1".to_string(),
+                description: "test saved decision".to_string(),
+            },
+            context: decision_context(),
+            contributions: empty_contributions(),
+        };
+        std::fs::write(
+            &input_path,
+            serde_json::to_vec(&saved_input).expect("saved input must serialize"),
+        )
+        .expect("saved input must be written");
+        std::fs::write(
+            &fixture_path,
+            json!({ "text": r#"{"actions":[],"intent_scores":[]}"# }).to_string(),
+        )
+        .expect("fixture must be written");
+
+        let loaded = load_decision_component_input(&input_path).expect("saved input must load");
+        let inspection =
+            inspect_saved_decision_experiment(loaded.clone()).expect("inspection must validate");
+        assert_eq!(inspection.input.origin, saved_input.origin);
+        assert!(inspection
+            .rendered_prompt
+            .contains("The user greeted Tsuki."));
+        let execution = execute_saved_decision_experiment(
+            loaded,
+            component_experiment_fixture_config(&fixture_path),
+        )
+        .await;
+
+        assert_eq!(execution.state, ComponentExperimentState::Completed);
+        assert_eq!(execution.input.origin, saved_input.origin);
+        assert_eq!(execution.output.expect("decision output").actions.len(), 0);
+        assert_eq!(execution.calls.len(), 1);
+        assert!(execution.calls[0].provider_calls.is_empty());
+        assert!(execution.provider_request_budget.is_none());
+        let _ = std::fs::remove_file(input_path);
+        let _ = std::fs::remove_file(fixture_path);
+    }
+
+    #[tokio::test]
+    async fn individual_contributor_experiment_runs_exactly_the_named_contributor() {
+        let fixture_path = temporary_component_path("experiment-contributor-fixture");
+        std::fs::write(
+            &fixture_path,
+            json!({ "text": "notice playful greeting" }).to_string(),
+        )
+        .expect("fixture must be written");
+        let input = ContributorComponentInput {
+            origin: ComponentInputOrigin::Synthetic {
+                description: "run only curiosity".to_string(),
+            },
+            contributor_name: "curiosity".to_string(),
+            context: DecisionContext {
+                deliberation_contributors: vec!["curiosity".to_string(), "caution".to_string()],
+                ..decision_context()
+            },
+            context_template: "Context: {{decision_context}}".to_string(),
+        };
+        let inspection = inspect_contributor_component(input.clone()).expect("must inspect");
+        assert_eq!(inspection.input.origin, input.origin);
+        let execution = execute_saved_contributor_experiment(
+            input,
+            component_experiment_fixture_config(&fixture_path),
+        )
+        .await;
+
+        assert_eq!(execution.state, ComponentExperimentState::Completed);
+        assert_eq!(execution.component, "deliberation:curiosity");
+        assert_eq!(execution.calls.len(), 1);
+        let output = execution.output.expect("contributor output");
+        assert_eq!(output.contributions.intent_candidates.len(), 1);
+        assert_eq!(
+            output.contributions.intent_candidates[0].source,
+            "curiosity"
+        );
+        assert!(execution.provider_request_budget.is_none());
+        let _ = std::fs::remove_file(fixture_path);
     }
 }
