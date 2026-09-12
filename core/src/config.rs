@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub server: ServerConfig,
+    pub execution: ExecutionConfig,
     pub llm: LlmConfig,
     pub limits: LimitsConfig,
     #[serde(default)]
@@ -20,6 +21,11 @@ pub struct Config {
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
     #[serde(default)]
     pub scheduler: SchedulerConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExecutionConfig {
+    pub claim_lease_ms: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]

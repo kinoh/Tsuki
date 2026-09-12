@@ -6,10 +6,8 @@ use crate::{
         ComponentExperimentConfig, ComponentExperimentEnvelope,
     },
     application::thought_process_service::{
-        ActionExecutionContext, ActionResult, AvailableAction, ComponentTrace,
         ContributorComponentInput, ContributorComponentOutput, DecisionComponentInput,
-        DecisionContext, DecisionOutput, DeliberationContributions, ExecutableAction,
-        ThoughtProcessRunMode, ThoughtProcessTrace,
+        DecisionOutput,
     },
     event::Event,
     execution_store::{
@@ -38,6 +36,32 @@ pub(crate) struct ExecutionDetailResponse {
     pub(crate) projections: Vec<ExecutionProjectionInspection>,
 }
 
+#[derive(Debug, Serialize)]
+pub(crate) struct ProjectionRepairListResponse {
+    pub(crate) items: Vec<EventProjectionStateRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ProjectionInspectionResponse {
+    pub(crate) state: EventProjectionStateRecord,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProjectionRetryOutcome {
+    Projected,
+    Failed,
+    StateUpdateFailed,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ProjectionRetryResponse {
+    pub(crate) outcome: ProjectionRetryOutcome,
+    pub(crate) state: Option<EventProjectionStateRecord>,
+    pub(crate) provider_error: Option<String>,
+    pub(crate) state_error: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CompletionUnknownResolutionRequest {
@@ -48,7 +72,8 @@ pub(crate) struct CompletionUnknownResolutionRequest {
 }
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct ThoughtProcessRunRequest {
+#[serde(deny_unknown_fields)]
+pub(crate) struct ThoughtProcessEventHistoryRequest {
     #[serde(default)]
     pub(crate) input: Option<String>,
     #[serde(default)]
@@ -57,67 +82,11 @@ pub(crate) struct ThoughtProcessRunRequest {
     pub(crate) history_cutoff_ts: Option<String>,
     #[serde(default)]
     pub(crate) exclude_event_ids: Option<Vec<String>>,
-    #[serde(default)]
-    pub(crate) mode: Option<ThoughtProcessRunMode>,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ThoughtProcessRunResponse {
-    pub(crate) mode: ThoughtProcessRunMode,
-    pub(crate) event_history: Vec<Event>,
-    pub(crate) commit_events: Vec<Event>,
-    pub(crate) result: ThoughtProcessInspection,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct ThoughtProcessCommitDryRunRequest {
-    pub(crate) events: Vec<Event>,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ThoughtProcessCommitDryRunResponse {
-    pub(crate) events: Vec<Event>,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct ThoughtProcessEventHistoryResponse {
     pub(crate) event_history: Vec<Event>,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ThoughtProcessInspection {
-    pub(crate) decision_context: DecisionContext,
-    pub(crate) deliberation_contributions: DeliberationContributions,
-    pub(crate) decision_output: DecisionOutput,
-    pub(crate) action_results: Vec<ActionResult>,
-    pub(crate) trace: ThoughtProcessTrace,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct ThoughtProcessComponentRunRequest {
-    #[serde(default)]
-    pub(crate) mode: Option<ThoughtProcessRunMode>,
-    #[serde(default)]
-    pub(crate) event_history: Option<Vec<Event>>,
-    #[serde(default)]
-    pub(crate) decision_context: Option<DecisionContext>,
-    #[serde(default)]
-    pub(crate) deliberation_contributions: Option<DeliberationContributions>,
-    #[serde(default)]
-    pub(crate) available_actions: Option<Vec<AvailableAction>>,
-    #[serde(default)]
-    pub(crate) selected_actions: Option<Vec<ExecutableAction>>,
-    #[serde(default)]
-    pub(crate) action_context: Option<ActionExecutionContext>,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ThoughtProcessComponentRunResponse {
-    pub(crate) component: String,
-    pub(crate) mode: ThoughtProcessRunMode,
-    pub(crate) output: Value,
-    #[serde(default)]
-    pub(crate) trace: Vec<ComponentTrace>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -188,4 +157,35 @@ pub(crate) struct DebugImproveResponse {
     pub(crate) review_event_id: Option<String>,
     pub(crate) apply_event_id: Option<String>,
     pub(crate) applied: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ThoughtProcessEventHistoryRequest;
+    use serde_json::json;
+
+    #[test]
+    fn history_preview_accepts_only_read_only_inputs() {
+        let request = serde_json::from_value::<ThoughtProcessEventHistoryRequest>(json!({
+            "input": "synthetic preview",
+            "history_limit": 5,
+            "exclude_event_ids": ["saved-event"]
+        }))
+        .expect("read-only preview request");
+        assert_eq!(request.input.as_deref(), Some("synthetic preview"));
+        assert_eq!(request.history_limit, Some(5));
+    }
+
+    #[test]
+    fn history_preview_rejects_legacy_execution_and_commit_fields() {
+        for forbidden in [
+            json!({"mode": "commit"}),
+            json!({"events": []}),
+            json!({"selected_actions": []}),
+        ] {
+            assert!(
+                serde_json::from_value::<ThoughtProcessEventHistoryRequest>(forbidden).is_err()
+            );
+        }
+    }
 }

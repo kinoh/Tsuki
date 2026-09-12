@@ -32,6 +32,7 @@ use crate::app_state::{
     ApiVersions, AppConfigState, AppMetadata, AppServices, AppState, AuthState, PromptState,
     ResolvedPrompts, RuntimeState,
 };
+use crate::application::component_experiment_service::ComponentExperimentPersistenceRequest;
 use crate::application::event_service::record_event;
 use crate::application::history_service::latest_events;
 use crate::application::module_bootstrap::{build_modules, sync_module_registry_from_prompts};
@@ -44,31 +45,31 @@ use crate::application::state_record_admin_service::{
     StateRecordListItem, StateRecordUpsertPayload,
 };
 use crate::application::thought_process_service::{
-    build_decision_instructions, build_prompt_deliberation_contributors, emit_event_blocking,
-    run_basic_thought_process_with_mode, run_deliberation_contributors, ActionExecutionService,
-    AppCognition, CognitionComponent, DecisionService, ThoughtProcessInput, ThoughtProcessRunMode,
+    execute_persisted_saved_contributor_experiment, execute_persisted_saved_decision_experiment,
 };
-use crate::application::usage_service::DbLlmUsageRecorder;
 use crate::clock::now_iso8601;
 use crate::config::{load_config, Config};
+use crate::conversation_recall_projection::{
+    inspect_conversation_recall_projection, list_conversation_recall_repairs,
+    retry_conversation_recall_projection, ProjectionApplicationOutcome,
+    CONVERSATION_RECALL_PROJECTION,
+};
 use crate::conversation_recall_store::ConversationRecallStore;
 use crate::db::{Db, RuntimeConfigRecord, UsageMetricsSummary};
 use crate::debug_api::{
-    CompletionUnknownResolutionRequest, DebugImproveProposalRequest, DebugImproveResponse,
-    DebugImproveReviewRequest, DebugTriggerRequest, DebugTriggerResponse, ExecutionDetailResponse,
-    ExecutionListResponse, ExecutionProjectionInspection, ThoughtProcessCommitDryRunRequest,
-    ThoughtProcessCommitDryRunResponse, ThoughtProcessComponentRunRequest,
-    ThoughtProcessComponentRunResponse, ThoughtProcessEventHistoryResponse,
-    ThoughtProcessInspection, ThoughtProcessRunRequest, ThoughtProcessRunResponse,
+    CompletionUnknownResolutionRequest, ContributorExperimentRunRequest,
+    ContributorExperimentRunResponse, DebugImproveProposalRequest, DebugImproveResponse,
+    DebugImproveReviewRequest, DebugTriggerRequest, DebugTriggerResponse,
+    DecisionExperimentRunRequest, DecisionExperimentRunResponse, ExecutionDetailResponse,
+    ExecutionListResponse, ExecutionProjectionInspection, ProjectionInspectionResponse,
+    ProjectionRepairListResponse, ProjectionRetryOutcome, ProjectionRetryResponse,
+    ThoughtProcessEventHistoryRequest, ThoughtProcessEventHistoryResponse,
 };
-use crate::event::contracts::{
-    action_result as emit_action_result, input_text as emit_input_text,
-    response_text as emit_response_text,
-};
+use crate::event::contracts::input_text as emit_input_text;
 use crate::event::Event;
 use crate::event_store::EventStore;
 use crate::execution_store::ExecutionStore;
-use crate::llm::{build_response_api_llm, LlmUsageContext, LlmUsageRecorder, ResponseApiConfig};
+use crate::llm::{build_response_api_llm, ResponseApiConfig};
 use crate::module_registry::{ModuleRegistry, ModuleRegistryReader};
 use crate::notification::FcmNotificationSender;
 use crate::prompts::{load_prompts, write_prompts, PromptOverrides};
@@ -150,6 +151,11 @@ struct DebugEventsResponse {
 #[derive(Debug, Deserialize)]
 struct DebugExecutionsQuery {
     event_id: Option<String>,
+    limit: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct DebugProjectionRepairsQuery {
     limit: usize,
 }
 
@@ -453,6 +459,7 @@ pub(crate) async fn run_server() {
             config.server.admin_cookie_secure,
         ),
         AppConfigState {
+            execution: config.execution.clone(),
             limits: config.limits.clone(),
             router: config.router.clone(),
             conversation_recall: config.conversation_recall.clone(),
@@ -489,6 +496,12 @@ pub(crate) async fn run_server() {
             .await
             .expect("failed to persist MCP bootstrap error event");
     }
+    crate::application::execution_lifecycle_service::recover_and_start_runtime_execution_worker(
+        state.clone(),
+        config.execution.claim_lease_ms,
+    )
+    .await
+    .expect("failed to recover and start durable runtime execution worker");
     crate::application::improve_service::start_trigger_consumer(state.clone());
     crate::application::scheduler_service::start_scheduler(
         state.clone(),
@@ -540,20 +553,31 @@ pub(crate) async fn run_server() {
             "/thought-process/event-history",
             post(admin_preview_thought_process_event_history),
         )
-        .route("/thought-process/run", post(admin_run_thought_process))
         .route(
-            "/thought-process/dry-run-events/commit",
-            post(admin_commit_thought_process_dry_run),
+            "/thought-process/experiments/decision",
+            post(admin_run_decision_experiment),
         )
         .route(
-            "/thought-process/components/{component}/run",
-            post(admin_run_thought_process_component),
+            "/thought-process/experiments/contributor",
+            post(admin_run_contributor_experiment),
         )
         .route("/executions", get(admin_list_executions))
         .route("/executions/{execution_id}", get(admin_get_execution))
         .route(
             "/executions/{execution_id}/completion-unknown",
             post(admin_resolve_completion_unknown),
+        )
+        .route(
+            "/projections/conversation-recall/repairs",
+            get(admin_list_conversation_recall_repairs),
+        )
+        .route(
+            "/projections/{projection_name}/events/{event_id}",
+            get(admin_inspect_projection),
+        )
+        .route(
+            "/projections/{projection_name}/events/{event_id}/retry",
+            post(admin_retry_projection),
         )
         .route("/events/stream", get(debug_events_stream))
         .route("/events/list", get(debug_events))
@@ -603,6 +627,12 @@ pub(crate) async fn run_server() {
 }
 
 fn validate_required_config(config: &Config) {
+    if config.execution.claim_lease_ms == 0 {
+        panic!("config.toml [execution].claim_lease_ms must be > 0");
+    }
+    if i64::try_from(config.execution.claim_lease_ms).is_err() {
+        panic!("config.toml [execution].claim_lease_ms exceeds signed 64-bit range");
+    }
     if config.prompts.path.trim().is_empty() {
         panic!("config.toml [prompts].path must not be empty");
     }
@@ -1315,7 +1345,120 @@ async fn admin_resolve_completion_unknown(
         )
         .await
         .map_err(|err| (StatusCode::CONFLICT, err.to_string()))?;
+    if payload.disposition == crate::execution_store::CompletionUnknownDisposition::Retry {
+        crate::application::execution_service::wake_runtime_execution_worker();
+    }
     admin_get_execution(Path(execution_id.to_string()), State(state)).await
+}
+
+async fn admin_list_conversation_recall_repairs(
+    State(state): State<AppState>,
+    Query(query): Query<DebugProjectionRepairsQuery>,
+) -> Result<Json<ProjectionRepairListResponse>, (StatusCode, String)> {
+    if query.limit == 0 || query.limit > 500 {
+        return Err((StatusCode::BAD_REQUEST, "invalid limit".to_string()));
+    }
+    let items = list_conversation_recall_repairs(
+        state.services.event_store.as_ref(),
+        CONVERSATION_RECALL_PROJECTION,
+        query.limit,
+    )
+    .await
+    .map_err(|error| {
+        eprintln!(
+            "PROJECTION_REPAIR_LIST_FAILED projection_name={} error={}",
+            CONVERSATION_RECALL_PROJECTION, error
+        );
+        (StatusCode::INTERNAL_SERVER_ERROR, error)
+    })?;
+    Ok(Json(ProjectionRepairListResponse { items }))
+}
+
+async fn admin_inspect_projection(
+    Path((projection_name, event_id)): Path<(String, String)>,
+    State(state): State<AppState>,
+) -> Result<Json<ProjectionInspectionResponse>, (StatusCode, String)> {
+    let state_record = inspect_conversation_recall_projection(
+        state.services.event_store.as_ref(),
+        projection_name.trim(),
+        event_id.trim(),
+    )
+    .await
+    .map_err(|error| projection_request_error(&projection_name, &event_id, error))?;
+    Ok(Json(ProjectionInspectionResponse {
+        state: state_record,
+    }))
+}
+
+async fn admin_retry_projection(
+    Path((projection_name, event_id)): Path<(String, String)>,
+    State(state): State<AppState>,
+) -> Result<Json<ProjectionRetryResponse>, (StatusCode, String)> {
+    let attempted_at_ms = epoch_milliseconds()?;
+    let outcome = retry_conversation_recall_projection(
+        state.services.event_store.as_ref(),
+        state.services.conversation_recall_store.as_ref(),
+        projection_name.trim(),
+        event_id.trim(),
+        attempted_at_ms,
+    )
+    .await
+    .map_err(|error| projection_request_error(&projection_name, &event_id, error))?;
+    let response = match outcome {
+        ProjectionApplicationOutcome::Projected { state } => ProjectionRetryResponse {
+            outcome: ProjectionRetryOutcome::Projected,
+            state: Some(state),
+            provider_error: None,
+            state_error: None,
+        },
+        ProjectionApplicationOutcome::Failed { state, error } => ProjectionRetryResponse {
+            outcome: ProjectionRetryOutcome::Failed,
+            state: Some(state),
+            provider_error: Some(error),
+            state_error: None,
+        },
+        ProjectionApplicationOutcome::StateUpdateFailed {
+            provider_error,
+            state_error,
+        } => ProjectionRetryResponse {
+            outcome: ProjectionRetryOutcome::StateUpdateFailed,
+            state: None,
+            provider_error,
+            state_error: Some(state_error),
+        },
+        ProjectionApplicationOutcome::NotApplicable => {
+            let error = format!(
+                "eligible projection repair unexpectedly became not applicable: projection_name={} event_id={}",
+                projection_name, event_id
+            );
+            eprintln!("PROJECTION_REPAIR_INVARIANT_FAILED error={error}");
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, error));
+        }
+    };
+    Ok(Json(response))
+}
+
+fn projection_request_error(
+    projection_name: &str,
+    event_id: &str,
+    error: String,
+) -> (StatusCode, String) {
+    let status = if error.contains("not found") {
+        StatusCode::NOT_FOUND
+    } else if error.contains("unsupported")
+        || error.contains("must not be empty")
+        || error.contains("not repairable")
+        || error.contains("ineligible")
+    {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    eprintln!(
+        "PROJECTION_REPAIR_REQUEST_FAILED projection_name={} event_id={} status={} error={}",
+        projection_name, event_id, status, error
+    );
+    (status, error)
 }
 
 fn epoch_milliseconds() -> Result<i64, (StatusCode, String)> {
@@ -1335,242 +1478,87 @@ fn epoch_milliseconds() -> Result<i64, (StatusCode, String)> {
     })
 }
 
-async fn admin_run_thought_process(
-    State(state): State<AppState>,
-    Json(payload): Json<ThoughtProcessRunRequest>,
-) -> Result<Json<ThoughtProcessRunResponse>, (StatusCode, String)> {
-    let mode = payload.mode.unwrap_or(ThoughtProcessRunMode::DryRun);
-    let event_history = admin_event_history(&state, &payload, mode).await?;
-    let overrides = state.prompts.overrides.read().await.clone();
-    let result = run_basic_thought_process_with_mode(
-        &state,
-        event_history.clone(),
-        &state.runtime.modules.runtime,
-        &state.prompts.base_or_default(&overrides),
-        &state.prompts.decision_or_default(&overrides),
-        &state.prompts.action_execution_or_default(&overrides),
-        mode,
-    )
-    .await
-    .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
-    let commit_events = if mode == ThoughtProcessRunMode::DryRun {
-        materialize_thought_process_commit_events(&payload, &result.action_results)
-            .map_err(|err| (StatusCode::BAD_REQUEST, err))?
-    } else {
-        Vec::new()
-    };
-    Ok(Json(ThoughtProcessRunResponse {
-        mode,
-        event_history,
-        commit_events,
-        result: ThoughtProcessInspection {
-            decision_context: result.decision_context,
-            deliberation_contributions: result.deliberation_contributions,
-            decision_output: result.decision_output,
-            action_results: result.action_results,
-            trace: result.trace,
-        },
-    }))
-}
-
 async fn admin_preview_thought_process_event_history(
     State(state): State<AppState>,
-    Json(payload): Json<ThoughtProcessRunRequest>,
+    Json(payload): Json<ThoughtProcessEventHistoryRequest>,
 ) -> Result<Json<ThoughtProcessEventHistoryResponse>, (StatusCode, String)> {
-    let event_history =
-        admin_event_history(&state, &payload, ThoughtProcessRunMode::DryRun).await?;
+    let event_history = admin_event_history(&state, &payload).await?;
     Ok(Json(ThoughtProcessEventHistoryResponse { event_history }))
 }
 
-async fn admin_commit_thought_process_dry_run(
-    State(state): State<AppState>,
-    Json(payload): Json<ThoughtProcessCommitDryRunRequest>,
-) -> Result<Json<ThoughtProcessCommitDryRunResponse>, (StatusCode, String)> {
-    if payload.events.is_empty() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "dry-run commit requires at least one event".to_string(),
-        ));
-    }
-    for event in &payload.events {
-        validate_dry_run_commit_event(event)?;
-    }
-    let mut committed = Vec::with_capacity(payload.events.len());
-    for event in payload.events {
-        append_admin_event(&state, &event).await?;
-        committed.push(event);
-    }
-    Ok(Json(ThoughtProcessCommitDryRunResponse {
-        events: committed,
-    }))
+fn component_experiment_persistence_request(
+    state: &AppState,
+    worker_id: &str,
+) -> Result<ComponentExperimentPersistenceRequest, (StatusCode, String)> {
+    let claim_lease_duration_ms =
+        i64::try_from(state.config.execution.claim_lease_ms).map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "configured execution claim lease exceeds signed 64-bit range".to_string(),
+            )
+        })?;
+    ComponentExperimentPersistenceRequest::new_now(worker_id, claim_lease_duration_ms).map_err(
+        |error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to prepare component experiment persistence: {error}"),
+            )
+        },
+    )
 }
 
-async fn admin_run_thought_process_component(
-    Path(component): Path<String>,
+async fn admin_run_decision_experiment(
     State(state): State<AppState>,
-    Json(payload): Json<ThoughtProcessComponentRunRequest>,
-) -> Result<Json<ThoughtProcessComponentRunResponse>, (StatusCode, String)> {
-    let mode = payload.mode.unwrap_or(ThoughtProcessRunMode::DryRun);
-    let overrides = state.prompts.overrides.read().await.clone();
-    let base = state.prompts.base_or_default(&overrides);
-    let decision_instructions = state.prompts.decision_or_default(&overrides);
-    let action_execution_instructions = state.prompts.action_execution_or_default(&overrides);
-    let component = component.trim().to_ascii_lowercase();
+    Json(payload): Json<DecisionExperimentRunRequest>,
+) -> Result<Json<DecisionExperimentRunResponse>, (StatusCode, String)> {
+    let request = component_experiment_persistence_request(&state, "admin-decision-experiment")?;
+    let execution_id = request.execution_id.clone();
+    let store = ExecutionStore::new(state.services.db.clone());
+    let (result, execution) = execute_persisted_saved_decision_experiment(
+        &store,
+        request,
+        payload.input,
+        payload.configuration,
+    )
+    .await
+    .map_err(|error| {
+        eprintln!(
+            "COMPONENT_EXPERIMENT_HTTP_FAILED execution_id={} component=decision error={}",
+            execution_id, error
+        );
+        (StatusCode::INTERNAL_SERVER_ERROR, error)
+    })?;
+    Ok(Json(DecisionExperimentRunResponse { execution, result }))
+}
 
-    match component.as_str() {
-        "cognition" => {
-            let event_history = payload.event_history.ok_or_else(|| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    "event_history is required for cognition".to_string(),
-                )
-            })?;
-            let cognition = AppCognition::new(state.clone(), mode == ThoughtProcessRunMode::DryRun);
-            let cognition_run = cognition
-                .build_decision_context(&ThoughtProcessInput {
-                    events: event_history,
-                })
-                .await
-                .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err))?;
-            Ok(Json(ThoughtProcessComponentRunResponse {
-                component,
-                mode,
-                output: serde_json::to_value(cognition_run.context)
-                    .map_err(internal_serialize_error)?,
-                trace: Vec::new(),
-            }))
-        }
-        "deliberation" => {
-            let decision_context = payload.decision_context.ok_or_else(|| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    "decision_context is required for deliberation".to_string(),
-                )
-            })?;
-            let contributors = build_prompt_deliberation_contributors(
-                &state,
-                &state.runtime.modules.runtime,
-                &base,
-            )
-            .await
-            .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err))?;
-            let result =
-                run_deliberation_contributors(&contributors, &decision_context, None, "admin")
-                    .await
-                    .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err))?;
-            Ok(Json(ThoughtProcessComponentRunResponse {
-                component,
-                mode,
-                output: serde_json::to_value(result.contributions)
-                    .map_err(internal_serialize_error)?,
-                trace: result.traces,
-            }))
-        }
-        "decision" => {
-            let decision_context = payload.decision_context.ok_or_else(|| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    "decision_context is required for decision".to_string(),
-                )
-            })?;
-            let contributions = payload.deliberation_contributions.ok_or_else(|| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    "deliberation_contributions is required for decision".to_string(),
-                )
-            })?;
-            let usage_recorder: Arc<dyn LlmUsageRecorder> =
-                Arc::new(DbLlmUsageRecorder::new(state.services.db.clone()));
-            let decision = DecisionService::new(build_response_api_llm(ResponseApiConfig {
-                model: state.runtime.modules.runtime.model.clone(),
-                instructions: build_decision_instructions(
-                    &base,
-                    &decision_instructions,
-                    state
-                        .config
-                        .internal_prompts
-                        .decision_action_planning_instructions
-                        .as_str(),
-                ),
-                temperature: state.runtime.modules.runtime.temperature,
-                max_output_tokens: state.runtime.modules.runtime.max_output_tokens,
-                tools: Vec::new(),
-                tool_handler: None,
-                usage_recorder: Some(usage_recorder),
-                usage_context: Some(LlmUsageContext::new("user", "decision:admin")),
-                max_tool_rounds: 0,
-            }));
-            let output = decision
-                .decide(&decision_context, &contributions)
-                .await
-                .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
-            Ok(Json(ThoughtProcessComponentRunResponse {
-                component,
-                mode,
-                output: serde_json::to_value(output.output).map_err(internal_serialize_error)?,
-                trace: Vec::new(),
-            }))
-        }
-        "action_execution" => {
-            let available_actions = payload.available_actions.ok_or_else(|| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    "available_actions is required for action_execution".to_string(),
-                )
-            })?;
-            let selected_actions = payload.selected_actions.ok_or_else(|| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    "selected_actions is required for action_execution".to_string(),
-                )
-            })?;
-            let action_context = payload.action_context.ok_or_else(|| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    "action_context is required for action_execution".to_string(),
-                )
-            })?;
-            let action_execution = ActionExecutionService::with_default_executors(
-                emit_event_blocking(state.clone()),
-                &state.runtime.modules.runtime,
-                &state,
-                &action_execution_instructions,
-                state
-                    .config
-                    .internal_prompts
-                    .perform_task_instructions
-                    .as_str(),
-            );
-            let output = action_execution
-                .execute(
-                    &available_actions,
-                    &selected_actions,
-                    &action_context,
-                    mode,
-                    None,
-                    "admin",
-                )
-                .await;
-            Ok(Json(ThoughtProcessComponentRunResponse {
-                component,
-                mode,
-                output: serde_json::to_value(output.action_results)
-                    .map_err(internal_serialize_error)?,
-                trace: Vec::new(),
-            }))
-        }
-        _ => Err((
-            StatusCode::BAD_REQUEST,
-            "component must be one of cognition, deliberation, decision, action_execution"
-                .to_string(),
-        )),
-    }
+async fn admin_run_contributor_experiment(
+    State(state): State<AppState>,
+    Json(payload): Json<ContributorExperimentRunRequest>,
+) -> Result<Json<ContributorExperimentRunResponse>, (StatusCode, String)> {
+    let request = component_experiment_persistence_request(&state, "admin-contributor-experiment")?;
+    let execution_id = request.execution_id.clone();
+    let component = format!("deliberation:{}", payload.input.contributor_name);
+    let store = ExecutionStore::new(state.services.db.clone());
+    let (result, execution) = execute_persisted_saved_contributor_experiment(
+        &store,
+        request,
+        payload.input,
+        payload.configuration,
+    )
+    .await
+    .map_err(|error| {
+        eprintln!(
+            "COMPONENT_EXPERIMENT_HTTP_FAILED execution_id={} component={} error={}",
+            execution_id, component, error
+        );
+        (StatusCode::INTERNAL_SERVER_ERROR, error)
+    })?;
+    Ok(Json(ContributorExperimentRunResponse { execution, result }))
 }
 
 async fn admin_event_history(
     state: &AppState,
-    payload: &ThoughtProcessRunRequest,
-    mode: ThoughtProcessRunMode,
+    payload: &ThoughtProcessEventHistoryRequest,
 ) -> Result<Vec<Event>, (StatusCode, String)> {
     let excluded_event_ids = payload
         .exclude_event_ids
@@ -1594,111 +1582,9 @@ async fn admin_event_history(
         .filter(|value| !value.is_empty())
     {
         let event = emit_input_text("user", "message", input);
-        if mode == ThoughtProcessRunMode::Commit {
-            record_event(state, event.clone())
-                .await
-                .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
-        }
         event_history.push(event);
     }
     Ok(event_history)
-}
-
-fn materialize_thought_process_commit_events(
-    payload: &ThoughtProcessRunRequest,
-    action_results: &[crate::application::thought_process_service::ActionResult],
-) -> Result<Vec<Event>, String> {
-    let mut events = Vec::new();
-    if let Some(input) = payload
-        .input
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        events.push(emit_input_text("user", "message", input));
-    }
-    for result in action_results {
-        if result.name == "perform_task" && result.ok {
-            return Err(
-                "dry-run commit cannot materialize perform_task because dry-run does not execute tools"
-                    .to_string(),
-            );
-        }
-        if result.name == "user_reply" && result.ok {
-            events.push(emit_response_text(result.output.clone()));
-        }
-        events.push(emit_action_result(
-            &result.name,
-            result.ok,
-            &result.output,
-            result.error.as_deref(),
-        ));
-    }
-    Ok(events)
-}
-
-fn validate_dry_run_commit_event(event: &Event) -> Result<(), (StatusCode, String)> {
-    let allowed = (event.source == "user"
-        && event.modality == "text"
-        && event.meta.tags.iter().any(|tag| tag == "input")
-        && event
-            .payload
-            .get("text")
-            .and_then(|value| value.as_str())
-            .is_some())
-        || (event.source == "assistant"
-            && event.modality == "text"
-            && event.meta.tags.iter().any(|tag| tag == "response")
-            && event
-                .payload
-                .get("text")
-                .and_then(|value| value.as_str())
-                .is_some())
-        || (event.source == "action_execution"
-            && event.modality == "state"
-            && event.meta.tags.iter().any(|tag| tag == "action.result")
-            && event
-                .payload
-                .get("action")
-                .and_then(|value| value.as_str())
-                .is_some()
-            && event
-                .payload
-                .get("ok")
-                .and_then(|value| value.as_bool())
-                .is_some());
-    if allowed {
-        Ok(())
-    } else {
-        Err((
-            StatusCode::BAD_REQUEST,
-            format!(
-                "unsupported dry-run commit event: source={} modality={}",
-                event.source, event.modality
-            ),
-        ))
-    }
-}
-
-async fn append_admin_event(state: &AppState, event: &Event) -> Result<(), (StatusCode, String)> {
-    state
-        .services
-        .event_store
-        .append(event)
-        .await
-        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
-    let _ = state.services.tx.send(event.clone());
-    state
-        .services
-        .conversation_recall_store
-        .upsert_event_projection(event)
-        .await
-        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
-    Ok(())
-}
-
-fn internal_serialize_error(err: serde_json::Error) -> (StatusCode, String) {
-    (StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
 }
 
 async fn debug_events(
@@ -2924,12 +2810,9 @@ async fn build_effective_prompts(state: &AppState) -> Result<PromptsPayload, (St
 mod tests {
     use super::{
         build_admin_session_clear_cookie, build_admin_session_cookie, event_has_any_tag,
-        event_has_tag, matches_event_for_requested_tags, materialize_thought_process_commit_events,
-        normalize_event_tags, parse_events_query_tags, read_spec_info_version,
-        validate_dry_run_commit_event, verify_auth,
+        event_has_tag, matches_event_for_requested_tags, normalize_event_tags,
+        parse_events_query_tags, read_spec_info_version, verify_auth,
     };
-    use crate::application::thought_process_service::{ActionResult, ThoughtProcessRunMode};
-    use crate::debug_api::ThoughtProcessRunRequest;
     use crate::event::contracts::response_text;
 
     #[test]
@@ -3027,60 +2910,5 @@ mod tests {
     fn parse_events_query_tags_ignores_non_standard_bracket_form() {
         let tags = parse_events_query_tags(Some("tags[]=input&tags[]=response"));
         assert!(tags.is_empty());
-    }
-
-    #[test]
-    fn materialize_commit_events_matches_user_reply_commit_contract() {
-        let request = ThoughtProcessRunRequest {
-            input: Some("hello".to_string()),
-            history_limit: None,
-            history_cutoff_ts: None,
-            exclude_event_ids: None,
-            mode: Some(ThoughtProcessRunMode::DryRun),
-        };
-        let events = materialize_thought_process_commit_events(
-            &request,
-            &[ActionResult {
-                name: "user_reply".to_string(),
-                ok: true,
-                output: "hi".to_string(),
-                error: None,
-            }],
-        )
-        .expect("must materialize user reply");
-
-        assert_eq!(events.len(), 3);
-        assert_eq!(events[0].source, "user");
-        assert_eq!(events[0].payload["text"], "hello");
-        assert_eq!(events[1].source, "assistant");
-        assert_eq!(events[1].payload["text"], "hi");
-        assert_eq!(events[2].source, "action_execution");
-        assert_eq!(events[2].payload["action"], "user_reply");
-        for event in events {
-            assert!(validate_dry_run_commit_event(&event).is_ok());
-        }
-    }
-
-    #[test]
-    fn materialize_commit_events_rejects_unexecuted_perform_task() {
-        let request = ThoughtProcessRunRequest {
-            input: None,
-            history_limit: None,
-            history_cutoff_ts: None,
-            exclude_event_ids: None,
-            mode: Some(ThoughtProcessRunMode::DryRun),
-        };
-        let err = materialize_thought_process_commit_events(
-            &request,
-            &[ActionResult {
-                name: "perform_task".to_string(),
-                ok: true,
-                output: "{}".to_string(),
-                error: None,
-            }],
-        )
-        .expect_err("perform_task dry-run output is not a commit result");
-
-        assert!(err.contains("perform_task"));
     }
 }

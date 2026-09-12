@@ -1,6 +1,6 @@
 # Event Execution Workbench Status
 
-Updated: 2026-09-12T19:12:52+09:00
+Updated: 2026-09-12T19:21:00+09:00
 State: main Astra leads directly after Sol retirement. Component work continues under Terra; disjoint Web UI and contract/example work is reassigned to Terra and Luna. Main owns backend integration and serialized verification/commits. Prior uncommitted work is preserved.
 Owner: main user-facing Astra session in Herdr `w4:p2`.
 Brief: [brief.md](brief.md).
@@ -89,19 +89,22 @@ Known defects and next integration actions for main Astra:
 
 - Main lead: user-facing Astra, Herdr `w4:p2`; no intermediate orchestrator.
 - Retired Sol worker: `tsuki-event-store`, handoff complete; exited to its shell, confirmed by foreground process inspection. Pane `w4:p5` now hosts independent `tsuki-contract-examples`, explicitly started with `gpt-5.6-luna`.
-- Retired Sol orchestrator: `tsuki-event-orch`, handoff and ownership release complete; session exit requested after final handoff. Shell confirmation and independent Terra replacement in `w4:p6` pending.
+- Retired Sol orchestrator: `tsuki-event-orch`, handoff and ownership release complete; exited to shell confirmed by foreground process inspection. Pane `w4:p6` now hosts independent `tsuki-web-workbench`, explicitly started with `gpt-5.6-terra`.
 - Component worker: `tsuki-component-lab`, `gpt-5.6-terra`, `w4:p7`; only [isolated-components-and-embedding](work/isolated-components-and-embedding.md), reports directly to main.
 - Contract/example worker: `tsuki-contract-examples`, `gpt-5.6-luna`, `w4:p5`; only [contracts-and-examples-completion](work/contracts-and-examples-completion.md), startup and assignment delivered.
-- Web worker: `tsuki-web-workbench`, `gpt-5.6-terra`; only [web-workbench-completion](work/web-workbench-completion.md), startup pending shell release.
+- Web worker: `tsuki-web-workbench`, `gpt-5.6-terra`, `w4:p6`; only [web-workbench-completion](work/web-workbench-completion.md), started and working.
 
 ### Direct ownership and immediate work
 
 - Main: `server_app.rs`, `debug_api.rs`, `main.rs`, `cli.rs`, runtime lifecycle/config/AppState/module wiring, `db.rs`, `execution_store.rs`, `component_experiment_service.rs`, overall state and commits. Review and close legacy side-effecting admin experiment routes, then integrate and verify the existing runtime lifecycle/persisted experiment slice.
-- Terra component worker: six paths explicitly listed in retirement handoff; no HTTP/CLI/UI/schema changes.
+- Terra component worker: original six-path handoff released to main; the bounded [embedding-scope-contract](work/embedding-scope-contract.md) correction reacquires only graph/retrieval and the affected activation test file. No HTTP/CLI/UI/schema changes.
 - Terra Web worker: two static HTML files and new Web behavioral tests only.
 - Luna contract worker: OpenAPI, workbench spec, component example fixtures and new contract validation tests only.
 - Existing uncommitted changes at `21e7b75` were reconciled against the two retirement handoffs. The index is empty; no predecessor test/format/commit command remains running. Component-worker commands remain worker-owned.
 - Main will commit task-state reorganization first, then coherent implementation increments; no broad staging or history rewrite. Do not report the historical 172-test checkpoint as verification of current concurrent edits.
+- Reorganization committed as `f2b6e4c`. Main integration checkpoint with released component changes: `cargo test --offline --bin tsuki-core-rust --no-fail-fast` passed 169/169 using established `/tmp` Cargo roots. Subsequently main removed all three legacy full/component/dry-run-commit routes and their implementation/DTOs, made event-history preview structurally read-only, and added two passing DTO regression tests (`cargo test --offline --bin tsuki-core-rust debug_api::tests`). UI and API owners were notified of exact contracts. No main test command remains pending.
+- Main backend handoff for serialization: required claim-lease config/AppState wiring, startup recovery and durable drainer, persisted Decision/contributor HTTP endpoints, projection inspect/retry endpoints, unknown-disposition wake, and complete removal of legacy side-effecting experiment paths. Post-removal `cargo test --offline --bin tsuki-core-rust server_app::tests` passed 12/12; both changed server/DTO files pass scoped rustfmt and diff checks. The removed legacy commit tests were replaced by read-only-preview boundary tests, not counted as additional total coverage.
+- Delivery inspection: `docker/core/Dockerfile` merges `core/config.toml` and `core/config.prod.toml` into `/tmp/config.toml` and copies that into the runtime image, so the required non-secret execution configuration follows the existing image build path; no new environment variable/secret is introduced. Luna owns the remaining doc/API reconciliation and repeatable contract/CLI evidence.
 
 ## Work Items
 
@@ -155,9 +158,9 @@ Known defects and next integration actions for main Astra:
 
 ## Pending Operations
 
-- Durable persistence was serialized as `fbebd54 feat: add durable execution persistence`, including the director-only continuation amendment and final 11/11 focused-test evidence.
-- Provider request budgeting was serialized as `45c0590 feat: enforce provider request budgets` without staging runtime/API work in progress.
-- Durable runtime execution was serialized as `41ccce9 feat: process events through durable executions` without the unrelated component-experiment record or static UI drafts.
-- Serialize the verified direct scheduler-ingress increment with its same-day event-contract documentation.
-- Wire atomic ingress to durable runtime claims, restart recovery, explicit terminal outcomes, component inspection records, source/consumed/produced references, and projection repair state.
-- Complete persisted execution/component APIs, Web UI save/import/run/compare flows, experiment capability isolation, embedding accounting, API/design/ADR documentation, and full offline verification. The initial component milestone is not the terminal state.
+- Main serializes the tested backend integration increment without worker-owned Rust/UI/API edits.
+- Await the three bounded worker handoffs: explicit graph scope contract; Web UI behavior checks; API/docs/CLI fixtures. Do not repeat routine progress polling or tests while files are still owned.
+- Main reviews/commits the prior component/embedding changes together with the nullable timing/error persistence mapping after the graph-scope correction. Reassess the predecessor's additive migration for a table introduced by this same change against the breaking-by-default policy; it is not an approved compatibility exception.
+- Snapshot cognition/action functions are implemented but their saved experiment service/CLI/HTTP/UI assembly remains unfinished. Their actual capability boundary is snapshot composition/action dispatch, not a claim that the entire live cognition pipeline was exercised.
+- Runtime lifecycle currently drains one execution at a time; lease-expiry handling while that local execution remains in flight needs explicit behavioral verification. The store-level no-duplicate test alone is not evidence of live-driver responsiveness. Do not treat lease duration as a provider cancellation timeout.
+- Final combined-tree Rust, API and UI verification, contract/doc/delivery reconciliation and clean explained Git state remain required. No production deployment or live paid provider check is authorized. No parent completion is declared.

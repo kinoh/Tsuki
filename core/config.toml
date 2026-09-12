@@ -2,6 +2,9 @@
 port = 2953
 admin_cookie_secure = false
 
+[execution]
+claim_lease_ms = 60000
+
 [llm]
 model = "gpt-5.4-mini"
 router_model = "gpt-5-nano"
