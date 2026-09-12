@@ -1,7 +1,7 @@
 # Event Execution Workbench Status
 
-Updated: 2026-09-12T15:37:03+09:00
-State: first persistence and component work items ready; worker startup pending.
+Updated: 2026-09-12T15:38:10+09:00
+State: persistence and component workers active; orchestrator implementing integration boundaries.
 Owner: `tsuki-event-orch`, independent `gpt-5.6-sol` orchestrator in Herdr `w4:p6`.
 Brief: [brief.md](brief.md).
 Repository: `/home/kino/src/tsuki`, branch `main`, initial HEAD `dbae0ea`.
@@ -11,6 +11,8 @@ Initial uncommitted changes: none.
 
 - Director: Herdr `w4:p2`, user-facing Astra session.
 - Orchestrator: created sibling pane `w4:p6`; starting `tsuki-event-orch` with model `gpt-5.6-sol`, `--approve-for-me --no-alt-screen`.
+- Persistence worker: `tsuki-event-store`, independent `gpt-5.6-sol` in Herdr `w4:p5`, active on [execution-persistence](work/execution-persistence.md). Work-record ownership transferred when prompted.
+- Component worker: `tsuki-component-lab`, independent `gpt-5.6-terra` in Herdr `w4:p7`, active on [component-workbench](work/component-workbench.md). Work-record ownership transferred when prompted.
 
 ## Work Items
 
@@ -32,6 +34,11 @@ Initial uncommitted changes: none.
 
 ## Pending Operations and Next Actions
 
-- Start the two recorded independent workers in sibling Herdr panes and record their pane/name ownership immediately.
 - Inspect and implement the orchestrator-owned canonical persistence/publication failure boundary without overlapping worker paths.
 - Implement persistence/isolation correctness first, then the complete standalone Decision milestone and the remaining execution-management, component, observability, UI, documentation, and verification scope.
+
+## Pending Operations
+
+- `tsuki-event-store` is implementing the durable persistence substrate in the shared worktree. Inspect with `herdr agent get/read tsuki-event-store`; do not rerun or reassign until its work record and actual files are reconciled.
+- `tsuki-component-lab` is implementing typed standalone Decision/contributor execution in the shared worktree. Inspect with `herdr agent get/read tsuki-component-lab`; do not rerun or reassign until its work record and actual files are reconciled.
+- Both workers were instructed not to stage or commit. The orchestrator owns serialized staging/commits after each reported coherent checkpoint.
