@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::HashMap, collections::HashSet, sync::Arc, time::Instant};
+use std::{collections::HashMap, collections::HashSet, fs, path::Path, sync::Arc, time::Instant};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
 use tokio::runtime::Handle;
 use uuid::Uuid;
@@ -262,6 +262,188 @@ pub(crate) struct DeliberationContributorResult {
     pub(crate) llm_usage: Option<ComponentLlmUsage>,
 }
 
+/// Identifies how a standalone component input was obtained. The origin is part
+/// of the persisted execution contract, never an inference made by a runner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ComponentInputOrigin {
+    Captured {
+        source_event_ids: Vec<String>,
+    },
+    Imported {
+        source_record_id: String,
+    },
+    Synthetic {
+        description: String,
+    },
+    Edited {
+        source_record_id: String,
+        description: String,
+    },
+    Runtime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DecisionComponentInput {
+    pub(crate) origin: ComponentInputOrigin,
+    pub(crate) context: DecisionContext,
+    pub(crate) contributions: DeliberationContributions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ContributorComponentInput {
+    pub(crate) origin: ComponentInputOrigin,
+    pub(crate) contributor_name: String,
+    pub(crate) context: DecisionContext,
+    pub(crate) context_template: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ContributorComponentOutput {
+    pub(crate) contributions: DeliberationContributions,
+    pub(crate) trace: Option<ComponentTrace>,
+}
+
+/// A paid-call limit is deliberately measured in adapter calls, not inferred
+/// token prices. Callers must select the unit and limit explicitly.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PaidCallBudgetUnit {
+    LlmAdapterCall,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PaidCallBudget {
+    pub(crate) unit: PaidCallBudgetUnit,
+    pub(crate) limit: u32,
+    pub(crate) consumed: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PaidCallBudgetStatus {
+    pub(crate) unit: PaidCallBudgetUnit,
+    pub(crate) limit: u32,
+    pub(crate) consumed: u32,
+    pub(crate) remaining: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ComponentAdapterConfig {
+    Fixture {
+        fixture_path: String,
+    },
+    ResponseApi {
+        model: String,
+        instructions: String,
+        temperature: Option<f32>,
+        max_output_tokens: Option<u32>,
+    },
+    Runtime {
+        model: Option<String>,
+        temperature: Option<f32>,
+        max_output_tokens: Option<u32>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ComponentExecutionAuthorization {
+    Runtime,
+    Experiment { paid_call_budget: PaidCallBudget },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ComponentExecutionConfig {
+    pub(crate) adapter: ComponentAdapterConfig,
+    pub(crate) authorization: ComponentExecutionAuthorization,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ComponentExecutionState {
+    Completed,
+    Failed,
+    BudgetStopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ComponentCallUsage {
+    Unknown,
+    Reported {
+        usage_stat_id: Option<String>,
+        input_tokens: Option<i64>,
+        output_tokens: Option<i64>,
+        total_tokens: Option<i64>,
+        reasoning_tokens: Option<i64>,
+        cached_input_tokens: Option<i64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ComponentCallObservation {
+    pub(crate) ordinal: u32,
+    pub(crate) paid_units: u32,
+    pub(crate) elapsed_ms: u128,
+    pub(crate) usage: ComponentCallUsage,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ComponentExecutionFailure {
+    Adapter { message: String },
+    BudgetStopped { message: String },
+    Decision { error: DecisionError },
+    Contributor { message: String },
+    Configuration { message: String },
+    Fixture { message: String },
+}
+
+impl ComponentExecutionFailure {
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::Adapter { message }
+            | Self::BudgetStopped { message }
+            | Self::Contributor { message }
+            | Self::Configuration { message }
+            | Self::Fixture { message } => message.clone(),
+            Self::Decision { error } => error.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct ComponentExecutionEnvelope<I, O> {
+    pub(crate) component: String,
+    pub(crate) input: I,
+    pub(crate) configuration: ComponentExecutionConfig,
+    pub(crate) rendered_prompt: String,
+    pub(crate) state: ComponentExecutionState,
+    pub(crate) duration_ms: u128,
+    pub(crate) calls: Vec<ComponentCallObservation>,
+    pub(crate) budget: Option<PaidCallBudgetStatus>,
+    pub(crate) output: Option<TypedComponentOutput<O>>,
+    pub(crate) error: Option<ComponentExecutionFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct TypedComponentOutput<T> {
+    pub(crate) value: T,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct DecisionInspection {
+    pub(crate) input: DecisionComponentInput,
+    pub(crate) rendered_prompt: String,
+}
+
 pub(crate) struct ThoughtProcessService {
     cognition: Arc<dyn CognitionComponent>,
     contributors: Vec<Arc<dyn DeliberationContributor>>,
@@ -473,7 +655,7 @@ impl ThoughtProcessService {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) enum DecisionError {
     Llm(String),
     InvalidJson(String),
@@ -504,6 +686,7 @@ impl std::error::Error for DecisionError {}
 
 pub(crate) struct DecisionService {
     llm: Arc<dyn LlmAdapter>,
+    execution_config: ComponentExecutionConfig,
 }
 
 pub(crate) struct AppCognition {
@@ -521,6 +704,7 @@ pub(crate) struct PromptDeliberationContributor {
     name: String,
     llm: Arc<dyn LlmAdapter>,
     context_template: String,
+    execution_config: ComponentExecutionConfig,
 }
 
 impl PromptDeliberationContributor {
@@ -528,11 +712,13 @@ impl PromptDeliberationContributor {
         name: impl Into<String>,
         llm: Arc<dyn LlmAdapter>,
         context_template: impl Into<String>,
+        execution_config: ComponentExecutionConfig,
     ) -> Self {
         Self {
             name: name.into(),
             llm,
             context_template: context_template.into(),
+            execution_config,
         }
     }
 }
@@ -547,42 +733,40 @@ impl DeliberationContributor for PromptDeliberationContributor {
         &self,
         context: &DecisionContext,
     ) -> Result<DeliberationContributorResult, String> {
-        let input = render_contributor_input(&self.context_template, context);
+        let input = ContributorComponentInput {
+            origin: ComponentInputOrigin::Runtime,
+            contributor_name: self.name.clone(),
+            context: context.clone(),
+            context_template: self.context_template.clone(),
+        };
+        let rendered_prompt = render_contributor_input(&input.context_template, &input.context);
         println!(
             "THOUGHT_CONTRIBUTOR stage=start source={} input_len={}",
             self.name,
-            input.len()
+            rendered_prompt.len()
         );
-        let response = self
-            .llm
-            .respond(LlmRequest { input })
-            .await
-            .map_err(|err| err.to_string())?;
-        let llm_usage = component_llm_usage(&format!("deliberation:{}", self.name), &response);
-        let text = response.text.trim().to_string();
+        let execution =
+            execute_contributor_component(input, self.execution_config.clone(), self.llm.clone())
+                .await;
+        let (execution_output, execution_error, execution_calls) =
+            (execution.output, execution.error, execution.calls);
+        let output = execution_output.map(|output| output.value).ok_or_else(|| {
+            execution_error
+                .map(|failure| failure.message())
+                .unwrap_or_else(|| "contributor execution ended without output".to_string())
+        })?;
+        let llm_usage =
+            component_llm_usage_from_call(&format!("deliberation:{}", self.name), &execution_calls);
         println!(
-            "THOUGHT_CONTRIBUTOR stage=end source={} text_len={}",
+            "THOUGHT_CONTRIBUTOR stage=end source={} intent_candidates={}",
             self.name,
-            text.len()
+            output.contributions.intent_candidates.len()
         );
-        if text.is_empty() {
-            Ok(DeliberationContributorResult {
-                llm_usage,
-                ..DeliberationContributorResult::default()
-            })
-        } else {
-            Ok(DeliberationContributorResult {
-                contributions: DeliberationContributions {
-                    intent_candidates: vec![IntentCandidate {
-                        source: self.name.clone(),
-                        text,
-                    }],
-                    constraints: Vec::new(),
-                },
-                trace: None,
-                llm_usage,
-            })
-        }
+        Ok(DeliberationContributorResult {
+            contributions: output.contributions,
+            trace: output.trace,
+            llm_usage,
+        })
     }
 }
 
@@ -796,25 +980,28 @@ pub(crate) async fn run_basic_thought_process_with_mode(
 ) -> Result<ThoughtProcessResult, ThoughtProcessError> {
     let usage_recorder: Arc<dyn LlmUsageRecorder> =
         Arc::new(DbLlmUsageRecorder::new(state.services.db.clone()));
-    let decision = DecisionService::new(build_response_api_llm(ResponseApiConfig {
-        model: runtime.model.clone(),
-        instructions: build_decision_instructions(
-            base_instructions,
-            decision_instructions,
-            state
-                .config
-                .internal_prompts
-                .decision_action_planning_instructions
-                .as_str(),
-        ),
-        temperature: runtime.temperature,
-        max_output_tokens: runtime.max_output_tokens,
-        tools: Vec::new(),
-        tool_handler: None,
-        usage_recorder: Some(usage_recorder),
-        usage_context: Some(LlmUsageContext::new("user", "decision")),
-        max_tool_rounds: 0,
-    }));
+    let decision = DecisionService::with_execution_config(
+        build_response_api_llm(ResponseApiConfig {
+            model: runtime.model.clone(),
+            instructions: build_decision_instructions(
+                base_instructions,
+                decision_instructions,
+                state
+                    .config
+                    .internal_prompts
+                    .decision_action_planning_instructions
+                    .as_str(),
+            ),
+            temperature: runtime.temperature,
+            max_output_tokens: runtime.max_output_tokens,
+            tools: Vec::new(),
+            tool_handler: None,
+            usage_recorder: Some(usage_recorder),
+            usage_context: Some(LlmUsageContext::new("user", "decision")),
+            max_tool_rounds: 0,
+        }),
+        runtime_component_config(runtime),
+    );
     let emit_event = emit_event_blocking(state.clone());
     let action_execution = ActionExecutionService::with_default_executors(
         emit_event.clone(),
@@ -892,6 +1079,7 @@ pub(crate) async fn build_prompt_deliberation_contributors(
                 .internal_prompts
                 .deliberation_contributor_context_template
                 .clone(),
+            runtime_component_config(runtime),
         )));
     }
     Ok(contributors)
@@ -918,9 +1106,490 @@ fn compose_prompt_sections(sections: &[&str]) -> String {
         .join("\n\n")
 }
 
+impl ComponentExecutionConfig {
+    fn runtime() -> Self {
+        Self {
+            adapter: ComponentAdapterConfig::Runtime {
+                model: None,
+                temperature: None,
+                max_output_tokens: None,
+            },
+            authorization: ComponentExecutionAuthorization::Runtime,
+        }
+    }
+}
+
+fn runtime_component_config(runtime: &ModuleRuntime) -> ComponentExecutionConfig {
+    ComponentExecutionConfig {
+        adapter: ComponentAdapterConfig::Runtime {
+            model: Some(runtime.model.clone()),
+            temperature: runtime.temperature,
+            max_output_tokens: runtime.max_output_tokens,
+        },
+        authorization: ComponentExecutionAuthorization::Runtime,
+    }
+}
+
+impl ComponentAdapterConfig {
+    fn paid_units_per_call(&self) -> u32 {
+        match self {
+            Self::Fixture { .. } => 0,
+            Self::ResponseApi { .. } | Self::Runtime { .. } => 1,
+        }
+    }
+}
+
+fn initial_budget_status(
+    authorization: &ComponentExecutionAuthorization,
+) -> Result<Option<PaidCallBudgetStatus>, ComponentExecutionFailure> {
+    match authorization {
+        ComponentExecutionAuthorization::Runtime => Ok(None),
+        ComponentExecutionAuthorization::Experiment { paid_call_budget } => {
+            if paid_call_budget.consumed > paid_call_budget.limit {
+                return Err(ComponentExecutionFailure::Configuration {
+                    message: format!(
+                        "paid call budget consumed={} exceeds limit={}",
+                        paid_call_budget.consumed, paid_call_budget.limit
+                    ),
+                });
+            }
+            Ok(Some(PaidCallBudgetStatus {
+                unit: paid_call_budget.unit.clone(),
+                limit: paid_call_budget.limit,
+                consumed: paid_call_budget.consumed,
+                remaining: paid_call_budget.limit - paid_call_budget.consumed,
+            }))
+        }
+    }
+}
+
+fn component_call_usage(response: &LlmResponse) -> ComponentCallUsage {
+    match &response.usage {
+        Some(usage) => ComponentCallUsage::Reported {
+            usage_stat_id: response.usage_stat_id.clone(),
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            total_tokens: usage.total_tokens,
+            reasoning_tokens: usage.reasoning_tokens,
+            cached_input_tokens: usage.cached_input_tokens,
+        },
+        None => ComponentCallUsage::Unknown,
+    }
+}
+
+fn component_llm_usage_from_call(
+    component_key: &str,
+    calls: &[ComponentCallObservation],
+) -> Option<ComponentLlmUsage> {
+    let usage = match calls.first()?.usage.clone() {
+        ComponentCallUsage::Unknown => return None,
+        ComponentCallUsage::Reported {
+            usage_stat_id,
+            input_tokens,
+            output_tokens,
+            total_tokens,
+            reasoning_tokens,
+            cached_input_tokens,
+        } => ComponentLlmUsage {
+            component_key: component_key.to_string(),
+            usage_stat_id,
+            input_tokens,
+            output_tokens,
+            total_tokens,
+            reasoning_tokens,
+            cached_input_tokens,
+        },
+    };
+    Some(usage)
+}
+
+fn failed_component_execution<I, O>(
+    component: &str,
+    input: I,
+    configuration: ComponentExecutionConfig,
+    rendered_prompt: String,
+    duration_ms: u128,
+    calls: Vec<ComponentCallObservation>,
+    budget: Option<PaidCallBudgetStatus>,
+    state: ComponentExecutionState,
+    failure: ComponentExecutionFailure,
+) -> ComponentExecutionEnvelope<I, O> {
+    ComponentExecutionEnvelope {
+        component: component.to_string(),
+        input,
+        configuration,
+        rendered_prompt,
+        state,
+        duration_ms,
+        calls,
+        budget,
+        output: None,
+        error: Some(failure),
+    }
+}
+
+async fn execute_single_component_call<I, O, F>(
+    component: &str,
+    input: I,
+    rendered_prompt: String,
+    configuration: ComponentExecutionConfig,
+    llm: Arc<dyn LlmAdapter>,
+    decode: F,
+) -> ComponentExecutionEnvelope<I, O>
+where
+    I: Clone,
+    F: FnOnce(&LlmResponse) -> Result<O, ComponentExecutionFailure>,
+{
+    let started = Instant::now();
+    let mut budget = match initial_budget_status(&configuration.authorization) {
+        Ok(status) => status,
+        Err(failure) => {
+            return failed_component_execution(
+                component,
+                input,
+                configuration,
+                rendered_prompt,
+                started.elapsed().as_millis(),
+                Vec::new(),
+                None,
+                ComponentExecutionState::Failed,
+                failure,
+            )
+        }
+    };
+    let paid_units = configuration.adapter.paid_units_per_call();
+    if paid_units > 0 {
+        if let Some(status) = budget.as_mut() {
+            if status.remaining < paid_units {
+                let failure = ComponentExecutionFailure::BudgetStopped {
+                    message: format!(
+                        "paid call budget exhausted before component={} required_units={} remaining={}",
+                        component, paid_units, status.remaining
+                    ),
+                };
+                return failed_component_execution(
+                    component,
+                    input,
+                    configuration,
+                    rendered_prompt,
+                    started.elapsed().as_millis(),
+                    Vec::new(),
+                    budget,
+                    ComponentExecutionState::BudgetStopped,
+                    failure,
+                );
+            }
+            status.consumed += paid_units;
+            status.remaining -= paid_units;
+        }
+    }
+
+    println!(
+        "COMPONENT_EXECUTION stage=adapter_call_start component={} paid_units={} prompt_chars={}",
+        component,
+        paid_units,
+        rendered_prompt.len()
+    );
+    let call_started = Instant::now();
+    let response = llm
+        .respond(LlmRequest {
+            input: rendered_prompt.clone(),
+        })
+        .await;
+    let call_elapsed_ms = call_started.elapsed().as_millis();
+    match response {
+        Ok(response) => {
+            let calls = vec![ComponentCallObservation {
+                ordinal: 1,
+                paid_units,
+                elapsed_ms: call_elapsed_ms,
+                usage: component_call_usage(&response),
+                error: None,
+            }];
+            match decode(&response) {
+                Ok(output) => {
+                    println!(
+                        "COMPONENT_EXECUTION stage=adapter_call_end component={} ok=true duration_ms={}",
+                        component, call_elapsed_ms
+                    );
+                    ComponentExecutionEnvelope {
+                        component: component.to_string(),
+                        input,
+                        configuration,
+                        rendered_prompt,
+                        state: ComponentExecutionState::Completed,
+                        duration_ms: started.elapsed().as_millis(),
+                        calls,
+                        budget,
+                        output: Some(TypedComponentOutput { value: output }),
+                        error: None,
+                    }
+                }
+                Err(failure) => failed_component_execution(
+                    component,
+                    input,
+                    configuration,
+                    rendered_prompt,
+                    started.elapsed().as_millis(),
+                    calls,
+                    budget,
+                    ComponentExecutionState::Failed,
+                    failure,
+                ),
+            }
+        }
+        Err(err) => {
+            let message = err.to_string();
+            println!(
+                "COMPONENT_EXECUTION stage=adapter_call_end component={} ok=false duration_ms={} error={}",
+                component, call_elapsed_ms, message
+            );
+            failed_component_execution(
+                component,
+                input,
+                configuration,
+                rendered_prompt,
+                started.elapsed().as_millis(),
+                vec![ComponentCallObservation {
+                    ordinal: 1,
+                    paid_units,
+                    elapsed_ms: call_elapsed_ms,
+                    usage: ComponentCallUsage::Unknown,
+                    error: Some(message.clone()),
+                }],
+                budget,
+                ComponentExecutionState::Failed,
+                ComponentExecutionFailure::Adapter { message },
+            )
+        }
+    }
+}
+
+fn decode_decision_output(
+    input: &DecisionComponentInput,
+    response: &LlmResponse,
+) -> Result<DecisionOutput, ComponentExecutionFailure> {
+    let output = parse_decision_output(&response.text)
+        .map_err(|error| ComponentExecutionFailure::Decision { error })?;
+    validate_decision_actions(&input.context, &output)
+        .map_err(|error| ComponentExecutionFailure::Decision { error })?;
+    Ok(output)
+}
+
+pub(crate) async fn execute_decision_component(
+    input: DecisionComponentInput,
+    configuration: ComponentExecutionConfig,
+    llm: Arc<dyn LlmAdapter>,
+) -> ComponentExecutionEnvelope<DecisionComponentInput, DecisionOutput> {
+    let rendered_prompt = render_decision_input(&input.context, &input.contributions);
+    execute_single_component_call(
+        "decision",
+        input.clone(),
+        rendered_prompt,
+        configuration,
+        llm,
+        move |response| decode_decision_output(&input, response),
+    )
+    .await
+}
+
+pub(crate) async fn execute_contributor_component(
+    input: ContributorComponentInput,
+    configuration: ComponentExecutionConfig,
+    llm: Arc<dyn LlmAdapter>,
+) -> ComponentExecutionEnvelope<ContributorComponentInput, ContributorComponentOutput> {
+    let rendered_prompt = render_contributor_input(&input.context_template, &input.context);
+    let contributor_name = input.contributor_name.clone();
+    let component_key = format!("deliberation:{}", contributor_name);
+    execute_single_component_call(
+        &component_key,
+        input,
+        rendered_prompt,
+        configuration,
+        llm,
+        move |response| {
+            let text = response.text.trim().to_string();
+            let contributions = if text.is_empty() {
+                DeliberationContributions::default()
+            } else {
+                DeliberationContributions {
+                    intent_candidates: vec![IntentCandidate {
+                        source: contributor_name.clone(),
+                        text,
+                    }],
+                    constraints: Vec::new(),
+                }
+            };
+            Ok(ContributorComponentOutput {
+                contributions,
+                trace: None,
+            })
+        },
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComponentFixture {
+    text: String,
+    usage: Option<ComponentFixtureUsage>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComponentFixtureUsage {
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
+    total_tokens: Option<i64>,
+    reasoning_tokens: Option<i64>,
+    cached_input_tokens: Option<i64>,
+}
+
+struct FixtureLlm {
+    fixture: ComponentFixture,
+}
+
+#[async_trait]
+impl LlmAdapter for FixtureLlm {
+    async fn respond(&self, _request: LlmRequest) -> Result<LlmResponse, crate::llm::LlmError> {
+        Ok(LlmResponse {
+            text: self.fixture.text.clone(),
+            raw: json!({ "adapter": "fixture" }),
+            tool_calls: Vec::new(),
+            usage: self.fixture.usage.as_ref().map(|usage| LlmUsage {
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                total_tokens: usage.total_tokens,
+                reasoning_tokens: usage.reasoning_tokens,
+                cached_input_tokens: usage.cached_input_tokens,
+            }),
+            usage_stat_id: None,
+        })
+    }
+}
+
+fn build_component_adapter(
+    configuration: &ComponentExecutionConfig,
+) -> Result<Arc<dyn LlmAdapter>, ComponentExecutionFailure> {
+    match &configuration.adapter {
+        ComponentAdapterConfig::Fixture { fixture_path } => {
+            let fixture_text = fs::read_to_string(fixture_path).map_err(|err| {
+                ComponentExecutionFailure::Fixture {
+                    message: format!("fixture read failed path={} error={}", fixture_path, err),
+                }
+            })?;
+            let fixture =
+                serde_json::from_str::<ComponentFixture>(&fixture_text).map_err(|err| {
+                    ComponentExecutionFailure::Fixture {
+                        message: format!(
+                            "fixture parse failed path={} error={}",
+                            fixture_path, err
+                        ),
+                    }
+                })?;
+            Ok(Arc::new(FixtureLlm { fixture }))
+        }
+        ComponentAdapterConfig::ResponseApi {
+            model,
+            instructions,
+            temperature,
+            max_output_tokens,
+        } => {
+            if model.trim().is_empty() {
+                return Err(ComponentExecutionFailure::Configuration {
+                    message: "response_api model must not be empty".to_string(),
+                });
+            }
+            Ok(build_response_api_llm(ResponseApiConfig {
+                model: model.clone(),
+                instructions: instructions.clone(),
+                temperature: *temperature,
+                max_output_tokens: *max_output_tokens,
+                tools: Vec::new(),
+                tool_handler: None,
+                usage_recorder: None,
+                usage_context: None,
+                max_tool_rounds: 0,
+            }))
+        }
+        ComponentAdapterConfig::Runtime { .. } => Err(ComponentExecutionFailure::Configuration {
+            message: "runtime adapter must be supplied by the runtime caller".to_string(),
+        }),
+    }
+}
+
+pub(crate) fn load_decision_component_input(path: &Path) -> Result<DecisionComponentInput, String> {
+    let text = fs::read_to_string(path).map_err(|err| {
+        format!(
+            "decision input read failed path={} error={}",
+            path.display(),
+            err
+        )
+    })?;
+    serde_json::from_str(&text).map_err(|err| {
+        format!(
+            "decision input parse failed path={} error={}",
+            path.display(),
+            err
+        )
+    })
+}
+
+pub(crate) fn inspect_decision_component(input: DecisionComponentInput) -> DecisionInspection {
+    let rendered_prompt = render_decision_input(&input.context, &input.contributions);
+    DecisionInspection {
+        input,
+        rendered_prompt,
+    }
+}
+
+pub(crate) async fn execute_saved_decision_component(
+    input: DecisionComponentInput,
+    configuration: ComponentExecutionConfig,
+) -> ComponentExecutionEnvelope<DecisionComponentInput, DecisionOutput> {
+    let rendered_prompt = render_decision_input(&input.context, &input.contributions);
+    match build_component_adapter(&configuration) {
+        Ok(adapter) => execute_decision_component(input, configuration, adapter).await,
+        Err(failure) => {
+            let budget = initial_budget_status(&configuration.authorization)
+                .ok()
+                .flatten();
+            failed_component_execution(
+                "decision",
+                input,
+                configuration,
+                rendered_prompt,
+                0,
+                Vec::new(),
+                budget,
+                ComponentExecutionState::Failed,
+                failure,
+            )
+        }
+    }
+}
+
+fn decision_error_from_execution_failure(failure: ComponentExecutionFailure) -> DecisionError {
+    match failure {
+        ComponentExecutionFailure::Decision { error } => error,
+        other => DecisionError::Llm(other.message()),
+    }
+}
+
 impl DecisionService {
     pub(crate) fn new(llm: Arc<dyn LlmAdapter>) -> Self {
-        Self { llm }
+        Self::with_execution_config(llm, ComponentExecutionConfig::runtime())
+    }
+
+    pub(crate) fn with_execution_config(
+        llm: Arc<dyn LlmAdapter>,
+        execution_config: ComponentExecutionConfig,
+    ) -> Self {
+        Self {
+            llm,
+            execution_config,
+        }
     }
 
     pub(crate) async fn decide(
@@ -935,16 +1604,26 @@ impl DecisionService {
             contributions.intent_candidates.len(),
             contributions.constraints.len()
         );
-        let response = self
-            .llm
-            .respond(LlmRequest {
-                input: render_decision_input(context, contributions),
-            })
-            .await
-            .map_err(|err| DecisionError::Llm(err.to_string()))?;
-        let output = parse_decision_output(&response.text)?;
-        validate_decision_actions(context, &output)?;
-        let llm_usage = component_llm_usage("decision", &response);
+        let execution = execute_decision_component(
+            DecisionComponentInput {
+                origin: ComponentInputOrigin::Runtime,
+                context: context.clone(),
+                contributions: contributions.clone(),
+            },
+            self.execution_config.clone(),
+            self.llm.clone(),
+        )
+        .await;
+        let (execution_output, execution_error, execution_calls) =
+            (execution.output, execution.error, execution.calls);
+        let output = execution_output.map(|output| output.value).ok_or_else(|| {
+            execution_error
+                .map(decision_error_from_execution_failure)
+                .unwrap_or_else(|| {
+                    DecisionError::Llm("decision execution ended without output".to_string())
+                })
+        })?;
+        let llm_usage = component_llm_usage_from_call("decision", &execution_calls);
         println!(
             "THOUGHT_DECISION stage=end actions={} intent_scores={}",
             output.actions.len(),
@@ -2147,6 +2826,228 @@ mod tests {
 
     fn empty_contributions() -> DeliberationContributions {
         DeliberationContributions::default()
+    }
+
+    fn component_test_config(limit: u32) -> ComponentExecutionConfig {
+        ComponentExecutionConfig {
+            adapter: ComponentAdapterConfig::ResponseApi {
+                model: "test-model".to_string(),
+                instructions: "test instructions".to_string(),
+                temperature: None,
+                max_output_tokens: None,
+            },
+            authorization: ComponentExecutionAuthorization::Experiment {
+                paid_call_budget: PaidCallBudget {
+                    unit: PaidCallBudgetUnit::LlmAdapterCall,
+                    limit,
+                    consumed: 0,
+                },
+            },
+        }
+    }
+
+    fn temporary_component_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "tsuki-component-workbench-{}-{}.json",
+            name,
+            Uuid::new_v4()
+        ))
+    }
+
+    #[tokio::test]
+    async fn saved_synthetic_decision_input_runs_with_explicit_fixture_and_zero_actions() {
+        let input_path = temporary_component_path("input");
+        let fixture_path = temporary_component_path("fixture");
+        let input = DecisionComponentInput {
+            origin: ComponentInputOrigin::Synthetic {
+                description: "offline zero-action experiment".to_string(),
+            },
+            context: decision_context(),
+            contributions: empty_contributions(),
+        };
+        std::fs::write(
+            &input_path,
+            serde_json::to_vec(&input).expect("input must serialize"),
+        )
+        .expect("must write saved input");
+        std::fs::write(
+            &fixture_path,
+            json!({
+                "text": r#"{"actions":[],"intent_scores":[]}"#,
+                "usage": {
+                    "input_tokens": 13,
+                    "output_tokens": 4,
+                    "total_tokens": 17,
+                    "reasoning_tokens": null,
+                    "cached_input_tokens": null
+                }
+            })
+            .to_string(),
+        )
+        .expect("must write fixture");
+
+        let loaded = load_decision_component_input(&input_path).expect("must load saved input");
+        let execution = execute_saved_decision_component(
+            loaded,
+            ComponentExecutionConfig {
+                adapter: ComponentAdapterConfig::Fixture {
+                    fixture_path: fixture_path.display().to_string(),
+                },
+                authorization: ComponentExecutionAuthorization::Experiment {
+                    paid_call_budget: PaidCallBudget {
+                        unit: PaidCallBudgetUnit::LlmAdapterCall,
+                        limit: 0,
+                        consumed: 0,
+                    },
+                },
+            },
+        )
+        .await;
+
+        assert_eq!(execution.state, ComponentExecutionState::Completed);
+        assert_eq!(
+            execution.output.expect("typed output").value.actions.len(),
+            0
+        );
+        assert_eq!(execution.calls.len(), 1);
+        assert_eq!(execution.calls[0].paid_units, 0);
+        assert!(matches!(
+            &execution.calls[0].usage,
+            ComponentCallUsage::Reported {
+                total_tokens: Some(17),
+                ..
+            }
+        ));
+        let _ = std::fs::remove_file(input_path);
+        let _ = std::fs::remove_file(fixture_path);
+    }
+
+    #[test]
+    fn inspection_renders_saved_input_without_invoking_an_adapter() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let unused_adapter = StaticLlm {
+            response: Ok("must not be called".to_string()),
+            requests: requests.clone(),
+        };
+        let input = DecisionComponentInput {
+            origin: ComponentInputOrigin::Imported {
+                source_record_id: "record-1".to_string(),
+            },
+            context: decision_context(),
+            contributions: empty_contributions(),
+        };
+
+        let inspection = inspect_decision_component(input);
+
+        assert!(inspection
+            .rendered_prompt
+            .contains("The user greeted Tsuki."));
+        assert!(requests.lock().expect("lock").is_empty());
+        drop(unused_adapter);
+    }
+
+    #[tokio::test]
+    async fn exhausted_budget_stops_before_adapter_call() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let execution = execute_decision_component(
+            DecisionComponentInput {
+                origin: ComponentInputOrigin::Synthetic {
+                    description: "zero budget".to_string(),
+                },
+                context: decision_context(),
+                contributions: empty_contributions(),
+            },
+            component_test_config(0),
+            Arc::new(StaticLlm {
+                response: Ok(r#"{"actions":[],"intent_scores":[]}"#.to_string()),
+                requests: requests.clone(),
+            }),
+        )
+        .await;
+
+        assert_eq!(execution.state, ComponentExecutionState::BudgetStopped);
+        assert!(execution.calls.is_empty());
+        assert!(requests.lock().expect("lock").is_empty());
+        assert_eq!(
+            execution.budget.expect("budget status").remaining,
+            0,
+            "an exhausted budget must remain exhausted without a call"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_fixture_fails_without_provider_fallback() {
+        let fixture_path = temporary_component_path("missing-fixture");
+        let execution = execute_saved_decision_component(
+            DecisionComponentInput {
+                origin: ComponentInputOrigin::Imported {
+                    source_record_id: "record-1".to_string(),
+                },
+                context: decision_context(),
+                contributions: empty_contributions(),
+            },
+            ComponentExecutionConfig {
+                adapter: ComponentAdapterConfig::Fixture {
+                    fixture_path: fixture_path.display().to_string(),
+                },
+                authorization: ComponentExecutionAuthorization::Experiment {
+                    paid_call_budget: PaidCallBudget {
+                        unit: PaidCallBudgetUnit::LlmAdapterCall,
+                        limit: 0,
+                        consumed: 0,
+                    },
+                },
+            },
+        )
+        .await;
+
+        assert_eq!(execution.state, ComponentExecutionState::Failed);
+        assert!(execution.calls.is_empty());
+        assert!(matches!(
+            execution.error,
+            Some(ComponentExecutionFailure::Fixture { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn individual_contributor_runs_without_batch_selection() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let execution = execute_contributor_component(
+            ContributorComponentInput {
+                origin: ComponentInputOrigin::Edited {
+                    source_record_id: "record-1".to_string(),
+                    description: "run only curiosity".to_string(),
+                },
+                contributor_name: "curiosity".to_string(),
+                context: decision_context(),
+                context_template: "Context: {{decision_context}}\nActions: {{available_actions}}"
+                    .to_string(),
+            },
+            component_test_config(1),
+            Arc::new(StaticLlm {
+                response: Ok("operation=add; motive=play; target=moon".to_string()),
+                requests: requests.clone(),
+            }),
+        )
+        .await;
+
+        let output = execution.output.expect("contributor output").value;
+        assert_eq!(execution.state, ComponentExecutionState::Completed);
+        assert_eq!(output.contributions.intent_candidates.len(), 1);
+        assert_eq!(
+            output.contributions.intent_candidates[0].source,
+            "curiosity"
+        );
+        assert_eq!(
+            execution.budget.expect("budget status"),
+            PaidCallBudgetStatus {
+                unit: PaidCallBudgetUnit::LlmAdapterCall,
+                limit: 1,
+                consumed: 1,
+                remaining: 0,
+            }
+        );
+        assert_eq!(requests.lock().expect("lock").len(), 1);
     }
 
     fn user_reply_action(target: &str) -> ExecutableAction {
