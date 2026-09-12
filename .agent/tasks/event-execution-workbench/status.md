@@ -22,6 +22,7 @@ Initial uncommitted changes: none.
 - [runtime-execution](work/runtime-execution.md): atomic ingress enqueue, durable claim processing, restart recovery, execution/component/event-reference persistence, and experiment isolation. Related `gpt-5.6-sol` continuation in `w4:p5` after the persistence substrate commit.
 - [provider-request-budget](work/provider-request-budget.md): complete in `45c0590`; concurrency-safe finite allowance is enforced before every actual LLM or paid embedding provider request and is wired into both main and standalone crate roots.
 - [component-experiments](work/component-experiments.md): planned related Terra continuation for persisted, provider-budgeted Decision and individual-contributor experiments shared by CLI and HTTP assembly.
+- [projection-repair](work/projection-repair.md): planned after runtime path serialization; durable conversation-recall lag/failure state and explicit canonical-event replay without history rewrite.
 - Orchestrator-owned integration: ingress/event publication correctness, pipeline execution management, AppState/server/API/UI wiring, architectural docs/ADR, full verification, and serialized commits.
 
 ## Checks and Evidence
