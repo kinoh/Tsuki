@@ -8,7 +8,40 @@ use crate::{
         ThoughtProcessTrace,
     },
     event::Event,
+    execution_store::{
+        CallUsageRecord, CompletionUnknownDisposition, ComponentCallRecord,
+        EventProjectionStateRecord, ExecutionEventReference, ExecutionRecord,
+    },
 };
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ExecutionListResponse {
+    pub(crate) items: Vec<ExecutionRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ExecutionProjectionInspection {
+    pub(crate) event_id: String,
+    pub(crate) states: Vec<EventProjectionStateRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ExecutionDetailResponse {
+    pub(crate) execution: ExecutionRecord,
+    pub(crate) component_calls: Vec<ComponentCallRecord>,
+    pub(crate) event_references: Vec<ExecutionEventReference>,
+    pub(crate) call_usage: Vec<CallUsageRecord>,
+    pub(crate) projections: Vec<ExecutionProjectionInspection>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CompletionUnknownResolutionRequest {
+    pub(crate) disposition: CompletionUnknownDisposition,
+    pub(crate) reason: String,
+    #[serde(default)]
+    pub(crate) output: Option<Value>,
+}
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ThoughtProcessRunRequest {

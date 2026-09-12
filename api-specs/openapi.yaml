@@ -457,6 +457,101 @@ paths:
         '500':
           $ref: '#/components/responses/ErrorText'
 
+  /admin/executions:
+    get:
+      tags: [Admin]
+      summary: List persisted orchestration executions
+      operationId: adminListExecutions
+      parameters:
+        - name: event_id
+          in: query
+          required: false
+          description: Restrict results to executions with an explicit reference to this event.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+      responses:
+        '200':
+          description: Persisted executions, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionListResponse'
+        '400':
+          $ref: '#/components/responses/ErrorText'
+        '401':
+          $ref: '#/components/responses/ErrorText'
+        '500':
+          $ref: '#/components/responses/ErrorText'
+
+  /admin/executions/{execution_id}:
+    get:
+      tags: [Admin]
+      summary: Inspect one persisted execution and its explicit evidence
+      operationId: adminGetExecution
+      parameters:
+        - name: execution_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Execution, component calls, event references, paid-call usage, and projection state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionDetailResponse'
+        '400':
+          $ref: '#/components/responses/ErrorText'
+        '401':
+          $ref: '#/components/responses/ErrorText'
+        '404':
+          $ref: '#/components/responses/ErrorText'
+        '500':
+          $ref: '#/components/responses/ErrorText'
+
+  /admin/executions/{execution_id}/completion-unknown:
+    post:
+      tags: [Admin]
+      summary: Resolve an execution whose external completion is unknown
+      operationId: adminResolveCompletionUnknown
+      parameters:
+        - name: execution_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompletionUnknownResolutionRequest'
+      responses:
+        '200':
+          description: Updated execution detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionDetailResponse'
+        '400':
+          $ref: '#/components/responses/ErrorText'
+        '401':
+          $ref: '#/components/responses/ErrorText'
+        '404':
+          $ref: '#/components/responses/ErrorText'
+        '409':
+          $ref: '#/components/responses/ErrorText'
+        '500':
+          $ref: '#/components/responses/ErrorText'
+
 components:
   securitySchemes:
     UserTokenAuth:
@@ -476,6 +571,178 @@ components:
             type: string
 
   schemas:
+    ExecutionStatus:
+      type: string
+      enum: [pending, running, completed, completed_no_action, failed, budget_stopped, completion_unknown]
+
+    ExecutionMode:
+      type: string
+      enum: [runtime, experiment]
+
+    ExecutionRecord:
+      type: object
+      additionalProperties: false
+      required:
+        - execution_id
+        - execution_kind
+        - mode
+        - status
+        - input
+        - config
+        - eligible_at_ms
+        - created_at_ms
+        - updated_at_ms
+        - attempt_count
+        - recovery_safety
+      properties:
+        execution_id: { type: string }
+        execution_kind: { type: string }
+        mode: { $ref: '#/components/schemas/ExecutionMode' }
+        status: { $ref: '#/components/schemas/ExecutionStatus' }
+        input: { description: Typed input captured by the execution owner }
+        config: { description: Captured execution configuration }
+        output: { nullable: true }
+        error: { type: string, nullable: true }
+        eligible_at_ms: { type: integer, format: int64 }
+        created_at_ms: { type: integer, format: int64 }
+        updated_at_ms: { type: integer, format: int64 }
+        started_at_ms: { type: integer, format: int64, nullable: true }
+        finished_at_ms: { type: integer, format: int64, nullable: true }
+        claim_owner: { type: string, nullable: true }
+        claim_token: { type: string, nullable: true }
+        lease_expires_at_ms: { type: integer, format: int64, nullable: true }
+        attempt_count: { type: integer, format: int64, minimum: 0 }
+        recovery_safety:
+          type: string
+          enum: [retryable, completion_may_be_unknown]
+        completion_unknown_reason: { type: string, nullable: true }
+        operator_disposition:
+          type: string
+          enum: [retry, confirm_completed, confirm_completed_no_action, confirm_failed]
+          nullable: true
+        operator_disposition_reason: { type: string, nullable: true }
+
+    ExecutionComponentCall:
+      type: object
+      additionalProperties: false
+      required: [component_call_id, execution_id, component, status, input, settings, started_at_ms]
+      properties:
+        component_call_id: { type: string }
+        execution_id: { type: string }
+        component: { type: string }
+        status:
+          type: string
+          enum: [running, completed, failed, budget_stopped, completion_unknown]
+        input: { description: Typed component input }
+        rendered_prompt: { type: string, nullable: true }
+        model: { type: string, nullable: true }
+        settings: { description: Captured model and execution settings }
+        output: { nullable: true }
+        error: { type: string, nullable: true }
+        memory_observations: { nullable: true }
+        memory_changes: { nullable: true }
+        started_at_ms: { type: integer, format: int64 }
+        finished_at_ms: { type: integer, format: int64, nullable: true }
+
+    ExecutionEventReference:
+      type: object
+      additionalProperties: false
+      required: [reference_id, execution_id, event_id, kind, position, created_at_ms]
+      properties:
+        reference_id: { type: string }
+        execution_id: { type: string }
+        component_call_id: { type: string, nullable: true }
+        event_id: { type: string }
+        kind:
+          type: string
+          enum: [source, consumed, produced]
+        position: { type: integer, format: int64, minimum: 0 }
+        created_at_ms: { type: integer, format: int64 }
+
+    ExecutionCallUsage:
+      type: object
+      additionalProperties: false
+      required: [call_id, execution_id, kind, created_at_ms]
+      properties:
+        call_id: { type: string }
+        execution_id: { type: string }
+        component_call_id: { type: string, nullable: true }
+        provider_call_id: { type: string, nullable: true }
+        kind:
+          type: string
+          enum: [llm, embedding]
+        model: { type: string, nullable: true }
+        input_tokens: { type: integer, format: int64, minimum: 0, nullable: true }
+        output_tokens: { type: integer, format: int64, minimum: 0, nullable: true }
+        total_tokens: { type: integer, format: int64, minimum: 0, nullable: true }
+        reasoning_tokens: { type: integer, format: int64, minimum: 0, nullable: true }
+        cached_input_tokens: { type: integer, format: int64, minimum: 0, nullable: true }
+        created_at_ms: { type: integer, format: int64 }
+
+    EventProjectionState:
+      type: object
+      additionalProperties: false
+      required: [projection_name, event_id, status, attempt_count, updated_at_ms]
+      properties:
+        projection_name: { type: string }
+        event_id: { type: string }
+        status:
+          type: string
+          enum: [pending, projected, failed]
+        attempt_count: { type: integer, format: int64, minimum: 0 }
+        last_error: { type: string, nullable: true }
+        last_attempt_at_ms: { type: integer, format: int64, nullable: true }
+        projected_at_ms: { type: integer, format: int64, nullable: true }
+        updated_at_ms: { type: integer, format: int64 }
+
+    ExecutionListResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ExecutionRecord' }
+
+    ExecutionDetailResponse:
+      type: object
+      additionalProperties: false
+      required: [execution, component_calls, event_references, call_usage, projections]
+      properties:
+        execution: { $ref: '#/components/schemas/ExecutionRecord' }
+        component_calls:
+          type: array
+          items: { $ref: '#/components/schemas/ExecutionComponentCall' }
+        event_references:
+          type: array
+          items: { $ref: '#/components/schemas/ExecutionEventReference' }
+        call_usage:
+          type: array
+          items: { $ref: '#/components/schemas/ExecutionCallUsage' }
+        projections:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [event_id, states]
+            properties:
+              event_id: { type: string }
+              states:
+                type: array
+                items: { $ref: '#/components/schemas/EventProjectionState' }
+
+    CompletionUnknownResolutionRequest:
+      type: object
+      additionalProperties: false
+      required: [disposition, reason]
+      properties:
+        disposition:
+          type: string
+          enum: [retry, confirm_completed, confirm_completed_no_action, confirm_failed]
+        reason: { type: string, minLength: 1 }
+        output:
+          nullable: true
+
     Event:
       type: object
       additionalProperties: false

@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     convert::Infallible, net::SocketAddr, path::PathBuf, process::Command, sync::Arc,
-    time::Duration, time::Instant,
+    time::Duration, time::Instant, time::SystemTime, time::UNIX_EPOCH,
 };
 use time::OffsetDateTime;
 use tokio::sync::{broadcast, RwLock};
@@ -54,8 +54,9 @@ use crate::config::{load_config, Config};
 use crate::conversation_recall_store::ConversationRecallStore;
 use crate::db::{Db, RuntimeConfigRecord, UsageMetricsSummary};
 use crate::debug_api::{
-    DebugImproveProposalRequest, DebugImproveResponse, DebugImproveReviewRequest,
-    DebugTriggerRequest, DebugTriggerResponse, ThoughtProcessCommitDryRunRequest,
+    CompletionUnknownResolutionRequest, DebugImproveProposalRequest, DebugImproveResponse,
+    DebugImproveReviewRequest, DebugTriggerRequest, DebugTriggerResponse, ExecutionDetailResponse,
+    ExecutionListResponse, ExecutionProjectionInspection, ThoughtProcessCommitDryRunRequest,
     ThoughtProcessCommitDryRunResponse, ThoughtProcessComponentRunRequest,
     ThoughtProcessComponentRunResponse, ThoughtProcessEventHistoryResponse,
     ThoughtProcessInspection, ThoughtProcessRunRequest, ThoughtProcessRunResponse,
@@ -66,6 +67,7 @@ use crate::event::contracts::{
 };
 use crate::event::Event;
 use crate::event_store::EventStore;
+use crate::execution_store::ExecutionStore;
 use crate::llm::{build_response_api_llm, LlmUsageContext, LlmUsageRecorder, ResponseApiConfig};
 use crate::module_registry::{ModuleRegistry, ModuleRegistryReader};
 use crate::notification::FcmNotificationSender;
@@ -143,6 +145,12 @@ struct DebugEventsQuery {
 #[derive(Debug, Serialize)]
 struct DebugEventsResponse {
     events: Vec<Event>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DebugExecutionsQuery {
+    event_id: Option<String>,
+    limit: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -542,6 +550,12 @@ pub(crate) async fn run_server() {
         .route(
             "/thought-process/components/{component}/run",
             post(admin_run_thought_process_component),
+        )
+        .route("/executions", get(admin_list_executions))
+        .route("/executions/{execution_id}", get(admin_get_execution))
+        .route(
+            "/executions/{execution_id}/completion-unknown",
+            post(admin_resolve_completion_unknown),
         )
         .route("/events/stream", get(debug_events_stream))
         .route("/events/list", get(debug_events))
@@ -1195,6 +1209,132 @@ async fn admin_upsert_skill(
 {
     let result = upsert_skill(&state, key.as_str(), payload).await?;
     Ok(Json(result))
+}
+
+async fn admin_list_executions(
+    State(state): State<AppState>,
+    Query(query): Query<DebugExecutionsQuery>,
+) -> Result<Json<ExecutionListResponse>, (StatusCode, String)> {
+    if query.limit == 0 || query.limit > 500 {
+        return Err((StatusCode::BAD_REQUEST, "invalid limit".to_string()));
+    }
+    let store = ExecutionStore::new(state.services.db.clone());
+    let event_id = query
+        .event_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let items = match event_id {
+        Some(event_id) => store.list_executions_for_event(event_id, query.limit).await,
+        None => store.list_executions(query.limit).await,
+    }
+    .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    Ok(Json(ExecutionListResponse { items }))
+}
+
+async fn admin_get_execution(
+    Path(execution_id): Path<String>,
+    State(state): State<AppState>,
+) -> Result<Json<ExecutionDetailResponse>, (StatusCode, String)> {
+    let execution_id = execution_id.trim();
+    if execution_id.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "execution_id must not be empty".to_string(),
+        ));
+    }
+    let store = ExecutionStore::new(state.services.db.clone());
+    let execution = store
+        .get_execution(execution_id)
+        .await
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "execution not found".to_string()))?;
+    let component_calls = store
+        .list_component_calls(execution_id)
+        .await
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    let event_references = store
+        .list_event_references(execution_id)
+        .await
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    let call_usage = store
+        .list_call_usage(execution_id)
+        .await
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+
+    let mut seen_event_ids = std::collections::HashSet::new();
+    let mut projections = Vec::new();
+    for reference in &event_references {
+        if !seen_event_ids.insert(reference.event_id.clone()) {
+            continue;
+        }
+        let states = store
+            .list_projection_states(&reference.event_id)
+            .await
+            .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+        projections.push(ExecutionProjectionInspection {
+            event_id: reference.event_id.clone(),
+            states,
+        });
+    }
+
+    Ok(Json(ExecutionDetailResponse {
+        execution,
+        component_calls,
+        event_references,
+        call_usage,
+        projections,
+    }))
+}
+
+async fn admin_resolve_completion_unknown(
+    Path(execution_id): Path<String>,
+    State(state): State<AppState>,
+    Json(payload): Json<CompletionUnknownResolutionRequest>,
+) -> Result<Json<ExecutionDetailResponse>, (StatusCode, String)> {
+    let execution_id = execution_id.trim();
+    if execution_id.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "execution_id must not be empty".to_string(),
+        ));
+    }
+    if payload.reason.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "operator disposition reason must not be empty".to_string(),
+        ));
+    }
+    let resolved_at_ms = epoch_milliseconds()?;
+    let store = ExecutionStore::new(state.services.db.clone());
+    store
+        .resolve_completion_unknown(
+            execution_id,
+            payload.disposition,
+            payload.reason.trim(),
+            payload.output,
+            resolved_at_ms,
+        )
+        .await
+        .map_err(|err| (StatusCode::CONFLICT, err.to_string()))?;
+    admin_get_execution(Path(execution_id.to_string()), State(state)).await
+}
+
+fn epoch_milliseconds() -> Result<i64, (StatusCode, String)> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|err| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("system clock is before Unix epoch: {err}"),
+            )
+        })?;
+    i64::try_from(elapsed.as_millis()).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "system clock milliseconds exceed signed 64-bit range".to_string(),
+        )
+    })
 }
 
 async fn admin_run_thought_process(
