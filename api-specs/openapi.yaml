@@ -350,67 +350,19 @@ paths:
         '500':
           $ref: '#/components/responses/ErrorText'
 
-  /admin/thought-process/run:
-    post:
-      tags: [Admin]
-      summary: Run thought process inspection
-      operationId: adminRunThoughtProcess
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ThoughtProcessRunRequest'
-      responses:
-        '200':
-          description: Thought process inspection result.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ThoughtProcessRunResponse'
-        '400':
-          $ref: '#/components/responses/ErrorText'
-        '401':
-          $ref: '#/components/responses/ErrorText'
-        '500':
-          $ref: '#/components/responses/ErrorText'
-
-  /admin/thought-process/dry-run-events/commit:
-    post:
-      tags: [Admin]
-      summary: Commit materialized events from a dry-run thought process
-      operationId: adminCommitThoughtProcessDryRun
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ThoughtProcessCommitDryRunRequest'
-      responses:
-        '200':
-          description: Committed dry-run events.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ThoughtProcessCommitDryRunResponse'
-        '400':
-          $ref: '#/components/responses/ErrorText'
-        '401':
-          $ref: '#/components/responses/ErrorText'
-        '500':
-          $ref: '#/components/responses/ErrorText'
-
   /admin/thought-process/event-history:
     post:
       tags: [Admin]
       summary: Preview the event history used as thought process input
       operationId: adminPreviewThoughtProcessEventHistory
+      security:
+        - AdminSessionAuth: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ThoughtProcessRunRequest'
+              $ref: '#/components/schemas/ThoughtProcessEventHistoryRequest'
       responses:
         '200':
           description: Event history preview.
@@ -425,31 +377,62 @@ paths:
         '500':
           $ref: '#/components/responses/ErrorText'
 
-  /admin/thought-process/components/{component}/run:
+  /admin/thought-process/experiments/decision:
     post:
       tags: [Admin]
-      summary: Run one thought process component with its typed input
-      operationId: adminRunThoughtProcessComponent
-      parameters:
-        - name: component
-          in: path
-          required: true
-          schema:
-            type: string
-            enum: [cognition, deliberation, decision, action_execution]
+      summary: Run and persist an isolated Decision experiment
+      description: |
+        Runs Decision from an explicitly originated typed input. The response always includes the
+        terminal persisted execution and experiment envelope; experiment-level failed and
+        budget-stopped outcomes are returned as `200`, while orchestration/persistence failures are
+        returned as `500`.
+      operationId: adminRunDecisionExperiment
+      security:
+        - AdminSessionAuth: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ThoughtProcessComponentRunRequest'
+              $ref: '#/components/schemas/DecisionExperimentRunRequest'
       responses:
         '200':
-          description: Component run result.
+          description: Persisted terminal Decision experiment.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ThoughtProcessComponentRunResponse'
+                $ref: '#/components/schemas/DecisionExperimentRunResponse'
+        '400':
+          $ref: '#/components/responses/ErrorText'
+        '401':
+          $ref: '#/components/responses/ErrorText'
+        '500':
+          $ref: '#/components/responses/ErrorText'
+
+  /admin/thought-process/experiments/contributor:
+    post:
+      tags: [Admin]
+      summary: Run and persist an isolated deliberation-contributor experiment
+      description: |
+        Runs one named contributor from an explicitly originated typed input. Adapter invocations
+        and actual paid provider requests are accounted for separately. Experiment-level failed and
+        budget-stopped outcomes are returned as `200` with their persisted execution.
+      operationId: adminRunContributorExperiment
+      security:
+        - AdminSessionAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContributorExperimentRunRequest'
+      responses:
+        '200':
+          description: Persisted terminal individual-contributor experiment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContributorExperimentRunResponse'
         '400':
           $ref: '#/components/responses/ErrorText'
         '401':
@@ -552,6 +535,107 @@ paths:
         '500':
           $ref: '#/components/responses/ErrorText'
 
+  /admin/projections/conversation-recall/repairs:
+    get:
+      tags: [Admin]
+      summary: List durable conversation-recall projection repairs
+      operationId: adminListConversationRecallProjectionRepairs
+      security:
+        - AdminSessionAuth: []
+      parameters:
+        - name: limit
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+      responses:
+        '200':
+          description: Repairable projection states, ordered by the durable store.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectionRepairListResponse'
+        '400':
+          $ref: '#/components/responses/ErrorText'
+        '401':
+          $ref: '#/components/responses/ErrorText'
+        '500':
+          $ref: '#/components/responses/ErrorText'
+
+  /admin/projections/{projection_name}/events/{event_id}:
+    get:
+      tags: [Admin]
+      summary: Inspect exact durable projection state for a canonical event
+      operationId: adminInspectProjection
+      security:
+        - AdminSessionAuth: []
+      parameters:
+        - name: projection_name
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [conversation-recall]
+        - name: event_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Exact persisted projection state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectionInspectionResponse'
+        '400':
+          $ref: '#/components/responses/ErrorText'
+        '401':
+          $ref: '#/components/responses/ErrorText'
+        '404':
+          $ref: '#/components/responses/ErrorText'
+        '500':
+          $ref: '#/components/responses/ErrorText'
+
+  /admin/projections/{projection_name}/events/{event_id}/retry:
+    post:
+      tags: [Admin]
+      summary: Explicitly retry one canonical event projection
+      operationId: adminRetryProjection
+      security:
+        - AdminSessionAuth: []
+      parameters:
+        - name: projection_name
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [conversation-recall]
+        - name: event_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Projection attempt outcome with durable state and distinct failure channels.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectionRetryResponse'
+        '400':
+          $ref: '#/components/responses/ErrorText'
+        '401':
+          $ref: '#/components/responses/ErrorText'
+        '404':
+          $ref: '#/components/responses/ErrorText'
+        '500':
+          $ref: '#/components/responses/ErrorText'
+
 components:
   securitySchemes:
     UserTokenAuth:
@@ -561,6 +645,11 @@ components:
       description: |
         Required header format is `<user>:<WEB_AUTH_TOKEN>`.
         This is not Bearer format.
+    AdminSessionAuth:
+      type: apiKey
+      in: cookie
+      name: tsuki_admin_session
+      description: Session cookie issued by the admin login flow.
 
   responses:
     ErrorText:
@@ -662,7 +751,7 @@ components:
     ExecutionCallUsage:
       type: object
       additionalProperties: false
-      required: [call_id, execution_id, kind, created_at_ms]
+      required: [call_id, execution_id, kind, elapsed_ms, error, created_at_ms]
       properties:
         call_id: { type: string }
         execution_id: { type: string }
@@ -677,6 +766,17 @@ components:
         total_tokens: { type: integer, format: int64, minimum: 0, nullable: true }
         reasoning_tokens: { type: integer, format: int64, minimum: 0, nullable: true }
         cached_input_tokens: { type: integer, format: int64, minimum: 0, nullable: true }
+        elapsed_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+          description: Provider-request elapsed time; null when timing was unavailable or not recorded.
+        error:
+          type: string
+          nullable: true
+          minLength: 1
+          description: Concrete provider or pre-transport refusal error; null on success.
         created_at_ms: { type: integer, format: int64 }
 
     EventProjectionState:
@@ -694,6 +794,493 @@ components:
         last_attempt_at_ms: { type: integer, format: int64, nullable: true }
         projected_at_ms: { type: integer, format: int64, nullable: true }
         updated_at_ms: { type: integer, format: int64 }
+
+    ProjectionRepairListResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/EventProjectionState' }
+
+    ProjectionInspectionResponse:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state: { $ref: '#/components/schemas/EventProjectionState' }
+
+    ProjectionRetryResponse:
+      type: object
+      additionalProperties: false
+      required: [outcome, state, provider_error, state_error]
+      properties:
+        outcome:
+          type: string
+          enum: [projected, failed, state_update_failed]
+        state:
+          description: Durable state after a projected or provider-failed attempt; null if updating state failed.
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/EventProjectionState'
+        provider_error:
+          type: string
+          nullable: true
+          description: Projection-provider failure, distinct from failure to persist projection state.
+        state_error:
+          type: string
+          nullable: true
+          description: Failure to persist the projection outcome; null when durable state was updated.
+
+    ComponentInputOrigin:
+      description: Explicit provenance of a standalone component input.
+      oneOf:
+        - $ref: '#/components/schemas/CapturedComponentInputOrigin'
+        - $ref: '#/components/schemas/ImportedComponentInputOrigin'
+        - $ref: '#/components/schemas/SyntheticComponentInputOrigin'
+        - $ref: '#/components/schemas/EditedComponentInputOrigin'
+        - $ref: '#/components/schemas/RuntimeComponentInputOrigin'
+      discriminator:
+        propertyName: kind
+        mapping:
+          captured: '#/components/schemas/CapturedComponentInputOrigin'
+          imported: '#/components/schemas/ImportedComponentInputOrigin'
+          synthetic: '#/components/schemas/SyntheticComponentInputOrigin'
+          edited: '#/components/schemas/EditedComponentInputOrigin'
+          runtime: '#/components/schemas/RuntimeComponentInputOrigin'
+
+    CapturedComponentInputOrigin:
+      type: object
+      additionalProperties: false
+      required: [kind, source_event_ids]
+      properties:
+        kind: { type: string, enum: [captured] }
+        source_event_ids:
+          type: array
+          items: { type: string }
+
+    ImportedComponentInputOrigin:
+      type: object
+      additionalProperties: false
+      required: [kind, source_record_id]
+      properties:
+        kind: { type: string, enum: [imported] }
+        source_record_id: { type: string }
+
+    SyntheticComponentInputOrigin:
+      type: object
+      additionalProperties: false
+      required: [kind, description]
+      properties:
+        kind: { type: string, enum: [synthetic] }
+        description: { type: string }
+
+    EditedComponentInputOrigin:
+      type: object
+      additionalProperties: false
+      required: [kind, source_record_id, description]
+      properties:
+        kind: { type: string, enum: [edited] }
+        source_record_id: { type: string }
+        description: { type: string }
+
+    RuntimeComponentInputOrigin:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [runtime] }
+
+    AvailableAction:
+      type: object
+      additionalProperties: false
+      required: [name, description, payload_description]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        payload_description: { type: string }
+
+    ActionExecutionContext:
+      type: object
+      additionalProperties: false
+      required: [recent_event_history, recalled_history, latest_input]
+      properties:
+        recent_event_history: { type: string }
+        recalled_history: { type: string }
+        latest_input: { type: string }
+
+    DecisionContext:
+      type: object
+      additionalProperties: false
+      required: [context, available_actions, deliberation_contributors, action_context]
+      properties:
+        context: { type: string }
+        available_actions:
+          type: array
+          items: { $ref: '#/components/schemas/AvailableAction' }
+        deliberation_contributors:
+          type: array
+          items: { type: string }
+        action_context: { $ref: '#/components/schemas/ActionExecutionContext' }
+
+    IntentCandidate:
+      type: object
+      additionalProperties: false
+      required: [source, text]
+      properties:
+        source: { type: string }
+        text: { type: string }
+
+    DeliberationContributions:
+      type: object
+      additionalProperties: false
+      properties:
+        intent_candidates:
+          type: array
+          default: []
+          items: { $ref: '#/components/schemas/IntentCandidate' }
+        constraints:
+          type: array
+          default: []
+          items: { type: string }
+
+    DecisionComponentInput:
+      type: object
+      additionalProperties: false
+      required: [origin, context, contributions]
+      properties:
+        origin: { $ref: '#/components/schemas/ComponentInputOrigin' }
+        context: { $ref: '#/components/schemas/DecisionContext' }
+        contributions: { $ref: '#/components/schemas/DeliberationContributions' }
+
+    ContributorComponentInput:
+      type: object
+      additionalProperties: false
+      required: [origin, contributor_name, context, context_template]
+      properties:
+        origin: { $ref: '#/components/schemas/ComponentInputOrigin' }
+        contributor_name: { type: string }
+        context: { $ref: '#/components/schemas/DecisionContext' }
+        context_template: { type: string }
+
+    DecisionAction:
+      type: object
+      additionalProperties: false
+      required: [name, payload]
+      properties:
+        name: { type: string }
+        payload:
+          oneOf:
+            - $ref: '#/components/schemas/UserReplySelection'
+            - $ref: '#/components/schemas/PerformTaskPayload'
+
+    UserReplySelection:
+      type: object
+      additionalProperties: false
+      required: [source]
+      properties:
+        source: { type: string }
+
+    PerformTaskPayload:
+      type: object
+      additionalProperties: false
+      required: [task]
+      properties:
+        task: { type: string }
+
+    IntentScore:
+      type: object
+      additionalProperties: false
+      required: [source, relevance, specificity, conversational_fit, grounding]
+      properties:
+        source: { type: string }
+        relevance: { type: integer, minimum: 0, maximum: 255 }
+        specificity: { type: integer, minimum: 0, maximum: 255 }
+        conversational_fit: { type: integer, minimum: 0, maximum: 255 }
+        grounding: { type: integer, minimum: 0, maximum: 255 }
+
+    DecisionOutput:
+      type: object
+      additionalProperties: false
+      required: [actions, intent_scores]
+      properties:
+        actions:
+          type: array
+          items: { $ref: '#/components/schemas/DecisionAction' }
+        intent_scores:
+          type: array
+          items: { $ref: '#/components/schemas/IntentScore' }
+
+    ComponentTrace:
+      type: object
+      additionalProperties: false
+      required: [source, payload]
+      properties:
+        source: { type: string }
+        payload:
+          description: Contributor-specific trace payload.
+
+    ContributorComponentOutput:
+      type: object
+      additionalProperties: false
+      required: [contributions, trace]
+      properties:
+        contributions: { $ref: '#/components/schemas/DeliberationContributions' }
+        trace:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ComponentTrace'
+
+    AdapterInvocationLimit:
+      type: object
+      additionalProperties: false
+      required: [limit]
+      properties:
+        limit:
+          type: integer
+          minimum: 0
+          description: Maximum high-level adapter invocations; not a paid-provider-request budget.
+
+    AdapterInvocationAccounting:
+      type: object
+      additionalProperties: false
+      required: [limit, consumed, remaining]
+      properties:
+        limit: { type: integer, minimum: 0 }
+        consumed: { type: integer, minimum: 0 }
+        remaining: { type: integer, minimum: 0 }
+
+    ExperimentAdapterConfig:
+      oneOf:
+        - $ref: '#/components/schemas/FixtureExperimentAdapterConfig'
+        - $ref: '#/components/schemas/ResponseApiExperimentAdapterConfig'
+      discriminator:
+        propertyName: kind
+        mapping:
+          fixture: '#/components/schemas/FixtureExperimentAdapterConfig'
+          response_api: '#/components/schemas/ResponseApiExperimentAdapterConfig'
+
+    FixtureExperimentAdapterConfig:
+      type: object
+      additionalProperties: false
+      required: [kind, fixture_path]
+      properties:
+        kind: { type: string, enum: [fixture] }
+        fixture_path:
+          type: string
+          description: Explicit offline fixture path read by the isolated adapter.
+
+    ResponseApiExperimentAdapterConfig:
+      type: object
+      additionalProperties: false
+      required: [kind, model, instructions, paid_provider_request_limit]
+      properties:
+        kind: { type: string, enum: [response_api] }
+        model: { type: string }
+        instructions: { type: string }
+        temperature: { type: number, format: float, nullable: true }
+        max_output_tokens: { type: integer, minimum: 0, maximum: 4294967295, nullable: true }
+        paid_provider_request_limit:
+          type: integer
+          minimum: 0
+          description: Finite limit reserved before each actual chargeable provider request.
+
+    ComponentExperimentConfig:
+      type: object
+      additionalProperties: false
+      required: [adapter, adapter_invocation_limit]
+      properties:
+        adapter: { $ref: '#/components/schemas/ExperimentAdapterConfig' }
+        adapter_invocation_limit: { $ref: '#/components/schemas/AdapterInvocationLimit' }
+
+    ProviderRequestBudgetSnapshot:
+      type: object
+      additionalProperties: false
+      required: [unit, limit, consumed, remaining]
+      properties:
+        unit:
+          type: string
+          enum: [paid_provider_request]
+        limit: { type: integer, minimum: 0 }
+        consumed: { type: integer, minimum: 0 }
+        remaining: { type: integer, minimum: 0 }
+
+    ExperimentLlmUsage:
+      type: object
+      additionalProperties: false
+      required:
+        - input_tokens
+        - output_tokens
+        - total_tokens
+        - reasoning_tokens
+        - cached_input_tokens
+      properties:
+        input_tokens: { type: integer, format: int64, minimum: 0, nullable: true }
+        output_tokens: { type: integer, format: int64, minimum: 0, nullable: true }
+        total_tokens: { type: integer, format: int64, minimum: 0, nullable: true }
+        reasoning_tokens: { type: integer, format: int64, minimum: 0, nullable: true }
+        cached_input_tokens: { type: integer, format: int64, minimum: 0, nullable: true }
+
+    ExperimentProviderCall:
+      type: object
+      additionalProperties: false
+      required: [ordinal, provider_response_id, elapsed_ms, usage, usage_stat_id, error]
+      properties:
+        ordinal: { type: integer, minimum: 0, maximum: 4294967295 }
+        provider_response_id: { type: string, nullable: true }
+        elapsed_ms: { type: integer, minimum: 0 }
+        usage:
+          description: Provider-reported usage for this request; null when unknown.
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ExperimentLlmUsage'
+        usage_stat_id: { type: string, nullable: true }
+        error: { type: string, nullable: true }
+
+    ComponentExperimentCall:
+      type: object
+      additionalProperties: false
+      required: [ordinal, elapsed_ms, usage, provider_calls, error]
+      properties:
+        ordinal: { type: integer, minimum: 0, maximum: 4294967295 }
+        elapsed_ms: { type: integer, minimum: 0 }
+        usage:
+          description: Aggregate adapter-response usage; null when the adapter did not report it.
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ExperimentLlmUsage'
+        provider_calls:
+          type: array
+          description: One observation per provider-request attempt, including tool-loop follow-ups and refusals before transport.
+          items: { $ref: '#/components/schemas/ExperimentProviderCall' }
+        error: { type: string, nullable: true }
+
+    ComponentExperimentFailure:
+      type: object
+      additionalProperties: false
+      required: [kind, message]
+      properties:
+        kind:
+          type: string
+          enum: [configuration, fixture, adapter, provider_request_budget, output]
+        message: { type: string }
+
+    DecisionExperimentEnvelope:
+      type: object
+      additionalProperties: false
+      required:
+        - component
+        - input
+        - configuration
+        - rendered_prompt
+        - state
+        - duration_ms
+        - adapter_invocations
+        - provider_request_budget
+        - calls
+        - output
+        - error
+      properties:
+        component: { type: string }
+        input: { $ref: '#/components/schemas/DecisionComponentInput' }
+        configuration: { $ref: '#/components/schemas/ComponentExperimentConfig' }
+        rendered_prompt: { type: string }
+        state:
+          type: string
+          enum: [completed, failed, budget_stopped]
+        duration_ms: { type: integer, minimum: 0 }
+        adapter_invocations: { $ref: '#/components/schemas/AdapterInvocationAccounting' }
+        provider_request_budget:
+          description: Actual paid-request budget snapshot; null for a fixture adapter.
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ProviderRequestBudgetSnapshot'
+        calls:
+          type: array
+          items: { $ref: '#/components/schemas/ComponentExperimentCall' }
+        output:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/DecisionOutput'
+        error:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ComponentExperimentFailure'
+
+    ContributorExperimentEnvelope:
+      type: object
+      additionalProperties: false
+      required:
+        - component
+        - input
+        - configuration
+        - rendered_prompt
+        - state
+        - duration_ms
+        - adapter_invocations
+        - provider_request_budget
+        - calls
+        - output
+        - error
+      properties:
+        component: { type: string }
+        input: { $ref: '#/components/schemas/ContributorComponentInput' }
+        configuration: { $ref: '#/components/schemas/ComponentExperimentConfig' }
+        rendered_prompt: { type: string }
+        state:
+          type: string
+          enum: [completed, failed, budget_stopped]
+        duration_ms: { type: integer, minimum: 0 }
+        adapter_invocations: { $ref: '#/components/schemas/AdapterInvocationAccounting' }
+        provider_request_budget:
+          description: Actual paid-request budget snapshot; null for a fixture adapter.
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ProviderRequestBudgetSnapshot'
+        calls:
+          type: array
+          items: { $ref: '#/components/schemas/ComponentExperimentCall' }
+        output:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ContributorComponentOutput'
+        error:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ComponentExperimentFailure'
+
+    DecisionExperimentRunRequest:
+      type: object
+      additionalProperties: false
+      required: [input, configuration]
+      properties:
+        input: { $ref: '#/components/schemas/DecisionComponentInput' }
+        configuration: { $ref: '#/components/schemas/ComponentExperimentConfig' }
+
+    ContributorExperimentRunRequest:
+      type: object
+      additionalProperties: false
+      required: [input, configuration]
+      properties:
+        input: { $ref: '#/components/schemas/ContributorComponentInput' }
+        configuration: { $ref: '#/components/schemas/ComponentExperimentConfig' }
+
+    DecisionExperimentRunResponse:
+      type: object
+      additionalProperties: false
+      required: [execution, result]
+      properties:
+        execution: { $ref: '#/components/schemas/ExecutionRecord' }
+        result: { $ref: '#/components/schemas/DecisionExperimentEnvelope' }
+
+    ContributorExperimentRunResponse:
+      type: object
+      additionalProperties: false
+      required: [execution, result]
+      properties:
+        execution: { $ref: '#/components/schemas/ExecutionRecord' }
+        result: { $ref: '#/components/schemas/ContributorExperimentEnvelope' }
 
     ExecutionListResponse:
       type: object
@@ -958,11 +1545,7 @@ components:
         applied:
           type: boolean
 
-    ThoughtProcessRunMode:
-      type: string
-      enum: [dry_run, commit]
-
-    ThoughtProcessRunRequest:
+    ThoughtProcessEventHistoryRequest:
       type: object
       additionalProperties: false
       properties:
@@ -980,48 +1563,6 @@ components:
           type: array
           items:
             type: string
-        mode:
-          $ref: '#/components/schemas/ThoughtProcessRunMode'
-
-    ThoughtProcessRunResponse:
-      type: object
-      additionalProperties: false
-      required: [mode, event_history, commit_events, result]
-      properties:
-        mode:
-          $ref: '#/components/schemas/ThoughtProcessRunMode'
-        event_history:
-          type: array
-          items:
-            $ref: '#/components/schemas/Event'
-        commit_events:
-          type: array
-          description: Events that can be appended to adopt a dry-run result without rerunning it.
-          items:
-            $ref: '#/components/schemas/Event'
-        result:
-          $ref: '#/components/schemas/ThoughtProcessInspection'
-
-    ThoughtProcessCommitDryRunRequest:
-      type: object
-      additionalProperties: false
-      required: [events]
-      properties:
-        events:
-          type: array
-          minItems: 1
-          items:
-            $ref: '#/components/schemas/Event'
-
-    ThoughtProcessCommitDryRunResponse:
-      type: object
-      additionalProperties: false
-      required: [events]
-      properties:
-        events:
-          type: array
-          items:
-            $ref: '#/components/schemas/Event'
 
     ThoughtProcessEventHistoryResponse:
       type: object
@@ -1032,79 +1573,3 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Event'
-
-    ThoughtProcessInspection:
-      type: object
-      additionalProperties: false
-      required:
-        - decision_context
-        - deliberation_contributions
-        - decision_output
-        - action_results
-        - trace
-      properties:
-        decision_context:
-          type: object
-          additionalProperties: true
-        deliberation_contributions:
-          type: object
-          additionalProperties: true
-        decision_output:
-          type: object
-          additionalProperties: true
-        action_results:
-          type: array
-          items:
-            type: object
-            additionalProperties: true
-        trace:
-          type: object
-          additionalProperties: true
-
-    ThoughtProcessComponentRunRequest:
-      type: object
-      additionalProperties: false
-      properties:
-        mode:
-          $ref: '#/components/schemas/ThoughtProcessRunMode'
-        event_history:
-          type: array
-          items:
-            $ref: '#/components/schemas/Event'
-        decision_context:
-          type: object
-          additionalProperties: true
-        deliberation_contributions:
-          type: object
-          additionalProperties: true
-        available_actions:
-          type: array
-          items:
-            type: object
-            additionalProperties: true
-        selected_actions:
-          type: array
-          items:
-            type: object
-            additionalProperties: true
-        action_context:
-          type: object
-          additionalProperties: true
-
-    ThoughtProcessComponentRunResponse:
-      type: object
-      additionalProperties: false
-      required: [component, mode, output, trace]
-      properties:
-        component:
-          type: string
-        mode:
-          $ref: '#/components/schemas/ThoughtProcessRunMode'
-        output:
-          description: Component-specific typed output.
-          nullable: true
-        trace:
-          type: array
-          items:
-            type: object
-            additionalProperties: true

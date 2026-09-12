@@ -1,0 +1,10 @@
+{
+  "text": "{\"actions\":[],\"intent_scores\":[]}",
+  "usage": {
+    "input_tokens": 13,
+    "output_tokens": 4,
+    "total_tokens": 17,
+    "reasoning_tokens": null,
+    "cached_input_tokens": null
+  }
+}

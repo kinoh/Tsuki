@@ -138,22 +138,8 @@
         white-space: nowrap;
       }
       .dag-node-label { display: block; }
-      .dag-node-metrics {
-        display: block;
-        margin-top: 3px;
-        color: var(--muted);
-        font-size: 10px;
-        font-family: "IBM Plex Mono", "SFMono-Regular", monospace;
-        font-weight: 500;
-        line-height: 1.2;
-      }
       .dag-node.active { border-color: var(--accent); background: rgba(113, 74, 244, 0.18); }
       .dag-node:disabled { cursor: default; opacity: 0.6; }
-      body.run-in-progress .dag,
-      body.run-in-progress .inspection-stack {
-        opacity: 0.45;
-        transition: opacity 120ms ease;
-      }
       pre {
         margin: 0;
         padding: 10px;
@@ -178,6 +164,7 @@
       .stack { display: grid; gap: 12px; align-content: start; }
       .inspection-stack { display: grid; gap: 10px; }
       #promptEditor[readonly] { opacity: 0.75; }
+      #executionList, #executionComponentCall, #projectionRepairList { min-height: 110px; }
       @keyframes loading-dots {
         0% { content: ""; }
         25% { content: "."; }
@@ -212,37 +199,107 @@
       <section class="layout">
         <aside class="stack">
           <div class="card">
-            <h2>Run</h2>
-            <label for="inputText">Input</label>
-            <textarea id="inputText" placeholder="Optional message to append to the event history for this run"></textarea>
-            <div class="grid">
-              <div>
-                <label for="mode">Mode</label>
-                <select id="mode">
-                  <option value="dry_run">dry_run</option>
-                  <option value="commit">commit</option>
-                </select>
-              </div>
-              <div>
-                <label for="historyLimit">History Limit</label>
-                <input id="historyLimit" type="number" min="0" max="1000" value="40" />
-              </div>
-            </div>
+            <h2>Event History Preview</h2>
+            <label for="inputText">Preview Input</label>
+            <textarea id="inputText" placeholder="Optional input appended only to this read-only history preview"></textarea>
+            <label for="historyLimit">History Limit</label>
+            <input id="historyLimit" type="number" min="0" max="1000" value="40" />
             <div class="row run-actions">
-              <button id="runThought">Run Thought Process</button>
-              <button class="secondary" id="commitDryRun">Commit Dry Run</button>
-              <button class="secondary" id="clearOutput">Clear</button>
+              <button class="secondary" id="refreshEventHistory">Refresh Preview</button>
+              <button class="secondary" id="clearEventHistory">Clear Preview</button>
             </div>
-            <div class="status" id="runStatus"></div>
+            <div class="muted">This does not persist, execute, or commit anything. Load a persisted component input or provide a complete typed input below to start an isolated experiment.</div>
+            <div class="status" id="previewStatus"></div>
           </div>
 
           <div class="card">
-            <h2>Component Run</h2>
-            <button id="runComponent" class="secondary">Run Component</button>
-            <label for="syntheticInput">Synthetic Input</label>
-            <textarea id="syntheticInput" placeholder="Optional JSON override. Synthetic component runs must be treated as inspection-only."></textarea>
-            <div class="muted">Runs the component indicated by the current DAG selection. Contributor nodes run Deliberation.</div>
+            <h2>Isolated Component Experiment</h2>
+            <div class="muted">Mode: <strong>experiment</strong></div>
+            <div class="row run-actions">
+              <button id="runComponent" class="secondary">Run Component</button>
+              <button id="exportExperiment" class="secondary">Export JSON</button>
+            </div>
+            <label for="importExperiment">Import Experiment JSON</label>
+            <input id="importExperiment" type="file" accept="application/json,.json" />
+            <label for="syntheticInput">Typed Input JSON</label>
+            <textarea id="syntheticInput" placeholder="Optional saved, imported, edited, or synthetic component input envelope."></textarea>
+            <div class="grid">
+              <div>
+                <label for="experimentAdapter">Adapter</label>
+                <select id="experimentAdapter">
+                  <option value="fixture">fixture (no provider request)</option>
+                  <option value="response_api">response_api (paid)</option>
+                </select>
+              </div>
+              <div>
+                <label for="adapterInvocationLimit">Adapter Invocation Limit</label>
+                <input id="adapterInvocationLimit" type="number" min="1" step="1" placeholder="Required" />
+              </div>
+            </div>
+            <div id="fixtureConfiguration">
+              <label for="fixturePath">Fixture JSON Path</label>
+              <input id="fixturePath" placeholder="Required server-local fixture path" />
+            </div>
+            <div id="responseApiConfiguration" hidden>
+              <label for="experimentModel">Model</label>
+              <input id="experimentModel" placeholder="Required model name" />
+              <label for="experimentInstructions">Instructions</label>
+              <textarea id="experimentInstructions" placeholder="Required adapter instructions"></textarea>
+              <div class="grid">
+                <div>
+                  <label for="experimentTemperature">Temperature</label>
+                  <input id="experimentTemperature" type="number" step="0.1" placeholder="null" />
+                </div>
+                <div>
+                  <label for="experimentMaxOutputTokens">Max Output Tokens</label>
+                  <input id="experimentMaxOutputTokens" type="number" min="1" step="1" placeholder="null" />
+                </div>
+              </div>
+              <label for="providerRequestBudget">Paid Provider Request Budget</label>
+              <input id="providerRequestBudget" type="number" min="0" step="1" placeholder="Required finite limit" />
+            </div>
+            <div class="muted" id="experimentEffects">Fixture mode: writes only experiment inspection records; no provider, production conversation, memory, tools, messages, or canonical events.</div>
+            <div class="muted">Decision and the selected contributor run directly from this typed input; no upstream component is rerun.</div>
             <div class="status" id="componentStatus"></div>
+          </div>
+
+          <div class="card">
+            <h2>Persisted Executions</h2>
+            <label for="executionEventId">Source or Referenced Event ID</label>
+            <input id="executionEventId" placeholder="Optional exact event ID" />
+            <div class="row run-actions">
+              <button class="secondary" id="refreshExecutions">Refresh</button>
+            </div>
+            <label for="executionList">Executions</label>
+            <select id="executionList" size="6" aria-label="Persisted executions"></select>
+            <label for="executionComponentCall">Component Calls</label>
+            <select id="executionComponentCall" size="5" aria-label="Persisted component calls"></select>
+            <div class="row run-actions">
+              <button class="secondary" id="loadComponentInput">Load Component Input</button>
+            </div>
+            <label for="unknownDisposition">Completion-unknown Disposition</label>
+            <select id="unknownDisposition">
+              <option value="retry">retry</option>
+              <option value="confirm_completed">confirm_completed</option>
+              <option value="confirm_completed_no_action">confirm_completed_no_action</option>
+              <option value="confirm_failed">confirm_failed</option>
+            </select>
+            <label for="unknownReason">Operator Reason</label>
+            <input id="unknownReason" placeholder="Required audit reason" />
+            <div class="row run-actions">
+              <button class="secondary" id="resolveUnknown">Apply Disposition</button>
+            </div>
+            <label for="executionDetail">Execution Detail</label>
+            <pre id="executionDetail">{}</pre>
+            <div class="status" id="executionStatus"></div>
+            <label for="projectionRepairList">Conversation Recall Lag / Failures</label>
+            <select id="projectionRepairList" size="5" aria-label="Repairable conversation-recall projections"></select>
+            <div class="row run-actions">
+              <button class="secondary" id="refreshProjectionRepairs">Refresh Projection Repairs</button>
+              <button class="secondary" id="retryProjection">Retry Selected Projection</button>
+            </div>
+            <div class="muted">Retry replays only the saved canonical Event into conversation-recall; it never appends or publishes history.</div>
+            <div class="status" id="projectionStatus"></div>
           </div>
         </aside>
 
@@ -288,12 +345,14 @@
     <script>
       const SESSION_STORAGE_KEY = "tsuki.admin.thoughtProcess.session.v1";
       const state = {
-        lastRun: null,
         eventHistoryPreview: [],
         inspecting: { kind: "event_history", name: "Event History", component: null },
         prompts: null,
         previewTimer: null,
-        runInProgress: false,
+        executions: [],
+        selectedExecution: null,
+        selectedComponentOriginal: null,
+        projectionRepairs: [],
       };
 
       const $ = (id) => document.getElementById(id);
@@ -302,14 +361,6 @@
         const el = $(id);
         el.textContent = text;
         el.classList.toggle("error", error);
-      }
-
-      function setRunInProgress(value) {
-        state.runInProgress = value;
-        document.body.classList.toggle("run-in-progress", value);
-        $("runThought").disabled = value;
-        $("commitDryRun").disabled = value || !canCommitDryRun();
-        $("runStatus").classList.toggle("running", value);
       }
 
       function show(value) {
@@ -336,14 +387,21 @@
         if (!saved || typeof saved !== "object") return;
 
         $("inputText").value = saved.inputText || "";
-        if (saved.mode === "dry_run" || saved.mode === "commit") {
-          $("mode").value = saved.mode;
-        }
         if (Number.isFinite(saved.historyLimit)) {
           $("historyLimit").value = String(saved.historyLimit);
         }
         $("syntheticInput").value = saved.syntheticInput || "";
-        state.lastRun = saved.lastRun || null;
+        if (saved.experimentAdapter === "fixture" || saved.experimentAdapter === "response_api") {
+          $("experimentAdapter").value = saved.experimentAdapter;
+        }
+        $("adapterInvocationLimit").value = saved.adapterInvocationLimit || "";
+        $("fixturePath").value = saved.fixturePath || "";
+        $("experimentModel").value = saved.experimentModel || "";
+        $("experimentInstructions").value = saved.experimentInstructions || "";
+        $("experimentTemperature").value = saved.experimentTemperature || "";
+        $("experimentMaxOutputTokens").value = saved.experimentMaxOutputTokens || "";
+        $("providerRequestBudget").value = saved.providerRequestBudget || "";
+        $("executionEventId").value = saved.executionEventId || "";
         state.eventHistoryPreview = Array.isArray(saved.eventHistoryPreview)
           ? saved.eventHistoryPreview
           : [];
@@ -359,23 +417,26 @@
       function saveSession() {
         const session = {
           inputText: $("inputText").value,
-          mode: $("mode").value,
           historyLimit: Number($("historyLimit").value || 0),
           syntheticInput: $("syntheticInput").value,
+          experimentAdapter: $("experimentAdapter").value,
+          adapterInvocationLimit: $("adapterInvocationLimit").value,
+          fixturePath: $("fixturePath").value,
+          experimentModel: $("experimentModel").value,
+          experimentInstructions: $("experimentInstructions").value,
+          experimentTemperature: $("experimentTemperature").value,
+          experimentMaxOutputTokens: $("experimentMaxOutputTokens").value,
+          providerRequestBudget: $("providerRequestBudget").value,
+          executionEventId: $("executionEventId").value,
           inspecting: state.inspecting,
-          lastRun: state.lastRun,
           eventHistoryPreview: state.eventHistoryPreview,
         };
         try {
           localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
         } catch (err) {
           console.warn("Failed to persist Thought Process admin session", err);
-          status("runStatus", "Failed to persist browser session.", true);
+          status("previewStatus", "Failed to persist browser session.", true);
         }
-      }
-
-      function clearSession() {
-        localStorage.removeItem(SESSION_STORAGE_KEY);
       }
 
       async function requestJson(url, options = {}) {
@@ -388,25 +449,200 @@
         return text ? JSON.parse(text) : null;
       }
 
-      function runPayload() {
+      function executionLabel(execution) {
+        const started = execution.started_at_ms == null ? "not-started" : `attempt ${execution.attempt_count}`;
+        return `${execution.status} | ${execution.execution_kind} | ${started} | ${execution.execution_id}`;
+      }
+
+      function renderExecutionList() {
+        const select = $("executionList");
+        const selectedId = state.selectedExecution?.execution?.execution_id || select.value;
+        select.textContent = "";
+        for (const execution of state.executions) {
+          const option = document.createElement("option");
+          option.value = execution.execution_id;
+          option.textContent = executionLabel(execution);
+          option.selected = execution.execution_id === selectedId;
+          select.appendChild(option);
+        }
+        if (!select.value && select.options.length > 0) select.selectedIndex = 0;
+      }
+
+      function renderExecutionDetail() {
+        $("executionDetail").textContent = JSON.stringify(state.selectedExecution || {}, null, 2);
+        const calls = state.selectedExecution?.component_calls || [];
+        const select = $("executionComponentCall");
+        const prior = select.value;
+        select.textContent = "";
+        for (const call of calls) {
+          const option = document.createElement("option");
+          option.value = call.component_call_id;
+          option.textContent = `${call.status} | ${call.component} | ${call.component_call_id}`;
+          option.selected = call.component_call_id === prior;
+          select.appendChild(option);
+        }
+        if (!select.value && select.options.length > 0) select.selectedIndex = 0;
+        const completionUnknown = state.selectedExecution?.execution?.status === "completion_unknown";
+        $("unknownDisposition").disabled = !completionUnknown;
+        $("unknownReason").disabled = !completionUnknown;
+        $("resolveUnknown").disabled = !completionUnknown;
+        $("loadComponentInput").disabled = select.options.length === 0;
+      }
+
+      async function loadExecution(executionId) {
+        if (!executionId) {
+          state.selectedExecution = null;
+          renderExecutionDetail();
+          return;
+        }
+        status("executionStatus", "Loading execution...");
+        try {
+          state.selectedExecution = await requestJson(`/admin/executions/${encodeURIComponent(executionId)}`);
+          renderExecutionDetail();
+          status("executionStatus", "");
+        } catch (err) {
+          status("executionStatus", err.message, true);
+        }
+      }
+
+      async function refreshExecutions() {
+        status("executionStatus", "Loading executions...");
+        const eventId = $("executionEventId").value.trim();
+        const query = new URLSearchParams({ limit: "100" });
+        if (eventId) query.set("event_id", eventId);
+        try {
+          const response = await requestJson(`/admin/executions?${query.toString()}`);
+          state.executions = response.items || [];
+          renderExecutionList();
+          await loadExecution($("executionList").value);
+          saveSession();
+          status("executionStatus", `${state.executions.length} execution(s).`);
+        } catch (err) {
+          status("executionStatus", err.message, true);
+        }
+      }
+
+      function renderProjectionRepairs() {
+        const select = $("projectionRepairList");
+        const selected = select.value;
+        select.textContent = "";
+        for (const item of state.projectionRepairs) {
+          const option = document.createElement("option");
+          option.value = item.event_id;
+          option.textContent = `${item.status} | attempts ${item.attempt_count} | ${item.event_id}`;
+          option.selected = item.event_id === selected;
+          select.appendChild(option);
+        }
+        if (!select.value && select.options.length > 0) select.selectedIndex = 0;
+        $("retryProjection").disabled = select.options.length === 0;
+      }
+
+      async function refreshProjectionRepairs() {
+        status("projectionStatus", "Loading projection lag...");
+        try {
+          const response = await requestJson(
+            "/admin/projections/conversation-recall/repairs?limit=100",
+          );
+          state.projectionRepairs = response.items || [];
+          renderProjectionRepairs();
+          status("projectionStatus", `${state.projectionRepairs.length} repairable projection(s).`);
+        } catch (err) {
+          status("projectionStatus", err.message, true);
+        }
+      }
+
+      async function retrySelectedProjection() {
+        const eventId = $("projectionRepairList").value;
+        if (!eventId) {
+          status("projectionStatus", "Select a projection first.", true);
+          return;
+        }
+        status("projectionStatus", `Retrying ${eventId}...`);
+        try {
+          const response = await requestJson(
+            `/admin/projections/conversation-recall/events/${encodeURIComponent(eventId)}/retry`,
+            { method: "POST" },
+          );
+          await refreshProjectionRepairs();
+          const error = response.provider_error || response.state_error;
+          status(
+            "projectionStatus",
+            error ? `${response.outcome}: ${error}` : `${response.outcome}: ${eventId}`,
+            response.outcome !== "projected",
+          );
+          if (state.selectedExecution) await loadExecution(state.selectedExecution.execution.execution_id);
+        } catch (err) {
+          status("projectionStatus", err.message, true);
+        }
+      }
+
+      function selectedPersistedComponentCall() {
+        const callId = $("executionComponentCall").value;
+        return (state.selectedExecution?.component_calls || []).find((call) => call.component_call_id === callId) || null;
+      }
+
+      function loadPersistedComponentInput() {
+        const call = selectedPersistedComponentCall();
+        if (!call) {
+          status("executionStatus", "Select a persisted component call first.", true);
+          return;
+        }
+        state.selectedComponentOriginal = call;
+        $("syntheticInput").value = JSON.stringify(call.input, null, 2);
+        if (call.component.startsWith("deliberation:")) {
+          const name = call.component.slice("deliberation:".length);
+          setInspecting({ kind: "contributor", name, component: null });
+        } else {
+          const names = {
+            cognition: "Cognition",
+            decision: "Decision",
+            action_execution: "Action Execution",
+          };
+          setInspecting({ kind: "component", name: names[call.component] || call.component, component: call.component });
+        }
+        renderInspection();
+        saveSession();
+        status("executionStatus", `Loaded ${call.component} input without running upstream components.`);
+      }
+
+      async function resolveCompletionUnknown() {
+        const executionId = state.selectedExecution?.execution?.execution_id;
+        if (!executionId) return;
+        const reason = $("unknownReason").value.trim();
+        if (!reason) {
+          status("executionStatus", "Operator reason is required.", true);
+          return;
+        }
+        status("executionStatus", "Applying disposition...");
+        try {
+          state.selectedExecution = await requestJson(
+            `/admin/executions/${encodeURIComponent(executionId)}/completion-unknown`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                disposition: $("unknownDisposition").value,
+                reason,
+              }),
+            },
+          );
+          const index = state.executions.findIndex((item) => item.execution_id === executionId);
+          if (index >= 0) state.executions[index] = state.selectedExecution.execution;
+          renderExecutionList();
+          renderExecutionDetail();
+          status("executionStatus", "Disposition recorded.");
+        } catch (err) {
+          status("executionStatus", err.message, true);
+        }
+      }
+
+      function eventHistoryPreviewPayload() {
         return {
           input: $("inputText").value.trim() || null,
-          mode: $("mode").value,
           history_limit: Number($("historyLimit").value || 0),
         };
       }
 
-      function canCommitDryRun() {
-        return state.lastRun?.mode === "dry_run" && (state.lastRun?.commit_events || []).length > 0;
-      }
-
-      function refreshCommitDryRunButton() {
-        $("commitDryRun").disabled = state.runInProgress || !canCommitDryRun();
-      }
-
       function contributorNames() {
-        const fromRun = state.lastRun?.result?.decision_context?.deliberation_contributors || [];
-        if (fromRun.length > 0) return fromRun;
         return (state.prompts?.submodules || []).map((module) => module.name);
       }
 
@@ -431,13 +667,6 @@
         label.className = "dag-node-label";
         label.textContent = node.name;
         button.appendChild(label);
-        const summary = metricsSummaryForNode(node);
-        if (summary) {
-          const metrics = document.createElement("span");
-          metrics.className = "dag-node-metrics";
-          metrics.textContent = summary;
-          button.appendChild(metrics);
-        }
         button.classList.toggle(
           "active",
           state.inspecting.kind === node.kind && state.inspecting.name === node.name,
@@ -493,82 +722,57 @@
         $("savePrompt").disabled = !editable;
       }
 
-      function contributionFor(name) {
-        const contributions = state.lastRun?.result?.deliberation_contributions;
-        const trace = state.lastRun?.result?.trace?.deliberation?.filter((item) => item.source === name) || [];
+      function selectedPersistedCallForInspection() {
+        const call = state.selectedComponentOriginal;
+        const component = componentForInspection();
+        if (!call || !component) return null;
+        if (component === "deliberation") {
+          return call.component === `deliberation:${state.inspecting.name}` ? call : null;
+        }
+        return call.component === component ? call : null;
+      }
+
+      function typedInputForInspection() {
+        try {
+          return syntheticOverride();
+        } catch (_err) {
+          return null;
+        }
+      }
+
+      function inspectionMetrics(call) {
+        if (!call) return { component_call: null, call_usage: [] };
         return {
-          intent_candidates: (contributions?.intent_candidates || []).filter((item) => item.source === name),
-          constraints: contributions?.constraints || [],
-          trace,
+          component_call: {
+            component_call_id: call.component_call_id,
+            status: call.status,
+            started_at_ms: call.started_at_ms,
+            finished_at_ms: call.finished_at_ms,
+            error: call.error,
+            memory_observations: call.memory_observations,
+            memory_changes: call.memory_changes,
+          },
+          call_usage: (state.selectedExecution?.call_usage || []).filter(
+            (usage) => usage.component_call_id === call.component_call_id,
+          ),
         };
       }
 
-      function metricsFor(componentKey) {
-        const trace = state.lastRun?.result?.trace || {};
-        const timings = (trace.timings || []).filter((item) => item.component_key === componentKey);
-        const llm_usages = (trace.llm_usages || []).filter((item) => item.component_key === componentKey);
-        return { timings, llm_usages };
-      }
-
-      function metricsWithPrefix(prefix) {
-        const trace = state.lastRun?.result?.trace || {};
-        const timings = (trace.timings || []).filter((item) => (item.component_key || "").startsWith(prefix));
-        const llm_usages = (trace.llm_usages || []).filter((item) => (item.component_key || "").startsWith(prefix));
-        return { timings, llm_usages };
-      }
-
-      function metricsForComponentWithChildren(componentKey) {
-        const trace = state.lastRun?.result?.trace || {};
-        const prefix = `${componentKey}:`;
-        const timings = (trace.timings || []).filter((item) => {
-          const key = item.component_key || "";
-          return key === componentKey || key.startsWith(prefix);
-        });
-        const llm_usages = (trace.llm_usages || []).filter((item) => {
-          const key = item.component_key || "";
-          return key === componentKey || key.startsWith(prefix);
-        });
-        return { timings, llm_usages };
-      }
-
-      function componentKeysForNode(node) {
-        if (node.kind === "component" && node.component === "cognition") return ["cognition"];
-        if (node.kind === "component" && node.component === "decision") return ["decision"];
-        if (node.kind === "component" && node.component === "action_execution") return ["action_execution:"];
-        if (node.kind === "contributor") return [`deliberation:${node.name}`];
-        return [];
-      }
-
-      function metricsForNode(node) {
-        const keys = componentKeysForNode(node);
-        if (keys.length === 0) return { timings: [], llm_usages: [] };
-        if (keys[0].endsWith(":")) return metricsWithPrefix(keys[0]);
-        return metricsFor(keys[0]);
-      }
-
-      function sumNumbers(items, field) {
-        return items.reduce((sum, item) => sum + Number(item?.[field] || 0), 0);
-      }
-
-      function metricsSummary(metrics) {
-        const elapsed = sumNumbers(metrics.timings || [], "elapsed_ms");
-        const tokens = sumNumbers(metrics.llm_usages || [], "total_tokens");
-        if (!elapsed && !tokens) return "";
-        const parts = [];
-        if (elapsed) parts.push(`${elapsed}ms`);
-        if (tokens) parts.push(`${tokens}tok`);
-        return parts.join(" / ");
-      }
-
-      function metricsSummaryForNode(node) {
-        return metricsSummary(metricsForNode(node));
+      function inspectionPrompt(call, fallback, editable) {
+        if (call?.rendered_prompt != null) {
+          setPrompt(call.rendered_prompt, false);
+          return;
+        }
+        setPrompt(fallback, editable);
       }
 
       function renderInspection() {
-        const run = state.lastRun;
         const inspecting = state.inspecting;
         $("inspectTitle").textContent = `Inspecting: ${inspecting.name}`;
-        $("runComponent").disabled = componentForInspection() === null || !run;
+        const hasSyntheticInput = $("syntheticInput").value.trim().length > 0;
+        const selectedComponent = componentForInspection();
+        const experimentSupported = selectedComponent === "decision" || selectedComponent === "deliberation";
+        $("runComponent").disabled = !experimentSupported || !hasSyntheticInput;
         status("promptStatus", "");
 
         if (inspecting.kind === "event_history") {
@@ -578,62 +782,42 @@
           showContext(state.eventHistoryPreview);
           showMetrics({});
           setPrompt("", false);
-          show(run?.event_history || state.eventHistoryPreview);
+          show(state.eventHistoryPreview);
           return;
         }
 
-        if (inspecting.component === "cognition") {
-          showContext(run?.event_history || state.eventHistoryPreview);
-          showMetrics(metricsForComponentWithChildren("cognition"));
-          setPrompt("Cognition builds DecisionContext from event history using runtime code.", false);
-          show(run?.result?.decision_context || {});
-          return;
-        }
+        const call = selectedPersistedCallForInspection();
+        const input = call?.input ?? typedInputForInspection();
+        showContext(input);
+        showMetrics(inspectionMetrics(call));
 
         if (inspecting.kind === "contributor") {
-          showContext(run?.result?.decision_context || {});
-          showMetrics(metricsFor(`deliberation:${inspecting.name}`));
-          setPrompt(findContributorPrompt(inspecting.name), true);
-          show(contributionFor(inspecting.name));
-          return;
+          inspectionPrompt(call, findContributorPrompt(inspecting.name), true);
+        } else if (inspecting.component === "decision") {
+          inspectionPrompt(call, state.prompts?.decision || "", true);
+        } else if (inspecting.component === "action_execution") {
+          inspectionPrompt(call, state.prompts?.action_execution || "", true);
+        } else {
+          inspectionPrompt(call, "Cognition builds DecisionContext from event history using runtime code.", false);
         }
-
-        if (inspecting.component === "decision") {
-          showContext({
-            decision_context: run?.result?.decision_context || null,
-            deliberation_contributions: run?.result?.deliberation_contributions || null,
-          });
-          showMetrics(metricsFor("decision"));
-          setPrompt(state.prompts?.decision || "", true);
-          show(run?.result?.decision_output || {});
-          return;
-        }
-
-        if (inspecting.component === "action_execution") {
-          showContext({
-            available_actions: run?.result?.decision_context?.available_actions || [],
-            selected_actions: run?.result?.decision_output?.actions || [],
-            action_context: run?.result?.decision_context?.action_context || null,
-          });
-          showMetrics(metricsWithPrefix("action_execution:"));
-          setPrompt(state.prompts?.action_execution || "", true);
-          show(run?.result?.action_results || []);
-        }
+        show(call?.output ?? {
+          message: "Load a persisted component call to inspect its output, or enter a complete typed input to run an isolated Decision or contributor experiment.",
+        });
       }
 
       async function refreshEventHistoryPreview() {
-        status("runStatus", "Loading event history...");
+        status("previewStatus", "Loading event history...");
         try {
           const result = await requestJson("/admin/thought-process/event-history", {
             method: "POST",
-            body: JSON.stringify({ ...runPayload(), mode: "dry_run" }),
+            body: JSON.stringify(eventHistoryPreviewPayload()),
           });
           state.eventHistoryPreview = result.event_history || [];
-          if (state.inspecting.kind === "event_history" || !state.lastRun) renderInspection();
+          if (state.inspecting.kind === "event_history") renderInspection();
           saveSession();
-          status("runStatus", "");
+          status("previewStatus", "");
         } catch (err) {
-          status("runStatus", err.message, true);
+          status("previewStatus", err.message, true);
         }
       }
 
@@ -642,145 +826,216 @@
         state.previewTimer = setTimeout(refreshEventHistoryPreview, 250);
       }
 
-      async function runThoughtProcess() {
-        setRunInProgress(true);
-        status("runStatus", "Running");
-        try {
-          state.lastRun = await requestJson("/admin/thought-process/run", {
-            method: "POST",
-            body: JSON.stringify(runPayload()),
-          });
-          state.eventHistoryPreview = state.lastRun.event_history || [];
-          setRunInProgress(false);
-          renderDag();
-          renderInspection();
-          saveSession();
-          refreshCommitDryRunButton();
-          status("runStatus", "Done.");
-        } catch (err) {
-          setRunInProgress(false);
-          refreshCommitDryRunButton();
-          status("runStatus", err.message, true);
-        }
-      }
-
-      async function commitDryRun() {
-        if (!canCommitDryRun()) {
-          status("runStatus", "No dry-run events to commit.", true);
-          return;
-        }
-        setRunInProgress(true);
-        status("runStatus", "Committing dry run...");
-        try {
-          const result = await requestJson("/admin/thought-process/dry-run-events/commit", {
-            method: "POST",
-            body: JSON.stringify({ events: state.lastRun.commit_events }),
-          });
-          state.lastRun.mode = "commit";
-          state.lastRun.committed_events = result.events || [];
-          saveSession();
-          refreshCommitDryRunButton();
-          setRunInProgress(false);
-          status("runStatus", `Committed ${result.events?.length || 0} dry-run events.`);
-        } catch (err) {
-          setRunInProgress(false);
-          refreshCommitDryRunButton();
-          status("runStatus", err.message, true);
-        }
-      }
-
       function syntheticOverride() {
         const raw = $("syntheticInput").value.trim();
         if (!raw) return null;
         return JSON.parse(raw);
       }
 
-      function parseExecutableIntent(raw) {
-        const intent = {};
-        for (const segment of String(raw || "").split(";")) {
-          const trimmed = segment.trim();
-          if (!trimmed) continue;
-          const separator = trimmed.indexOf("=");
-          if (separator < 0) throw new Error(`Invalid intent candidate segment: ${trimmed}`);
-          const key = trimmed.slice(0, separator).trim();
-          const value = trimmed.slice(separator + 1).trim();
-          if (key === "operation" || key === "motive" || key === "target") {
-            intent[key] = value;
-          } else {
-            throw new Error(`Unknown intent candidate field: ${key}`);
-          }
+      function componentExperimentInput(component) {
+        const synthetic = syntheticOverride();
+        if (!synthetic || typeof synthetic !== "object" || Array.isArray(synthetic)) {
+          throw new Error(`${component} requires a complete typed input envelope. Load a persisted component call, import an experiment, or enter JSON.`);
         }
-        for (const key of ["operation", "motive", "target"]) {
-          if (!intent[key]) throw new Error(`Intent candidate missing ${key}.`);
-        }
-        return intent;
+        return synthetic;
       }
 
-      function executableActionsForRun(run) {
-        const actions = run?.result?.decision_output?.actions || [];
-        const candidates = run?.result?.deliberation_contributions?.intent_candidates || [];
-        return actions.map((action) => {
-          if (action.name !== "user_reply") return action;
-          const source = action.payload?.source;
-          const candidate = candidates.find((item) => item.source === source);
-          if (!candidate) throw new Error(`Intent candidate not found: ${source || "(empty)"}`);
-          return {
-            name: action.name,
-            payload: parseExecutableIntent(candidate.text),
+      function requiredInteger(id, label, minimum) {
+        const raw = $(id).value.trim();
+        if (!raw) throw new Error(`${label} is required.`);
+        const value = Number(raw);
+        if (!Number.isSafeInteger(value) || value < minimum) {
+          throw new Error(`${label} must be an integer >= ${minimum}.`);
+        }
+        return value;
+      }
+
+      function optionalNumber(id, label, integer = false) {
+        const raw = $(id).value.trim();
+        if (!raw) return null;
+        const value = Number(raw);
+        if (!Number.isFinite(value) || (integer && !Number.isSafeInteger(value))) {
+          throw new Error(`${label} must be a valid ${integer ? "integer" : "number"}.`);
+        }
+        return value;
+      }
+
+      function componentExperimentConfiguration() {
+        const adapterInvocationLimit = requiredInteger(
+          "adapterInvocationLimit",
+          "Adapter invocation limit",
+          1,
+        );
+        let adapter;
+        if ($("experimentAdapter").value === "fixture") {
+          const fixturePath = $("fixturePath").value.trim();
+          if (!fixturePath) throw new Error("Fixture JSON path is required.");
+          adapter = { kind: "fixture", fixture_path: fixturePath };
+        } else {
+          const model = $("experimentModel").value.trim();
+          const instructions = $("experimentInstructions").value.trim();
+          if (!model) throw new Error("Response API model is required.");
+          if (!instructions) throw new Error("Response API instructions are required.");
+          adapter = {
+            kind: "response_api",
+            model,
+            instructions,
+            temperature: optionalNumber("experimentTemperature", "Temperature"),
+            max_output_tokens: optionalNumber("experimentMaxOutputTokens", "Max output tokens", true),
+            paid_provider_request_limit: requiredInteger(
+              "providerRequestBudget",
+              "Paid provider request budget",
+              0,
+            ),
           };
-        });
-      }
-
-      function actionContextForRun(run) {
-        const context = run?.result?.decision_context?.action_context || {};
+        }
         return {
-          recent_event_history: context.recent_event_history || "none",
-          recalled_history: context.recalled_history || "none",
-          latest_input: context.latest_input || "none",
+          adapter,
+          adapter_invocation_limit: { limit: adapterInvocationLimit },
         };
       }
 
-      function componentPayload(component) {
-        const run = state.lastRun;
-        if (!run) throw new Error("Run the thought process first.");
-        const synthetic = syntheticOverride();
-        const mode = $("mode").value;
-        if (component === "cognition") {
-          return { mode, event_history: synthetic || run.event_history };
-        }
-        if (component === "deliberation") {
-          return { mode, decision_context: synthetic || run.result.decision_context };
-        }
-        if (component === "decision") {
-          if (synthetic) return { mode, ...synthetic };
-          return {
-            mode,
-            decision_context: run.result.decision_context,
-            deliberation_contributions: run.result.deliberation_contributions,
+      function updateExperimentAdapterUi() {
+        const paid = $("experimentAdapter").value === "response_api";
+        $("fixtureConfiguration").hidden = paid;
+        $("responseApiConfiguration").hidden = !paid;
+        $("experimentEffects").textContent = paid
+          ? "Response API mode: each actual provider request reserves from the finite paid-provider-request budget. Writes are limited to experiment inspection records; no production conversation, memory, tools, messages, or canonical events."
+          : "Fixture mode: writes only experiment inspection records; no provider, production conversation, memory, tools, messages, or canonical events.";
+      }
+
+      function exportedComponentName(component) {
+        return component === "deliberation"
+          ? `deliberation:${state.inspecting.name}`
+          : component;
+      }
+
+      function exportComponentExperiment() {
+        try {
+          const component = componentForInspection();
+          if (component !== "decision" && component !== "deliberation") {
+            throw new Error("Select an isolated component with an available experiment contract.");
+          }
+          const payload = {
+            schema: "tsuki.component_experiment.v1",
+            mode: "experiment",
+            component: exportedComponentName(component),
+            input: componentExperimentInput(component),
+            configuration: componentExperimentConfiguration(),
           };
+          const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], {
+            type: "application/json",
+          });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = `tsuki-${payload.component.replace(/[^a-z0-9_-]+/gi, "-")}-experiment.json`;
+          link.click();
+          URL.revokeObjectURL(url);
+          status("componentStatus", "Experiment input and configuration exported.");
+        } catch (err) {
+          status("componentStatus", err.message, true);
         }
-        if (component === "action_execution") {
-          if (synthetic) return { mode, ...synthetic };
-          return {
-            mode,
-            available_actions: run.result.decision_context.available_actions,
-            selected_actions: executableActionsForRun(run),
-            action_context: actionContextForRun(run),
-          };
+      }
+
+      function applyImportedExperimentConfiguration(configuration) {
+        if (!configuration || typeof configuration !== "object") {
+          throw new Error("Imported experiment configuration is required.");
         }
-        throw new Error("Unknown component.");
+        const invocationLimit = configuration.adapter_invocation_limit?.limit;
+        if (!Number.isSafeInteger(invocationLimit) || invocationLimit < 1) {
+          throw new Error("Imported adapter invocation limit must be an integer >= 1.");
+        }
+        const adapter = configuration.adapter;
+        if (!adapter || (adapter.kind !== "fixture" && adapter.kind !== "response_api")) {
+          throw new Error("Imported adapter kind must be fixture or response_api.");
+        }
+        $("adapterInvocationLimit").value = String(invocationLimit);
+        $("experimentAdapter").value = adapter.kind;
+        if (adapter.kind === "fixture") {
+          $("fixturePath").value = adapter.fixture_path || "";
+        } else {
+          $("experimentModel").value = adapter.model || "";
+          $("experimentInstructions").value = adapter.instructions || "";
+          $("experimentTemperature").value = adapter.temperature ?? "";
+          $("experimentMaxOutputTokens").value = adapter.max_output_tokens ?? "";
+          $("providerRequestBudget").value = adapter.paid_provider_request_limit ?? "";
+        }
+        updateExperimentAdapterUi();
+      }
+
+      async function importComponentExperiment(file) {
+        try {
+          if (!file) return;
+          const imported = JSON.parse(await file.text());
+          if (imported.schema !== "tsuki.component_experiment.v1" || imported.mode !== "experiment") {
+            throw new Error("Unsupported experiment file schema or mode.");
+          }
+          if (!imported.input || typeof imported.input !== "object") {
+            throw new Error("Imported typed input is required.");
+          }
+          if (imported.component === "decision") {
+            setInspecting({ kind: "component", name: "Decision", component: "decision" });
+          } else if (typeof imported.component === "string" && imported.component.startsWith("deliberation:")) {
+            const name = imported.component.slice("deliberation:".length);
+            if (!name) throw new Error("Imported contributor name must not be empty.");
+            setInspecting({ kind: "contributor", name, component: null });
+          } else {
+            throw new Error("Imported component is not supported by the current isolated runner.");
+          }
+          state.selectedComponentOriginal = null;
+          $("syntheticInput").value = JSON.stringify(imported.input, null, 2);
+          applyImportedExperimentConfiguration(imported.configuration);
+          renderInspection();
+          saveSession();
+          status("componentStatus", `Imported ${imported.component} without executing it.`);
+        } catch (err) {
+          status("componentStatus", err.message, true);
+        } finally {
+          $("importExperiment").value = "";
+        }
       }
 
       async function runComponent(component) {
         status("componentStatus", "Running...");
         try {
-          const result = await requestJson(`/admin/thought-process/components/${component}/run`, {
+          if (component !== "decision" && component !== "deliberation") {
+            throw new Error(`Isolated ${component} experiment support is required; the legacy side-effecting route is disabled.`);
+          }
+          const endpoint = component === "decision"
+            ? "/admin/thought-process/experiments/decision"
+            : "/admin/thought-process/experiments/contributor";
+          const configuration = componentExperimentConfiguration();
+          const result = await requestJson(endpoint, {
             method: "POST",
-            body: JSON.stringify(componentPayload(component)),
+            body: JSON.stringify({
+              input: componentExperimentInput(component),
+              configuration,
+            }),
           });
-          show(result.output ?? result);
+          const original = state.selectedComponentOriginal;
+          if (original && (original.component === component || (component === "deliberation" && original.component.startsWith("deliberation:")))) {
+            show({
+              original: {
+                component_call: original,
+                call_usage: (state.selectedExecution?.call_usage || []).filter(
+                  (usage) => usage.component_call_id === original.component_call_id,
+                ),
+              },
+              rerun: result,
+            });
+          } else {
+            show(result);
+          }
           saveSession();
-          status("componentStatus", $("syntheticInput").value.trim() ? "Done. Synthetic run." : "Done.");
+          const budget = result.result?.provider_request_budget;
+          const budgetSummary = budget
+            ? ` Provider requests: ${budget.consumed}/${budget.limit}, ${budget.remaining} remaining.`
+            : configuration.adapter.kind === "fixture"
+              ? " Fixture run made no provider requests."
+              : " Provider request accounting unavailable; consumption is unknown.";
+          status("componentStatus", `Persisted ${result.execution.status}.${budgetSummary}`);
+          await refreshExecutions();
         } catch (err) {
           status("componentStatus", err.message, true);
         }
@@ -855,24 +1110,34 @@
         }
       }
 
-      $("runThought").addEventListener("click", runThoughtProcess);
-      $("commitDryRun").addEventListener("click", commitDryRun);
+      $("refreshEventHistory").addEventListener("click", refreshEventHistoryPreview);
       $("runComponent").addEventListener("click", () => {
         const component = componentForInspection();
         if (component) runComponent(component);
       });
-      $("clearOutput").addEventListener("click", () => {
-        state.lastRun = null;
+      $("exportExperiment").addEventListener("click", exportComponentExperiment);
+      $("importExperiment").addEventListener("change", () => {
+        importComponentExperiment($("importExperiment").files?.[0] || null);
+      });
+      $("clearEventHistory").addEventListener("click", () => {
+        $("inputText").value = "";
         state.eventHistoryPreview = [];
-        clearSession();
-        renderDag();
-        renderInspection();
-        refreshCommitDryRunButton();
+        saveSession();
+        if (state.inspecting.kind === "event_history") renderInspection();
       });
       $("resetPrompts").addEventListener("click", refreshPrompts);
       $("loadPrompts").addEventListener("click", loadPrompts);
       $("savePrompt").addEventListener("click", savePrompts);
       $("topLogoutButton").addEventListener("click", logout);
+      $("refreshExecutions").addEventListener("click", refreshExecutions);
+      $("executionList").addEventListener("change", () => loadExecution($("executionList").value));
+      $("executionComponentCall").addEventListener("change", renderExecutionDetail);
+      $("loadComponentInput").addEventListener("click", loadPersistedComponentInput);
+      $("resolveUnknown").addEventListener("click", resolveCompletionUnknown);
+      $("refreshProjectionRepairs").addEventListener("click", refreshProjectionRepairs);
+      $("retryProjection").addEventListener("click", retrySelectedProjection);
+      $("executionEventId").addEventListener("input", saveSession);
+      $("executionEventId").addEventListener("change", refreshExecutions);
       ["inputText", "historyLimit"].forEach((id) => {
         $(id).addEventListener("input", () => {
           saveSession();
@@ -883,16 +1148,40 @@
           scheduleEventHistoryPreview();
         });
       });
-      ["mode", "syntheticInput"].forEach((id) => {
+      $("experimentAdapter").addEventListener("change", () => {
+        updateExperimentAdapterUi();
+        saveSession();
+      });
+      [
+        "adapterInvocationLimit",
+        "fixturePath",
+        "experimentModel",
+        "experimentInstructions",
+        "experimentTemperature",
+        "experimentMaxOutputTokens",
+        "providerRequestBudget",
+      ].forEach((id) => {
         $(id).addEventListener("input", saveSession);
         $(id).addEventListener("change", saveSession);
       });
+      $("syntheticInput").addEventListener("input", () => {
+        state.selectedComponentOriginal = null;
+        saveSession();
+        renderInspection();
+      });
+      $("syntheticInput").addEventListener("change", saveSession);
       restoreSession();
+      updateExperimentAdapterUi();
+      const eventIdFromUrl = new URLSearchParams(window.location.search).get("event_id");
+      if (eventIdFromUrl) $("executionEventId").value = eventIdFromUrl;
       renderDag();
       renderInspection();
-      refreshCommitDryRunButton();
+      renderExecutionDetail();
+      renderProjectionRepairs();
+      refreshExecutions();
+      refreshProjectionRepairs();
       refreshPrompts().then(() => {
-        if (state.eventHistoryPreview.length === 0) refreshEventHistoryPreview();
+        refreshEventHistoryPreview();
       });
     </script>
   </body>

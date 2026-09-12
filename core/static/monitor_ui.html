@@ -305,6 +305,7 @@
           <div class="kv"><span class="k">ts</span>${event.ts || "-"}</div>
           <div class="kv"><span class="k">source</span>${event.source || "-"}</div>
           <div class="kv"><span class="k">tags</span>${tags}</div>
+          <div class="kv"><span class="k">execution</span><a href="/admin/prompts?event_id=${encodeURIComponent(event.event_id)}">inspect referenced executions</a></div>
           <pre>${payloadText.replace(/</g, "&lt;")}</pre>
         `;
       }

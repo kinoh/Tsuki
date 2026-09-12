@@ -46,6 +46,27 @@ Only stale `retryable` claims return to `pending`. An operator must resolve
 `completion_unknown` as retry, confirmed completion, confirmed no-action, or confirmed failure and
 provide a reason.
 
+`execution.claim_lease_ms` is a required crash-recovery contract, not a provider latency timeout or
+measurement-backed tuning value. The checked-in runtime policy is 60,000 ms: the operational goal
+is to make work abandoned by a lost process visible for recovery one minute after its recorded
+claim, replacing the previously unbounded stuck-running outcome. No provider-duration observation
+supports using that number to cancel or retry a live request, so the single runtime drainer does
+neither. It waits on ingress notification or the earliest persisted running-claim deadline rather
+than polling.
+
+Before entering the paid/provider or external-effect portion, the processor durably changes the
+claim from `retryable` to `completion_may_be_unknown`. Therefore recovery at a lease deadline can
+requeue preparation-only work, but an expired request that may still finish becomes
+`completion_unknown` and is not claimable by another worker. A late result from the original claim
+cannot overwrite that terminal recovery decision because terminal writes are claim-token and state
+guarded.
+
+Runtime cognition receives an explicit execution/component-scoped capability from application
+execution and passes it through concept retrieval and graph access into Gemini. Provider attempts
+are recorded with nullable token usage, timing, and error observations; if observation persistence
+fails, the execution becomes `completion_unknown`. Snapshot cognition and action paths intentionally
+have no embedding transport.
+
 ## Component Input Origins
 
 Every standalone Decision or contributor input declares one origin:
@@ -63,7 +84,7 @@ contributors are not prerequisites. A contributor input names exactly one contri
 ## Experiment Capabilities and Cost
 
 Inspection of a saved execution is read-only and cannot invoke a provider. Live experiments must
-declare a finite `provider_request` budget. One unit is reserved immediately before an actual
+declare a finite `paid_provider_request` budget. One unit is reserved immediately before an actual
 chargeable LLM or paid embedding request. Tool-loop follow-ups each consume a unit, and concurrent
 requests share the same atomic allowance. A refused reservation sends no request.
 
@@ -77,34 +98,107 @@ results; a missing fixture fails rather than falling through to the real tool.
 
 ## Standalone Decision CLI
 
-Inspection needs only a saved JSON input:
+The repository includes a complete Decision input and response fixture. From the repository root,
+inspection needs neither a server nor a provider:
 
 ```bash
 cd core
-cargo run -- component inspect-decision --input /path/to/decision-input.json
+cargo run --offline --bin tsuki-core-rust -- \
+  component inspect-decision \
+  --input tests/fixtures/component-experiments/decision-input.json
 ```
 
-An offline fixture run supplies both an input and a fixture. It performs no provider request:
+The matching fixture run uses the same typed component contract, permits exactly one internal
+adapter invocation, and makes no provider request:
 
 ```bash
 cd core
-cargo run -- component run-decision \
-  --input /path/to/decision-input.json \
+cargo run --offline --bin tsuki-core-rust -- \
+  component run-decision \
+  --input tests/fixtures/component-experiments/decision-input.json \
   --adapter fixture \
-  --fixture /path/to/decision-fixture.json \
-  --paid-call-budget 0
+  --fixture tests/fixtures/component-experiments/decision-response.json \
+  --adapter-invocation-limit 1
 ```
 
-The command emits a serializable execution envelope. Missing files, invalid JSON, unsupported
-configuration, and exhausted budgets fail explicitly.
+If pinned Cargo dependencies are not locally cached, run `cargo fetch --locked` once before using
+`--offline`; dependency download is unrelated to an LLM/provider request. The run command emits a
+serializable execution envelope whose provider-request budget is `null` because the fixture
+adapter cannot access a provider. Missing files, invalid JSON, unsupported configuration, and
+exhausted limits fail explicitly.
+
+A Response API run instead requires all live settings and both independently named limits:
+`--model`, `--instructions`, `--provider-request-budget`, and
+`--adapter-invocation-limit`. The provider-request limit counts each actual initial or tool-loop
+follow-up transport; it is not the adapter-invocation count.
+
+Contributor inspection and fixture execution use the same standalone contract. The contributor
+input names exactly one contributor and this checked-in fixture response is empty, so the run
+completes without producing an intent candidate:
+
+```bash
+cd core
+cargo run --offline --bin tsuki-core-rust -- \
+  component inspect-contributor \
+  --input tests/fixtures/component-experiments/contributor-input.json
+
+cargo run --offline --bin tsuki-core-rust -- \
+  component run-contributor \
+  --input tests/fixtures/component-experiments/contributor-input.json \
+  --adapter fixture \
+  --fixture tests/fixtures/component-experiments/contributor-response.json \
+  --adapter-invocation-limit 1
+```
+
+The four checked-in files under `core/tests/fixtures/component-experiments/` are synthetic input
+and fixture-adapter data only. They contain no production events, credentials, provider settings,
+or external action results.
+
+## Required Lease Configuration and Delivery
+
+Runtime execution recovery requires `[execution].claim_lease_ms` in `core/config.toml`. It must be
+positive and fit the signed 64-bit timestamp representation; startup rejects an invalid value.
+The checked-in value is `60000` milliseconds. This is a recovery visibility contract, not a
+provider timeout or a measured latency claim.
+
+The container build copies both `core/config.toml` and `core/config.prod.toml`, merges the production
+overlay over the base, and copies the merged output to `/app/config.toml`. The production overlay
+does not replace `[execution]`, so the required base value is retained in the image. Compose passes
+secrets and service settings through environment variables; the lease is non-secret file
+configuration and is not an environment variable. The deployment workflow invokes the existing
+Taskfile Docker build path, so no additional secret or CI variable mapping is required for this
+setting.
+
+The checked-in contract validator and Web behavior tests run independently of Rust/provider state.
+Prepare the validator in an isolated environment, without installing into system Python:
+
+```bash
+tsuki_contract_env=$(mktemp -d /tmp/tsuki-contract-checks-XXXXXX)
+python3 -m venv "$tsuki_contract_env/venv"
+"$tsuki_contract_env/venv/bin/python" -m pip install --no-cache-dir --only-binary=:all: \
+  -r api-specs/tests/requirements.txt
+"$tsuki_contract_env/venv/bin/python" api-specs/tests/validate_contracts.py
+node --test core/tests/web-workbench/debug_ui.test.mjs
+```
+
+`.github/workflows/test.yml` runs both checks in its `workbench-contracts` job, on backend and
+API-specification changes, alongside the Rust suite. Web checks use mocked HTTP/storage/DOM and
+the same checked-in typed inputs as the CLI examples; they do not imply live-browser, provider,
+or production verification. Missing live-provider accounting must be shown as unknown rather
+than inferred to mean a free fixture run.
 
 ## Administrative Inspection
 
-The admin API lists executions globally or through an explicit event reference and returns detail
-with component calls, event references, per-call usage, and projection state. Resolving a
+The admin API previews event history through `POST /admin/thought-process/event-history` using only
+`input`, `history_limit`, `history_cutoff_ts`, and `exclude_event_ids`; unknown fields are rejected.
+It lists executions globally or through an explicit event reference and returns detail with
+component calls, event references, per-call usage, and projection state. Resolving a
 `completion_unknown` execution is an explicit state-changing operator action. Rerunning one saved
-component creates an experiment; it does not silently rerun upstream components.
+component creates an experiment; it does not silently rerun upstream components. The removed
+legacy full-run, dry-run commit, and direct component-run paths are not API contracts.
 
 ## Compatibility Impact
 
 breaking-by-default (no compatibility layer)
+The execution-observation table is introduced by this change; no predecessor-schema migration or
+compatibility path is part of the contract.
