@@ -20,6 +20,7 @@ Initial uncommitted changes: none.
 - [component-workbench](work/component-workbench.md): reusable typed Decision/contributor execution, standalone CLI, explicit fixture/provider boundary, budgets, and focused offline tests. Planned `gpt-5.6-terra` worker.
 - [llm-call-accounting](work/llm-call-accounting.md): every tool-loop provider call, unknown-aware aggregation, per-call errors/usage, and component-envelope mapping. Related `gpt-5.6-terra` continuation in `w4:p7`.
 - [runtime-execution](work/runtime-execution.md): atomic ingress enqueue, durable claim processing, restart recovery, execution/component/event-reference persistence, and experiment isolation. Related `gpt-5.6-sol` continuation in `w4:p5` after the persistence substrate commit.
+- [provider-request-budget](work/provider-request-budget.md): concurrency-safe finite allowance enforced before every actual LLM or paid embedding provider request. Related `gpt-5.6-terra` continuation in `w4:p7` after provider-call observations were committed.
 - Orchestrator-owned integration: ingress/event publication correctness, pipeline execution management, AppState/server/API/UI wiring, architectural docs/ADR, full verification, and serialized commits.
 
 ## Checks and Evidence
