@@ -1,5 +1,23 @@
 # Event Execution Workbench Status
 
+## Current authorized revision — 2026-09-12T20:20+09:00
+
+The user authorized implementation of the queue-free architecture correction. The top revision
+section in brief.md is authoritative over historical queue/lease requirements below. Main Astra
+owns runtime/store/HTTP integration and commits. Git at start: HEAD 6824035; only the released
+runtime-driver-lifecycle record and execution_lifecycle_service.rs/execution_service.rs are dirty.
+The former Terra/Luna processes are no longer running (Herdr list; p5/p7 foreground Bash).
+Main will checkpoint the released prior work then replace its design, never rewrite commits.
+
+Assignments (new independent sessions, no inherited conversations):
+- [revision-components](work/revision-components.md): Terra, thought-process contracts, stateful
+  experiments, component memory observations, component experiment service and CLI.
+- [revision-web](work/revision-web.md): Terra, Web UI and Node behavior tests.
+- [revision-contracts](work/revision-contracts.md): Luna, API schemas/docs/fixtures/validation.
+- Main: db.rs/execution_store.rs, runtime/ingress/lifecycle/config/AppState, HTTP DTO/handlers,
+  main.rs/mod wiring, integration. No tests currently running. Session startup pending.
+
+
 Updated: 2026-09-12T19:24:00+09:00
 State: main Astra leads directly after Sol retirement. Component work continues under Terra; disjoint Web UI and contract/example work is reassigned to Terra and Luna. Main owns backend integration and serialized verification/commits. Prior uncommitted work is preserved.
 Owner: main user-facing Astra session in Herdr `w4:p2`.

@@ -237,7 +237,7 @@ impl ExecutionClock for SystemExecutionClock {
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedRuntimeExecution {
     pub(crate) consumed_events: Vec<Event>,
-    config: RuntimeExecutionConfig,
+    pub(crate) config: RuntimeExecutionConfig,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -590,17 +590,15 @@ pub(crate) async fn process_next_runtime_execution(
     clock: Arc<dyn ExecutionClock>,
 ) -> Result<Option<ExecutionRecord>, String> {
     let store = ExecutionStore::new(state.services.db.clone());
-    let runner = AppRuntimeExecutionRunner::new(state.clone(), clock.clone());
-    process_next_with_runner(&store, &runner, request, clock.as_ref()).await
+    let runner = runtime_execution_runner(state.clone(), clock.clone());
+    process_next_with_runner(&store, runner.as_ref(), request, clock.as_ref()).await
 }
 
-pub(crate) async fn process_next_with_runner(
+pub(crate) async fn claim_next_runtime_execution(
     store: &ExecutionStore,
-    runner: &dyn RuntimeExecutionRunner,
     request: RuntimeExecutionClaimRequest,
-    clock: &dyn ExecutionClock,
-) -> Result<Option<ExecutionRecord>, String> {
-    let Some(claim) = store
+) -> Result<Option<ExecutionClaim>, String> {
+    store
         .claim_next_of_kind(
             RUNTIME_EXECUTION_KIND,
             &request.worker_id,
@@ -609,10 +607,29 @@ pub(crate) async fn process_next_with_runner(
             request.lease_expires_at_ms,
         )
         .await
-        .map_err(|err| err.to_string())?
-    else {
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) async fn process_next_with_runner(
+    store: &ExecutionStore,
+    runner: &dyn RuntimeExecutionRunner,
+    request: RuntimeExecutionClaimRequest,
+    clock: &dyn ExecutionClock,
+) -> Result<Option<ExecutionRecord>, String> {
+    let Some(claim) = claim_next_runtime_execution(store, request).await? else {
         return Ok(None);
     };
+    process_claimed_runtime_execution(store, runner, claim, clock)
+        .await
+        .map(Some)
+}
+
+pub(crate) async fn process_claimed_runtime_execution(
+    store: &ExecutionStore,
+    runner: &dyn RuntimeExecutionRunner,
+    claim: ExecutionClaim,
+    clock: &dyn ExecutionClock,
+) -> Result<ExecutionRecord, String> {
     let execution_id = claim.execution.execution_id.clone();
     if claim.execution.execution_kind != RUNTIME_EXECUTION_KIND {
         let error = format!(
@@ -625,17 +642,12 @@ pub(crate) async fn process_next_with_runner(
             RuntimeExecutionFailure::Failed(error),
             clock,
         )
-        .await
-        .map(Some);
+        .await;
     }
 
     let prepared = match runner.prepare(&claim.execution).await {
         Ok(prepared) => prepared,
-        Err(failure) => {
-            return finish_claimed_failure(store, &claim, failure, clock)
-                .await
-                .map(Some)
-        }
+        Err(failure) => return finish_claimed_failure(store, &claim, failure, clock).await,
     };
     persist_consumed_references(store, &claim, &prepared, clock.now_ms()?).await?;
 
@@ -651,11 +663,7 @@ pub(crate) async fn process_next_with_runner(
 
     let report = match runner.execute(&claim, &prepared).await {
         Ok(report) => report,
-        Err(failure) => {
-            return finish_claimed_failure(store, &claim, failure, clock)
-                .await
-                .map(Some)
-        }
+        Err(failure) => return finish_claimed_failure(store, &claim, failure, clock).await,
     };
     if let Err(error) = persist_runtime_report(store, &claim, &report).await {
         eprintln!(
@@ -672,7 +680,6 @@ pub(crate) async fn process_next_with_runner(
             clock.now_ms()?,
         )
         .await
-        .map(Some)
         .map_err(|err| err.to_string())
 }
 
@@ -841,6 +848,13 @@ impl AppRuntimeExecutionRunner {
     fn new(state: AppState, clock: Arc<dyn ExecutionClock>) -> Self {
         Self { state, clock }
     }
+}
+
+pub(crate) fn runtime_execution_runner(
+    state: AppState,
+    clock: Arc<dyn ExecutionClock>,
+) -> Arc<dyn RuntimeExecutionRunner> {
+    Arc::new(AppRuntimeExecutionRunner::new(state, clock))
 }
 
 #[async_trait]

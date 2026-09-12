@@ -1,5 +1,59 @@
 # Event Execution Workbench
 
+## Authorized revision — 2026-09-12T20:20+09:00
+
+This section supersedes incompatible historical scope below. After reviewing the architecture,
+the user explicitly authorized implementation ("実装") of the correction proposed by main Astra:
+
+- Complete the existing thought-process model, not a new distributed job scheduler. Keep typed
+  cognition -> active deliberation contributors -> decision -> selected action execution. The
+  existing May 6 model deliberately runs active contributors; a low-cost LLM selector is a
+  documented future option, not a new requirement in this revision.
+- Remove the newly added database queue, claims, leases, worker ownership, recovery/requeue, and
+  operator disposition control API. Keep event history and execution/component/provider
+  observations. Runtime owns event delivery and invokes processing; observation rows never
+  authorize invocation. A recorded start without a finish means unfinished observation, not
+  permission to retry. No automatic replay of paid calls or effects is introduced.
+- Make cognition, one contributor, Decision and action execution independently runnable from
+  CLI and Web using the actual component contracts and shared runtime code. Capture state inputs
+  for replay; fixtures replace external dependencies, not the whole component result. Experiments
+  do not mutate production memory/events or invoke real external tools/messages. Paid LLM use is
+  explicit and finite-budgeted. Prefer embedded response fixtures over server-local fixture paths.
+- Collect actual component-owned memory reads/changes, including intended versus applied versus
+  failed/unknown changes, without manufacturing successful writes. Preserve unknown usage as null.
+- Reconcile pre-existing thought-process output-contract drift against the documented model:
+  contributor source/text, Decision selected typed action plus reason, execution realizes effects.
+  Do not treat old intent scoring/parsed contributor notation as a required compatibility layer.
+- Complete HTTP/CLI/UI/API/docs/fixtures/offline tests and incremental commits. No live paid calls,
+  production/server startup, push/deploy, system Python installs, ignored-path operations, or
+  existing process stops are authorized. Use the established /tmp Cargo roots.
+
+Main Astra leads directly; only independent Terra/Luna workers via Herdr. All previous workers
+have exited and their write ownership is released. The uncommitted lifecycle handoff at 6824035
+will be checkpointed before replacement, preserving its history without treating it as the target.
+Main owns Git operations and integration. Worker records revision-* define disjoint ownership.
+
+### Integration contracts for this revision
+
+- Execution storage becomes observation-only. `create_execution(NewExecution)` records a start;
+  remove eligible_at_ms and all claim/attempt/recovery/disposition fields. Status `started` means
+  start observed without terminal observation, not a liveness claim. Terminal observations:
+  completed, completed_no_action, failed, budget_stopped; error is explicit. Component records use
+  started/completed/failed/budget_stopped. Start/finish methods no longer accept claim tokens.
+- Runtime observes eligible primary input events through the existing in-process event delivery;
+  it serially invokes the thought process. No polling the executions table, deadline timer, DB
+  worklist or restart replay. Delivery lag/errors must be explicitly logged. Event publication
+  remains gated on canonical persistence; diagnostic/output events do not recursively trigger it.
+- Existing execution GET/list and projection inspection/repair remain. Remove only
+  `/admin/executions/{execution_id}/completion-unknown` from the execution-management API.
+- Add `/admin/thought-process/experiments/cognition` and `/action-execution` alongside existing
+  Decision/contributor routes. Component worker records concrete request/envelope names and JSON
+  shapes before UI/API depend on them. Main integrates HTTP handlers/DTOs/main CLI dispatch.
+- Raw observation payloads include full reusable component input plus memory_observations and
+  memory_changes. Main runtime collector copies these fields; component worker owns their meaning
+  and collection. Start snapshots must be available before a paid cognition embedding request.
+
+
 Updated: 2026-09-12T15:30:00+09:00
 Director: user-facing Astra session in Herdr pane `w4:p2`.
 Repository: `/home/kino/src/tsuki`, branch `main`.
