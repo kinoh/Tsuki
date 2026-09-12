@@ -1,9 +1,7 @@
 # Thought Process Model
 
-Status: proposal.
-
-This document proposes a simplified replacement model for the current router / submodule /
-decision module shape. It is not a description of current behavior.
+Status: active model; durable runtime wiring and the administrative workbench follow the execution
+contract in `execution-workbench.md`.
 
 ## Motivation
 
@@ -37,6 +35,9 @@ events
 Events are the durable record of what happened. Ordered event history is the only primary input to
 a thought process. There is no separate "current external input" concept; an external input is
 simply an event in the history being considered.
+
+An eligible input also creates a durable orchestration execution. The execution record, rather
+than live event broadcast delivery, controls whether and how that thought process is processed.
 
 Within a thought process, components may exchange typed data directly. Events are not required for
 every internal edge.

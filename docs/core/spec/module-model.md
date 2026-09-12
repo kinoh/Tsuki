@@ -11,9 +11,14 @@ The event stream is the central artifact of the runtime. It is an append-only lo
 
 ## Modules
 
-A module is an autonomous unit that reads events and emits events. Modules do not communicate with
-each other directly — there is no contract between modules. Coordination happens only through the
-shared event stream.
+A module is an autonomous unit that reads events and emits events. Autonomous modules do not
+communicate with each other directly — there is no direct module-to-module contract. Coordination
+between autonomous modules happens through the shared event stream.
+
+Components inside one application-owned thought-process execution are not autonomous modules.
+They exchange explicit typed inputs and outputs under the orchestration contract described in
+`thought-process-model.md`. Durable execution state is likewise a control-plane contract, not an
+event-stream ordering guarantee.
 
 This means:
 - Adding or removing a module does not require changing other modules.
@@ -62,6 +67,7 @@ integration point for long-term user-facing behavior.
 
 - New modules should be defined by their event read/write contract, not by their position in a
   sequence.
-- If a new module needs output from another module, read it from the event stream — do not add a
-  direct call.
+- If a new autonomous module needs output from another module, read it from the event stream. If a
+  bounded component exists only inside one orchestration execution, define its typed internal
+  contract instead of manufacturing an event for every edge.
 - Module count and composition can change without touching other modules or the event stream schema.
