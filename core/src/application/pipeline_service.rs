@@ -1,11 +1,11 @@
 use crate::app_state::AppState;
-use crate::application::debug_service;
+use crate::application::debug_service::{self, PersistedIngress};
 use crate::application::history_service::latest_events;
 use crate::application::thought_process_service::run_basic_thought_process;
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-pub(crate) async fn handle_input(raw: String, state: &AppState) {
+pub(crate) async fn handle_input(raw: String, state: &AppState) -> Result<(), String> {
     let trace_id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -18,20 +18,37 @@ pub(crate) async fn handle_input(raw: String, state: &AppState) {
     );
 
     let parse_started = Instant::now();
-    let Ok(input) = debug_service::parse_and_append_input(&raw, state).await else {
-        println!(
-            "PERF pipeline trace={} stage=parse_input ok=false ms={}",
-            trace_id,
-            parse_started.elapsed().as_millis()
-        );
-        return;
+    let persisted = match debug_service::persist_ingress(&raw, state).await {
+        Ok(value) => value,
+        Err(err) => {
+            println!(
+                "PERF pipeline trace={} stage=persist_ingress ok=false ms={} error={}",
+                trace_id,
+                parse_started.elapsed().as_millis(),
+                err
+            );
+            return Err(err);
+        }
+    };
+    let (input, source_event_id) = match persisted {
+        PersistedIngress::EligibleInput { input, event_id } => (input, event_id),
+        PersistedIngress::RecordedOnly { event_id } => {
+            println!(
+                "PERF pipeline trace={} stage=persist_ingress ok=true eligible=false ms={} event_id={}",
+                trace_id,
+                parse_started.elapsed().as_millis(),
+                event_id
+            );
+            return Ok(());
+        }
     };
     let input_text = input.display_text();
     println!(
-        "PERF pipeline trace={} stage=parse_input ok=true ms={} input_len={}",
+        "PERF pipeline trace={} stage=persist_ingress ok=true eligible=true ms={} input_len={} event_id={}",
         trace_id,
         parse_started.elapsed().as_millis(),
-        input_text.len()
+        input_text.len(),
+        source_event_id
     );
 
     let prep_started = Instant::now();
@@ -78,6 +95,7 @@ pub(crate) async fn handle_input(raw: String, state: &AppState) {
                 thought_started.elapsed().as_millis(),
                 err
             );
+            return Err(err.to_string());
         }
     }
     println!(
@@ -85,4 +103,5 @@ pub(crate) async fn handle_input(raw: String, state: &AppState) {
         trace_id,
         pipeline_started.elapsed().as_millis(),
     );
+    Ok(())
 }

@@ -133,7 +133,7 @@ pub(crate) fn spawn_trigger_worker(
         Ok(value) => value,
         Err(_) => {
             tokio::spawn(async move {
-                emit_trigger_processed_event(
+                if let Err(err) = emit_trigger_processed_event(
                     &state,
                     trigger_event_id.as_str(),
                     target.as_str(),
@@ -145,7 +145,13 @@ pub(crate) fn spawn_trigger_worker(
                     Some("TRIGGER_QUEUE_BUSY"),
                     Some("trigger worker concurrency limit reached"),
                 )
-                .await;
+                .await
+                {
+                    eprintln!(
+                        "SELF_IMPROVEMENT_EVENT_PERSISTENCE_FAILED trigger_event_id={} stage=queue_busy error={}",
+                        trigger_event_id, err
+                    );
+                }
             });
             return;
         }
@@ -153,13 +159,19 @@ pub(crate) fn spawn_trigger_worker(
 
     tokio::spawn(async move {
         let _permit = permit;
-        run_trigger_orchestrator(
+        if let Err(err) = run_trigger_orchestrator(
             &state,
             trigger_event_id.as_str(),
             target.as_str(),
             reason.as_str(),
         )
-        .await;
+        .await
+        {
+            eprintln!(
+                "SELF_IMPROVEMENT_ORCHESTRATION_FAILED trigger_event_id={} target={} error={}",
+                trigger_event_id, target, err
+            );
+        }
     });
 }
 
@@ -168,7 +180,7 @@ async fn run_trigger_orchestrator(
     trigger_event_id: &str,
     trigger_target: &str,
     reason: &str,
-) {
+) -> Result<(), String> {
     let module_targets = match resolve_trigger_targets(state, trigger_target).await {
         Ok(value) => value,
         Err(err) => {
@@ -184,8 +196,8 @@ async fn run_trigger_orchestrator(
                 Some("TRIGGER_TARGET_RESOLVE_FAILED"),
                 Some(err.as_str()),
             )
-            .await;
-            return;
+            .await?;
+            return Ok(());
         }
     };
 
@@ -193,7 +205,7 @@ async fn run_trigger_orchestrator(
     for module_target in &module_targets {
         let result =
             run_module_worker(state, trigger_event_id, module_target.as_str(), reason).await;
-        emit_module_processed_event(state, trigger_event_id, &result).await;
+        emit_module_processed_event(state, trigger_event_id, &result).await?;
         results.push(result);
     }
 
@@ -238,7 +250,7 @@ async fn run_trigger_orchestrator(
         error_code,
         error_detail.as_deref(),
     )
-    .await;
+    .await
 }
 
 async fn run_module_worker(
@@ -313,7 +325,20 @@ async fn run_module_worker(
             };
         }
     };
-    emit_trigger_debug_raw(state, trigger_event_id, module_target, &input, &response).await;
+    if let Err(err) =
+        emit_trigger_debug_raw(state, trigger_event_id, module_target, &input, &response).await
+    {
+        return ModuleProcessResult {
+            module_target: module_target.to_string(),
+            status: "failed",
+            memory_updated: false,
+            concept_graph_updated: false,
+            concept_ensured: None,
+            proposal_id: None,
+            error_code: Some("EVENT_PERSISTENCE_FAILED"),
+            error_detail: Some(err),
+        };
+    }
 
     let plan = match parse_trigger_processing_plan(response.text.as_str()) {
         Ok(value) => value,
@@ -665,7 +690,7 @@ async fn emit_trigger_debug_raw(
     module_target: &str,
     input: &str,
     response: &crate::llm::LlmResponse,
-) {
+) -> Result<(), String> {
     let event = llm_raw(
         TRIGGER_WORKER_SOURCE,
         json!({
@@ -678,14 +703,17 @@ async fn emit_trigger_debug_raw(
         }),
         vec!["module:self_improvement".to_string()],
     );
-    record_event(state, event).await;
+    record_event(state, event)
+        .await
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }
 
 async fn emit_module_processed_event(
     state: &AppState,
     trigger_event_id: &str,
     result: &ModuleProcessResult,
-) {
+) -> Result<(), String> {
     let mut payload = json!({
         "trigger_event_id": trigger_event_id,
         "module_target": result.module_target,
@@ -707,7 +735,10 @@ async fn emit_module_processed_event(
         payload["error_detail"] = json!(value);
     }
     let event = self_improvement_module_processed(payload);
-    record_event(state, event).await;
+    record_event(state, event)
+        .await
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }
 
 async fn emit_trigger_processed_event(
@@ -721,7 +752,7 @@ async fn emit_trigger_processed_event(
     status: &str,
     error_code: Option<&str>,
     error_detail: Option<&str>,
-) {
+) -> Result<(), String> {
     let mut payload = json!({
         "trigger_event_id": trigger_event_id,
         "target": trigger_target,
@@ -739,7 +770,10 @@ async fn emit_trigger_processed_event(
         payload["error_detail"] = json!(value);
     }
     let event = self_improvement_trigger_processed(payload);
-    record_event(state, event).await;
+    record_event(state, event)
+        .await
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }
 
 async fn apply_memory_section_update(

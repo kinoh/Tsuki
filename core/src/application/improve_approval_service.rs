@@ -96,7 +96,9 @@ pub(crate) async fn propose_improvement(
     let proposal_id = proposal_event.event_id.clone();
     proposal_event.payload["proposal_id"] = json!(proposal_id);
 
-    record_event(state, proposal_event).await;
+    record_event(state, proposal_event)
+        .await
+        .map_err(event_record_http_error)?;
 
     Ok(DebugImproveResponse {
         proposal_id: Some(proposal_id),
@@ -213,7 +215,9 @@ pub(crate) async fn review_improvement(
         "reviewed_at": reviewed_at,
     }));
     let review_event_id = review_event.event_id.clone();
-    record_event(state, review_event).await;
+    record_event(state, review_event)
+        .await
+        .map_err(event_record_http_error)?;
 
     if decision != "approved" {
         return Ok(DebugImproveResponse {
@@ -241,7 +245,9 @@ pub(crate) async fn review_improvement(
                 "applied_diff_text": applied_diff_text,
             }));
             let apply_event_id = apply_event.event_id.clone();
-            record_event(state, apply_event).await;
+            record_event(state, apply_event)
+                .await
+                .map_err(event_record_http_error)?;
             Ok(DebugImproveResponse {
                 proposal_id: Some(proposal_id.to_string()),
                 review_event_id: Some(review_event_id),
@@ -261,13 +267,21 @@ pub(crate) async fn review_improvement(
                 "error_detail": err,
             }));
             let apply_event_id = apply_event.event_id.clone();
-            record_event(state, apply_event).await;
+            record_event(state, apply_event)
+                .await
+                .map_err(event_record_http_error)?;
             Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("apply failed (event_id={})", apply_event_id),
             ))
         }
     }
+}
+
+fn event_record_http_error(
+    err: crate::application::event_service::EventRecordError,
+) -> (StatusCode, String) {
+    (StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
 }
 
 fn normalize_decision(value: &str) -> Option<&'static str> {

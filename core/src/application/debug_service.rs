@@ -8,6 +8,17 @@ use crate::event::contracts::{
 };
 use crate::input_ingress::{MediaAttachment, RouterInput};
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PersistedIngress {
+    EligibleInput {
+        input: RouterInput,
+        event_id: String,
+    },
+    RecordedOnly {
+        event_id: String,
+    },
+}
+
 #[derive(Debug, Deserialize)]
 struct InputMessage {
     #[serde(default, rename = "type")]
@@ -30,21 +41,29 @@ enum ParsedIngress {
     Input { input: RouterInput },
 }
 
-pub(crate) async fn parse_and_append_input(raw: &str, state: &AppState) -> Result<RouterInput, ()> {
+pub(crate) async fn persist_ingress(
+    raw: &str,
+    state: &AppState,
+) -> Result<PersistedIngress, String> {
     let ingress = match parse_input_message(raw) {
         Ok(value) => value,
         Err(message) => {
             let event = parse_error(message);
-            record_event(state, event).await;
-            return Err(());
+            record_event(state, event)
+                .await
+                .map_err(|err| err.to_string())?;
+            return Err(message.to_string());
         }
     };
 
     match ingress {
         ParsedIngress::Trigger { event, payload } => {
             let trigger_event = named_trigger("system", &event, payload);
-            record_event(state, trigger_event).await;
-            return Err(());
+            let event_id = trigger_event.event_id.clone();
+            record_event(state, trigger_event)
+                .await
+                .map_err(|err| err.to_string())?;
+            Ok(PersistedIngress::RecordedOnly { event_id })
         }
         ParsedIngress::Input { input } => {
             let source = if input.kind == "scheduler_notice" {
@@ -58,9 +77,12 @@ pub(crate) async fn parse_and_append_input(raw: &str, state: &AppState) -> Resul
             } else {
                 emit_input_text(source, input.kind.as_str(), display_text.as_str())
             };
-            record_event(state, input_event.clone()).await;
+            let event_id = input_event.event_id.clone();
+            record_event(state, input_event)
+                .await
+                .map_err(|err| err.to_string())?;
 
-            Ok(input)
+            Ok(PersistedIngress::EligibleInput { input, event_id })
         }
     }
 }

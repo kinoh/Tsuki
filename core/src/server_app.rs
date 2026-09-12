@@ -477,7 +477,9 @@ pub(crate) async fn run_server() {
     for err in mcp_bootstrap.errors {
         let event =
             crate::event::contracts::parse_error(format!("mcp bootstrap error: {}", err).as_str());
-        record_event(&state, event).await;
+        record_event(&state, event)
+            .await
+            .expect("failed to persist MCP bootstrap error event");
     }
     crate::application::improve_service::start_trigger_consumer(state.clone());
     crate::application::scheduler_service::start_scheduler(
@@ -859,7 +861,12 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
     while let Some(Ok(message)) = ws_receiver.next().await {
         match message {
             Message::Text(text) => {
-                crate::application::pipeline_service::handle_input(text.to_string(), &state).await;
+                if let Err(err) =
+                    crate::application::pipeline_service::handle_input(text.to_string(), &state)
+                        .await
+                {
+                    eprintln!("PIPELINE_FAILED error={}", sanitize_log_field(err.as_str()));
+                }
             }
             Message::Close(frame) => {
                 println!("WS_CLIENT_CLOSE stage=post_auth frame={:?}", frame);
@@ -1450,7 +1457,9 @@ async fn admin_event_history(
     {
         let event = emit_input_text("user", "message", input);
         if mode == ThoughtProcessRunMode::Commit {
-            record_event(state, event.clone()).await;
+            record_event(state, event.clone())
+                .await
+                .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
         }
         event_history.push(event);
     }

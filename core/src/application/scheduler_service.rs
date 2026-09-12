@@ -169,7 +169,9 @@ async fn emit_self_improvement_event(
             }
 
             let action_event = named_trigger("scheduler", event, action_payload.clone());
-            record_event(state, action_event).await;
+            record_event(state, action_event)
+                .await
+                .map_err(|err| err.to_string())?;
 
             let fired_at = now_iso8601();
             let fired_event = scheduler_fired(
@@ -184,7 +186,9 @@ async fn emit_self_improvement_event(
                 }),
                 event,
             );
-            record_event(state, fired_event).await;
+            record_event(state, fired_event)
+                .await
+                .map_err(|err| err.to_string())?;
             Ok(())
         }
         ScheduleAction::EmitMessage { .. } => Err(
@@ -207,7 +211,9 @@ async fn emit_scheduler_notice(
         "noticed_at": now_iso8601(),
         "action": action_json,
     }));
-    record_event(state, notice_event).await;
+    record_event(state, notice_event)
+        .await
+        .map_err(|err| err.to_string())?;
 
     let fired_event = scheduler_fired(
         json!({
@@ -219,6 +225,8 @@ async fn emit_scheduler_notice(
         }),
         "scheduler.notice",
     );
-    record_event(state, fired_event).await;
+    record_event(state, fired_event)
+        .await
+        .map_err(|err| err.to_string())?;
     Ok(())
 }

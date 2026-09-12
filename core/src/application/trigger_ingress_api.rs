@@ -23,7 +23,9 @@ pub(crate) async fn trigger_improvement(
             .unwrap_or_else(|| Value::Object(Default::default())),
     );
     let trigger_event_id = trigger_event.event_id.clone();
-    record_event(state, trigger_event).await;
+    record_event(state, trigger_event)
+        .await
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
 
     Ok(DebugTriggerResponse {
         event_id: trigger_event_id,
