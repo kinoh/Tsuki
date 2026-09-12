@@ -1,7 +1,7 @@
 # Event Execution Workbench Status
 
-Updated: 2026-09-12T15:35:11+09:00
-State: orchestrator planning and repository inspection in progress.
+Updated: 2026-09-12T15:37:03+09:00
+State: first persistence and component work items ready; worker startup pending.
 Owner: `tsuki-event-orch`, independent `gpt-5.6-sol` orchestrator in Herdr `w4:p6`.
 Brief: [brief.md](brief.md).
 Repository: `/home/kino/src/tsuki`, branch `main`, initial HEAD `dbae0ea`.
@@ -11,6 +11,12 @@ Initial uncommitted changes: none.
 
 - Director: Herdr `w4:p2`, user-facing Astra session.
 - Orchestrator: created sibling pane `w4:p6`; starting `tsuki-event-orch` with model `gpt-5.6-sol`, `--approve-for-me --no-alt-screen`.
+
+## Work Items
+
+- [execution-persistence](work/execution-persistence.md): durable records, claim/recovery transitions, causality references, usage persistence, and focused DB tests. Planned `gpt-5.6-sol` worker; complex transactional/uncertainty semantics justify the model.
+- [component-workbench](work/component-workbench.md): reusable typed Decision/contributor execution, standalone CLI, explicit fixture/provider boundary, budgets, and focused offline tests. Planned `gpt-5.6-terra` worker.
+- Orchestrator-owned integration: ingress/event publication correctness, pipeline execution management, AppState/server/API/UI wiring, architectural docs/ADR, full verification, and serialized commits.
 
 ## Checks and Evidence
 
@@ -26,6 +32,6 @@ Initial uncommitted changes: none.
 
 ## Pending Operations and Next Actions
 
-- Inspect the current persistence, thought-process/component, execution-record, API, CLI, and debug UI boundaries needed to decompose the authorized scope.
-- Create bounded work records with explicit file ownership, dependencies, models, and reporting destination before starting workers.
+- Start the two recorded independent workers in sibling Herdr panes and record their pane/name ownership immediately.
+- Inspect and implement the orchestrator-owned canonical persistence/publication failure boundary without overlapping worker paths.
 - Implement persistence/isolation correctness first, then the complete standalone Decision milestone and the remaining execution-management, component, observability, UI, documentation, and verification scope.
