@@ -19,6 +19,7 @@ Initial uncommitted changes: none.
 - [execution-persistence](work/execution-persistence.md): durable records, claim/recovery transitions, causality references, usage persistence, and focused DB tests. Planned `gpt-5.6-sol` worker; complex transactional/uncertainty semantics justify the model.
 - [component-workbench](work/component-workbench.md): reusable typed Decision/contributor execution, standalone CLI, explicit fixture/provider boundary, budgets, and focused offline tests. Planned `gpt-5.6-terra` worker.
 - [llm-call-accounting](work/llm-call-accounting.md): every tool-loop provider call, unknown-aware aggregation, per-call errors/usage, and component-envelope mapping. Related `gpt-5.6-terra` continuation in `w4:p7`.
+- [runtime-execution](work/runtime-execution.md): atomic ingress enqueue, durable claim processing, restart recovery, execution/component/event-reference persistence, and experiment isolation. Related `gpt-5.6-sol` continuation in `w4:p5` after the persistence substrate commit.
 - Orchestrator-owned integration: ingress/event publication correctness, pipeline execution management, AppState/server/API/UI wiring, architectural docs/ADR, full verification, and serialized commits.
 
 ## Checks and Evidence
@@ -43,7 +44,7 @@ Initial uncommitted changes: none.
 
 ## Pending Operations
 
-- Commit the reconciled durable persistence files, shared module declaration, status, and director-only brief continuation as one serialized increment without staging the active LLM-accounting paths.
+- Durable persistence was serialized as `fbebd54 feat: add durable execution persistence`, including the director-only continuation amendment and final 11/11 focused-test evidence.
 - Complete per-provider-call LLM accounting and its offline tool-loop tests.
 - Wire atomic ingress to durable runtime claims, restart recovery, explicit terminal outcomes, component inspection records, source/consumed/produced references, and projection repair state.
 - Complete persisted execution/component APIs, Web UI save/import/run/compare flows, experiment capability isolation, embedding accounting, API/design/ADR documentation, and full offline verification. The initial component milestone is not the terminal state.
