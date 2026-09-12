@@ -21,8 +21,8 @@ use crate::{
     },
     input_ingress::{MediaAttachment, RouterInput},
     llm::{
-        build_response_api_llm, LlmAdapter, LlmRequest, LlmResponse, LlmUsage, LlmUsageContext,
-        LlmUsageRecorder, ResponseApiConfig,
+        build_response_api_llm, LlmAdapter, LlmProviderCall, LlmRequest, LlmResponse, LlmUsage,
+        LlmUsageContext, LlmUsageRecorder, ResponseApiConfig,
     },
     module_registry::ModuleRegistryReader,
 };
@@ -392,6 +392,7 @@ pub(crate) struct ComponentCallObservation {
     pub(crate) paid_units: u32,
     pub(crate) elapsed_ms: u128,
     pub(crate) usage: ComponentCallUsage,
+    pub(crate) provider_calls: Vec<LlmProviderCall>,
     pub(crate) error: Option<String>,
 }
 
@@ -1304,6 +1305,7 @@ where
                 paid_units,
                 elapsed_ms: call_elapsed_ms,
                 usage: component_call_usage(&response),
+                provider_calls: response.provider_calls.clone(),
                 error: None,
             }];
             match decode(&response) {
@@ -1355,6 +1357,7 @@ where
                     paid_units,
                     elapsed_ms: call_elapsed_ms,
                     usage: ComponentCallUsage::Unknown,
+                    provider_calls: err.provider_calls().to_vec(),
                     error: Some(message.clone()),
                 }],
                 budget,
@@ -1457,6 +1460,7 @@ impl LlmAdapter for FixtureLlm {
             text: self.fixture.text.clone(),
             raw: json!({ "adapter": "fixture" }),
             tool_calls: Vec::new(),
+            provider_calls: Vec::new(),
             usage: self.fixture.usage.as_ref().map(|usage| LlmUsage {
                 input_tokens: usage.input_tokens,
                 output_tokens: usage.output_tokens,
@@ -2714,11 +2718,63 @@ mod tests {
                     text: text.clone(),
                     raw: json!({}),
                     tool_calls: Vec::new(),
+                    provider_calls: Vec::new(),
                     usage: None,
                     usage_stat_id: None,
                 }),
                 Err(err) => Err(LlmError::new(err.clone())),
             }
+        }
+    }
+
+    struct ProviderObservedLlm;
+
+    #[async_trait]
+    impl LlmAdapter for ProviderObservedLlm {
+        async fn respond(&self, _request: LlmRequest) -> Result<LlmResponse, LlmError> {
+            Ok(LlmResponse {
+                text: r#"{"actions":[],"intent_scores":[]}"#.to_string(),
+                raw: json!({}),
+                tool_calls: Vec::new(),
+                provider_calls: vec![
+                    LlmProviderCall {
+                        ordinal: 1,
+                        provider_response_id: Some("response-1".to_string()),
+                        elapsed_ms: 3,
+                        usage: Some(LlmUsage {
+                            input_tokens: Some(10),
+                            output_tokens: Some(2),
+                            total_tokens: Some(12),
+                            reasoning_tokens: None,
+                            cached_input_tokens: None,
+                        }),
+                        usage_stat_id: Some("response-1".to_string()),
+                        error: None,
+                    },
+                    LlmProviderCall {
+                        ordinal: 2,
+                        provider_response_id: Some("response-2".to_string()),
+                        elapsed_ms: 5,
+                        usage: Some(LlmUsage {
+                            input_tokens: Some(4),
+                            output_tokens: Some(6),
+                            total_tokens: Some(10),
+                            reasoning_tokens: None,
+                            cached_input_tokens: None,
+                        }),
+                        usage_stat_id: Some("response-2".to_string()),
+                        error: None,
+                    },
+                ],
+                usage: Some(LlmUsage {
+                    input_tokens: Some(14),
+                    output_tokens: Some(8),
+                    total_tokens: Some(22),
+                    reasoning_tokens: None,
+                    cached_input_tokens: None,
+                }),
+                usage_stat_id: Some("response-2".to_string()),
+            })
         }
     }
 
@@ -2973,6 +3029,30 @@ mod tests {
             0,
             "an exhausted budget must remain exhausted without a call"
         );
+    }
+
+    #[tokio::test]
+    async fn component_observation_preserves_provider_calls_without_spending_extra_budget() {
+        let execution = execute_decision_component(
+            DecisionComponentInput {
+                origin: ComponentInputOrigin::Synthetic {
+                    description: "provider call observation".to_string(),
+                },
+                context: decision_context(),
+                contributions: empty_contributions(),
+            },
+            component_test_config(1),
+            Arc::new(ProviderObservedLlm),
+        )
+        .await;
+
+        assert_eq!(execution.state, ComponentExecutionState::Completed);
+        assert_eq!(execution.calls.len(), 1);
+        assert_eq!(execution.calls[0].paid_units, 1);
+        assert_eq!(execution.calls[0].provider_calls.len(), 2);
+        assert_eq!(execution.calls[0].provider_calls[0].ordinal, 1);
+        assert_eq!(execution.calls[0].provider_calls[1].ordinal, 2);
+        assert_eq!(execution.budget.expect("budget status").consumed, 1);
     }
 
     #[tokio::test]
