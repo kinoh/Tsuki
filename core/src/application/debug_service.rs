@@ -2,15 +2,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::app_state::AppState;
-use crate::application::event_service::{publish_and_project_persisted_event, record_event};
-use crate::application::execution_service::{
-    capture_runtime_execution_config, persist_runtime_input, wake_runtime_execution_worker,
-    RuntimeExecutionEnqueueRequest,
-};
+use crate::application::event_service::record_event;
 use crate::event::contracts::{
     input_sensory as emit_input_sensory, input_text as emit_input_text, named_trigger, parse_error,
 };
-use crate::execution_store::ExecutionStore;
 use crate::input_ingress::{MediaAttachment, RouterInput};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -18,7 +13,6 @@ pub(crate) enum PersistedIngress {
     EligibleInput {
         input: RouterInput,
         event_id: String,
-        execution_id: String,
     },
     RecordedOnly {
         event_id: String,
@@ -94,24 +88,11 @@ pub(crate) async fn persist_eligible_input(
     state: &AppState,
 ) -> Result<PersistedIngress, String> {
     let event_id = input_event.event_id.clone();
-    let config = capture_runtime_execution_config(state).await?;
-    let enqueue_request = RuntimeExecutionEnqueueRequest::new_now()?;
-    let persisted = persist_runtime_input(
-        &ExecutionStore::new(state.services.db.clone()),
-        &input_event,
-        &input,
-        &config,
-        enqueue_request,
-    )
-    .await?;
-    publish_and_project_persisted_event(state, input_event).await;
-    wake_runtime_execution_worker();
+    record_event(state, input_event)
+        .await
+        .map_err(|err| err.to_string())?;
 
-    Ok(PersistedIngress::EligibleInput {
-        input,
-        event_id,
-        execution_id: persisted.execution.execution_id,
-    })
+    Ok(PersistedIngress::EligibleInput { input, event_id })
 }
 
 fn parse_input_message(raw: &str) -> Result<ParsedIngress, &'static str> {

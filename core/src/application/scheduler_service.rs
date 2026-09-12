@@ -214,21 +214,18 @@ async fn emit_scheduler_notice(
         "action": action_json,
         "text": input_text,
     }));
-    let (notice_event_id, execution_id) =
+    let notice_event_id =
         match pipeline_service::handle_scheduler_notice(notice_event, state).await? {
-            PipelineIngressOutcome::Enqueued {
-                event_id,
-                execution_id,
-            } => (event_id, execution_id),
+            PipelineIngressOutcome::Published { event_id } => event_id,
             PipelineIngressOutcome::RecordedOnly { event_id } => {
                 return Err(format!(
-                    "scheduler notice did not enqueue durable execution: event_id={event_id}"
+                    "scheduler notice was not published as eligible input: event_id={event_id}"
                 ));
             }
         };
     println!(
-        "SCHEDULER_NOTICE_ENQUEUED schedule_id={} scheduled_at={} event_id={} execution_id={}",
-        schedule_id, scheduled_at, notice_event_id, execution_id
+        "SCHEDULER_NOTICE_PUBLISHED schedule_id={} scheduled_at={} event_id={}",
+        schedule_id, scheduled_at, notice_event_id
     );
 
     let fired_event = scheduler_fired(

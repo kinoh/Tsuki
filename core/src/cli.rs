@@ -15,6 +15,18 @@ pub(crate) enum CliCommand {
     InspectContributor {
         input_path: PathBuf,
     },
+    InspectCognition {
+        input_path: PathBuf,
+    },
+    RunCognition {
+        input_path: PathBuf,
+    },
+    InspectActionExecution {
+        input_path: PathBuf,
+    },
+    RunActionExecution {
+        input_path: PathBuf,
+    },
     RunDecision {
         input_path: PathBuf,
         configuration: ComponentExperimentCliConfig,
@@ -114,7 +126,7 @@ fn parse_cli_args(args: Vec<String>) -> Result<CliCommand, String> {
 fn parse_component_command(args: &[String]) -> Result<CliCommand, String> {
     let subcommand = args
         .first()
-        .ok_or("component requires inspect-decision, run-decision, inspect-contributor, or run-contributor")?;
+        .ok_or("component requires inspect-decision, run-decision, inspect-contributor, run-contributor, inspect-cognition, run-cognition, inspect-action-execution, or run-action-execution")?;
     match subcommand.as_str() {
         "inspect-decision" => {
             let input_path = parse_required_path_option(&args[1..], "--input", "inspect-decision")?;
@@ -131,6 +143,22 @@ fn parse_component_command(args: &[String]) -> Result<CliCommand, String> {
             }
             Ok(CliCommand::InspectContributor { input_path })
         }
+        "inspect-cognition" => Ok(CliCommand::InspectCognition {
+            input_path: parse_required_path_option(&args[1..], "--input", "inspect-cognition")?,
+        }),
+        "run-cognition" => Ok(CliCommand::RunCognition {
+            input_path: parse_required_path_option(&args[1..], "--input", "run-cognition")?,
+        }),
+        "inspect-action-execution" => Ok(CliCommand::InspectActionExecution {
+            input_path: parse_required_path_option(
+                &args[1..],
+                "--input",
+                "inspect-action-execution",
+            )?,
+        }),
+        "run-action-execution" => Ok(CliCommand::RunActionExecution {
+            input_path: parse_required_path_option(&args[1..], "--input", "run-action-execution")?,
+        }),
         "run-decision" => parse_run_component_command(&args[1..], false),
         "run-contributor" => parse_run_component_command(&args[1..], true),
         command => Err(format!("unknown component command: {}", command)),
@@ -274,6 +302,10 @@ fn print_usage() {
     println!("  tsuki-core-rust backfill-conversation-recall [--limit N]");
     println!("  tsuki-core-rust component inspect-decision --input PATH");
     println!("  tsuki-core-rust component inspect-contributor --input PATH");
+    println!("  tsuki-core-rust component inspect-cognition --input PATH");
+    println!("  tsuki-core-rust component run-cognition --input PATH");
+    println!("  tsuki-core-rust component inspect-action-execution --input PATH");
+    println!("  tsuki-core-rust component run-action-execution --input PATH");
     println!("  tsuki-core-rust component run-decision --input PATH --adapter fixture --fixture PATH --adapter-invocation-limit N");
     println!("  tsuki-core-rust component run-contributor --input PATH --adapter fixture --fixture PATH --adapter-invocation-limit N");
     println!("  tsuki-core-rust component run-decision --input PATH --adapter response-api --model NAME --instructions TEXT [--temperature N] [--max-output-tokens N] --provider-request-budget N --adapter-invocation-limit N");

@@ -26,7 +26,6 @@
     "concept_candidates": ["greeting"],
     "active_concepts_and_arousal": "greeting: 0.7",
     "recalled_history": "none",
-    "deliberation_contributors": ["curiosity"],
     "available_actions": [
       {
         "name": "user_reply",

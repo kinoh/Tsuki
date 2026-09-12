@@ -935,7 +935,6 @@ components:
         - concept_candidates
         - active_concepts_and_arousal
         - recalled_history
-        - deliberation_contributors
         - available_actions
       properties:
         fixed_time_context: { type: string }
@@ -948,9 +947,6 @@ components:
           items: { type: string }
         active_concepts_and_arousal: { type: string }
         recalled_history: { type: string }
-        deliberation_contributors:
-          type: array
-          items: { type: string }
         available_actions:
           type: array
           items: { $ref: '#/components/schemas/AvailableAction' }

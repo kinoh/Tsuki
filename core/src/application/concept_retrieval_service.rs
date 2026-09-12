@@ -2,9 +2,13 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use crate::activation_concept_graph::ConceptGraphActivationReader;
+use crate::application::component_experiment_service::{
+    ComponentMemoryObservations, ComponentMemoryRead,
+};
 use crate::config::RouterMultimodalEmbeddingConfig;
 use crate::input_ingress::RouterInput;
 use crate::multimodal_embedding::EmbeddingRequestScope;
+use serde_json::json;
 
 pub(crate) struct ConceptRetrievalResult {
     pub(crate) candidate_concepts: Vec<String>,
@@ -13,6 +17,7 @@ pub(crate) struct ConceptRetrievalResult {
     pub(crate) candidate_source: String,
     pub(crate) errors: Vec<String>,
     pub(crate) timings: Vec<ConceptRetrievalTiming>,
+    pub(crate) memory_observations: ComponentMemoryObservations,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +41,7 @@ pub(crate) async fn retrieve_concepts(
     embedding_scope: Option<&dyn EmbeddingRequestScope>,
 ) -> ConceptRetrievalResult {
     let mut timings = Vec::<ConceptRetrievalTiming>::new();
+    let mut memory_observations = ComponentMemoryObservations::default();
     let query_text = query_text.trim();
     if query_text.is_empty() {
         return ConceptRetrievalResult {
@@ -45,18 +51,30 @@ pub(crate) async fn retrieve_concepts(
             candidate_source: "none".to_string(),
             errors: Vec::new(),
             timings,
+            memory_observations,
         };
     }
 
     let text_started = Instant::now();
     let text_result = graph.concept_search(query_text, limit).await;
     let text_ok = text_result.is_ok();
-    let text_candidate_concepts = text_result.unwrap_or_default();
+    let (text_candidate_concepts, text_error) = match text_result {
+        Ok(candidates) => (candidates, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
     timings.push(concept_retrieval_timing(
         "concept_retrieval:text_search",
         text_started.elapsed().as_millis(),
         text_ok,
     ));
+    memory_observations.reads.push(ComponentMemoryRead {
+        kind: "concept_search".to_string(),
+        input: json!({ "query_text": query_text, "limit": limit }),
+        output: text_error
+            .is_none()
+            .then(|| json!(&text_candidate_concepts)),
+        error: text_error.clone(),
+    });
 
     let requested_multimodal = multimodal_config.enabled
         && (multimodal_config.shadow_enabled
@@ -66,6 +84,9 @@ pub(crate) async fn retrieve_concepts(
                 .eq_ignore_ascii_case("text"));
 
     let mut errors = Vec::<String>::new();
+    if let Some(error) = &text_error {
+        errors.push(format!("concept_search query_text={query_text:?}: {error}"));
+    }
     let multimodal_candidate_concepts = if requested_multimodal {
         let multimodal_started = Instant::now();
         let result = graph
@@ -78,8 +99,38 @@ pub(crate) async fn retrieve_concepts(
             ok,
         ));
         match result {
-            Ok(items) => items,
+            Ok(items) => {
+                memory_observations.reads.push(ComponentMemoryRead {
+                    kind: "concept_search_multimodal".to_string(),
+                    input: json!({
+                        "input": {
+                            "kind": &input.kind,
+                            "text": &input.text,
+                            "images": &input.images,
+                            "audio": &input.audio,
+                        },
+                        "limit": limit,
+                    }),
+                    output: Some(json!(&items)),
+                    error: None,
+                });
+                items
+            }
             Err(err) => {
+                memory_observations.reads.push(ComponentMemoryRead {
+                    kind: "concept_search_multimodal".to_string(),
+                    input: json!({
+                        "input": {
+                            "kind": &input.kind,
+                            "text": &input.text,
+                            "images": &input.images,
+                            "audio": &input.audio,
+                        },
+                        "limit": limit,
+                    }),
+                    output: None,
+                    error: Some(err.clone()),
+                });
                 errors.push(err);
                 Vec::new()
             }
@@ -114,6 +165,7 @@ pub(crate) async fn retrieve_concepts(
         candidate_source,
         errors,
         timings,
+        memory_observations,
     }
 }
 

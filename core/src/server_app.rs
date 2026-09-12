@@ -45,6 +45,7 @@ use crate::application::state_record_admin_service::{
     StateRecordListItem, StateRecordUpsertPayload,
 };
 use crate::application::thought_process_service::{
+    execute_persisted_isolated_action_experiment, execute_persisted_isolated_cognition_experiment,
     execute_persisted_saved_contributor_experiment, execute_persisted_saved_decision_experiment,
 };
 use crate::clock::now_iso8601;
@@ -57,7 +58,8 @@ use crate::conversation_recall_projection::{
 use crate::conversation_recall_store::ConversationRecallStore;
 use crate::db::{Db, RuntimeConfigRecord, UsageMetricsSummary};
 use crate::debug_api::{
-    CompletionUnknownResolutionRequest, ContributorExperimentRunRequest,
+    ActionExecutionExperimentRunRequest, ActionExecutionExperimentRunResponse,
+    CognitionExperimentRunRequest, CognitionExperimentRunResponse, ContributorExperimentRunRequest,
     ContributorExperimentRunResponse, DebugImproveProposalRequest, DebugImproveResponse,
     DebugImproveReviewRequest, DebugTriggerRequest, DebugTriggerResponse,
     DecisionExperimentRunRequest, DecisionExperimentRunResponse, ExecutionDetailResponse,
@@ -459,7 +461,6 @@ pub(crate) async fn run_server() {
             config.server.admin_cookie_secure,
         ),
         AppConfigState {
-            execution: config.execution.clone(),
             limits: config.limits.clone(),
             router: config.router.clone(),
             conversation_recall: config.conversation_recall.clone(),
@@ -496,12 +497,7 @@ pub(crate) async fn run_server() {
             .await
             .expect("failed to persist MCP bootstrap error event");
     }
-    crate::application::execution_lifecycle_service::recover_and_start_runtime_execution_worker(
-        state.clone(),
-        config.execution.claim_lease_ms,
-    )
-    .await
-    .expect("failed to recover and start durable runtime execution worker");
+    crate::application::execution_lifecycle_service::start_runtime_event_processor(state.clone());
     crate::application::improve_service::start_trigger_consumer(state.clone());
     crate::application::scheduler_service::start_scheduler(
         state.clone(),
@@ -562,11 +558,15 @@ pub(crate) async fn run_server() {
             post(admin_run_contributor_experiment),
         )
         .route("/executions", get(admin_list_executions))
-        .route("/executions/{execution_id}", get(admin_get_execution))
         .route(
-            "/executions/{execution_id}/completion-unknown",
-            post(admin_resolve_completion_unknown),
+            "/thought-process/experiments/cognition",
+            post(admin_run_cognition_experiment),
         )
+        .route(
+            "/thought-process/experiments/action-execution",
+            post(admin_run_action_execution_experiment),
+        )
+        .route("/executions/{execution_id}", get(admin_get_execution))
         .route(
             "/projections/conversation-recall/repairs",
             get(admin_list_conversation_recall_repairs),
@@ -627,12 +627,6 @@ pub(crate) async fn run_server() {
 }
 
 fn validate_required_config(config: &Config) {
-    if config.execution.claim_lease_ms == 0 {
-        panic!("config.toml [execution].claim_lease_ms must be > 0");
-    }
-    if i64::try_from(config.execution.claim_lease_ms).is_err() {
-        panic!("config.toml [execution].claim_lease_ms exceeds signed 64-bit range");
-    }
     if config.prompts.path.trim().is_empty() {
         panic!("config.toml [prompts].path must not be empty");
     }
@@ -1315,42 +1309,6 @@ async fn admin_get_execution(
     }))
 }
 
-async fn admin_resolve_completion_unknown(
-    Path(execution_id): Path<String>,
-    State(state): State<AppState>,
-    Json(payload): Json<CompletionUnknownResolutionRequest>,
-) -> Result<Json<ExecutionDetailResponse>, (StatusCode, String)> {
-    let execution_id = execution_id.trim();
-    if execution_id.is_empty() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "execution_id must not be empty".to_string(),
-        ));
-    }
-    if payload.reason.trim().is_empty() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "operator disposition reason must not be empty".to_string(),
-        ));
-    }
-    let resolved_at_ms = epoch_milliseconds()?;
-    let store = ExecutionStore::new(state.services.db.clone());
-    store
-        .resolve_completion_unknown(
-            execution_id,
-            payload.disposition,
-            payload.reason.trim(),
-            payload.output,
-            resolved_at_ms,
-        )
-        .await
-        .map_err(|err| (StatusCode::CONFLICT, err.to_string()))?;
-    if payload.disposition == crate::execution_store::CompletionUnknownDisposition::Retry {
-        crate::application::execution_service::wake_runtime_execution_worker();
-    }
-    admin_get_execution(Path(execution_id.to_string()), State(state)).await
-}
-
 async fn admin_list_conversation_recall_repairs(
     State(state): State<AppState>,
     Query(query): Query<DebugProjectionRepairsQuery>,
@@ -1487,31 +1445,16 @@ async fn admin_preview_thought_process_event_history(
 }
 
 fn component_experiment_persistence_request(
-    state: &AppState,
-    worker_id: &str,
 ) -> Result<ComponentExperimentPersistenceRequest, (StatusCode, String)> {
-    let claim_lease_duration_ms =
-        i64::try_from(state.config.execution.claim_lease_ms).map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "configured execution claim lease exceeds signed 64-bit range".to_string(),
-            )
-        })?;
-    ComponentExperimentPersistenceRequest::new_now(worker_id, claim_lease_duration_ms).map_err(
-        |error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("failed to prepare component experiment persistence: {error}"),
-            )
-        },
-    )
+    ComponentExperimentPersistenceRequest::new_now()
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 async fn admin_run_decision_experiment(
     State(state): State<AppState>,
     Json(payload): Json<DecisionExperimentRunRequest>,
 ) -> Result<Json<DecisionExperimentRunResponse>, (StatusCode, String)> {
-    let request = component_experiment_persistence_request(&state, "admin-decision-experiment")?;
+    let request = component_experiment_persistence_request()?;
     let execution_id = request.execution_id.clone();
     let store = ExecutionStore::new(state.services.db.clone());
     let (result, execution) = execute_persisted_saved_decision_experiment(
@@ -1535,7 +1478,7 @@ async fn admin_run_contributor_experiment(
     State(state): State<AppState>,
     Json(payload): Json<ContributorExperimentRunRequest>,
 ) -> Result<Json<ContributorExperimentRunResponse>, (StatusCode, String)> {
-    let request = component_experiment_persistence_request(&state, "admin-contributor-experiment")?;
+    let request = component_experiment_persistence_request()?;
     let execution_id = request.execution_id.clone();
     let component = format!("deliberation:{}", payload.input.contributor_name);
     let store = ExecutionStore::new(state.services.db.clone());
@@ -1554,6 +1497,41 @@ async fn admin_run_contributor_experiment(
         (StatusCode::INTERNAL_SERVER_ERROR, error)
     })?;
     Ok(Json(ContributorExperimentRunResponse { execution, result }))
+}
+
+async fn admin_run_cognition_experiment(
+    State(state): State<AppState>,
+    Json(payload): Json<CognitionExperimentRunRequest>,
+) -> Result<Json<CognitionExperimentRunResponse>, (StatusCode, String)> {
+    let request = component_experiment_persistence_request()?;
+    let execution_id = request.execution_id.clone();
+    let store = ExecutionStore::new(state.services.db.clone());
+    let (result, execution) = execute_persisted_isolated_cognition_experiment(
+        &store, request, payload.input,
+    ).await.map_err(|error| {
+        eprintln!("COMPONENT_EXPERIMENT_HTTP_FAILED execution_id={execution_id} component=cognition error={error}");
+        (StatusCode::INTERNAL_SERVER_ERROR, error)
+    })?;
+    Ok(Json(CognitionExperimentRunResponse { execution, result }))
+}
+
+async fn admin_run_action_execution_experiment(
+    State(state): State<AppState>,
+    Json(payload): Json<ActionExecutionExperimentRunRequest>,
+) -> Result<Json<ActionExecutionExperimentRunResponse>, (StatusCode, String)> {
+    let request = component_experiment_persistence_request()?;
+    let execution_id = request.execution_id.clone();
+    let store = ExecutionStore::new(state.services.db.clone());
+    let (result, execution) = execute_persisted_isolated_action_experiment(
+        &store, request, payload.input,
+    ).await.map_err(|error| {
+        eprintln!("COMPONENT_EXPERIMENT_HTTP_FAILED execution_id={execution_id} component=action_execution error={error}");
+        (StatusCode::INTERNAL_SERVER_ERROR, error)
+    })?;
+    Ok(Json(ActionExecutionExperimentRunResponse {
+        execution,
+        result,
+    }))
 }
 
 async fn admin_event_history(

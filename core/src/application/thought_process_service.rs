@@ -12,8 +12,11 @@ use crate::{
         component_experiment_service::{
             begin_persisted_component_experiment, current_epoch_milliseconds,
             execute_component_experiment, finish_persisted_component_experiment,
-            reject_component_experiment, ComponentExperimentConfig, ComponentExperimentEnvelope,
+            reject_component_experiment, AdapterInvocationAccounting, ComponentExperimentConfig,
+            ComponentExperimentEnvelope, ComponentExperimentFailure,
             ComponentExperimentPersistence, ComponentExperimentPersistenceRequest,
+            ComponentExperimentState, ComponentMemoryChanges, ComponentMemoryObservations,
+            ComponentMemoryRead,
         },
         concept_activation_service::activate_concepts,
         concept_retrieval_service::retrieve_concepts,
@@ -44,14 +47,15 @@ pub(crate) struct ThoughtProcessInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct DecisionContext {
     pub(crate) context: String,
     pub(crate) available_actions: Vec<AvailableAction>,
-    pub(crate) deliberation_contributors: Vec<String>,
     pub(crate) action_context: ActionExecutionContext,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ActionExecutionContext {
     pub(crate) recent_event_history: String,
     pub(crate) recalled_history: String,
@@ -78,20 +82,20 @@ pub(crate) enum RuntimeActionComponentInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub(crate) struct DeliberationContributions {
-    #[serde(default)]
-    pub(crate) intent_candidates: Vec<IntentCandidate>,
-    #[serde(default)]
-    pub(crate) constraints: Vec<String>,
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeliberationOutput {
+    pub(crate) contributions: Vec<DeliberationContribution>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct IntentCandidate {
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeliberationContribution {
     pub(crate) source: String,
     pub(crate) text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AvailableAction {
     pub(crate) name: String,
     pub(crate) description: String,
@@ -101,20 +105,8 @@ pub(crate) struct AvailableAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DecisionOutput {
-    #[serde(default)]
     pub(crate) actions: Vec<Action>,
-    #[serde(default)]
-    pub(crate) intent_scores: Vec<IntentScore>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct IntentScore {
-    pub(crate) source: String,
-    pub(crate) relevance: u8,
-    pub(crate) specificity: u8,
-    pub(crate) conversational_fit: u8,
-    pub(crate) grounding: u8,
+    pub(crate) reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,14 +119,8 @@ pub(crate) struct Action {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum ActionPayload {
-    UserReply(UserReplySelection),
+    UserReply(FocusPragmaticIntent),
     PerformTask(PerformTaskPayload),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct UserReplySelection {
-    pub(crate) source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,20 +129,7 @@ pub(crate) struct FocusPragmaticIntent {
     pub(crate) operation: FocusOperation,
     pub(crate) motive: PragmaticMotive,
     pub(crate) target: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ExecutableAction {
-    pub(crate) name: String,
-    pub(crate) payload: ExecutableActionPayload,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub(crate) enum ExecutableActionPayload {
-    UserReply(FocusPragmaticIntent),
-    PerformTask(PerformTaskPayload),
+    pub(crate) aim: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,16 +204,46 @@ pub(crate) struct ComponentLlmUsage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ThoughtProcessResult {
     pub(crate) decision_context: DecisionContext,
-    pub(crate) deliberation_contributions: DeliberationContributions,
+    pub(crate) deliberation_output: DeliberationOutput,
     pub(crate) decision_output: DecisionOutput,
     pub(crate) action_results: Vec<ActionResult>,
     pub(crate) trace: ThoughtProcessTrace,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct CognitionRunResult {
+    pub(crate) input: CognitionComponentInput,
     pub(crate) context: DecisionContext,
+    pub(crate) memory_observations: ComponentMemoryObservations,
+    pub(crate) memory_changes: ComponentMemoryChanges,
     pub(crate) timings: Vec<ComponentTiming>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CognitionFailure {
+    message: String,
+    input: CognitionComponentInput,
+    memory_observations: ComponentMemoryObservations,
+    memory_changes: ComponentMemoryChanges,
+    timings: Vec<ComponentTiming>,
+}
+
+impl CognitionFailure {
+    fn new(
+        message: impl Into<String>,
+        input: CognitionComponentInput,
+        memory_observations: ComponentMemoryObservations,
+        memory_changes: ComponentMemoryChanges,
+        timings: Vec<ComponentTiming>,
+    ) -> Self {
+        Self {
+            message: message.into(),
+            input,
+            memory_observations,
+            memory_changes,
+            timings,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,6 +251,8 @@ pub(crate) enum ThoughtProcessError {
     Cognition(String),
     Deliberation(String),
     Decision(DecisionError),
+    Emission(String),
+    Action(ActionExecutionError),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,6 +292,8 @@ impl std::fmt::Display for ThoughtProcessError {
             Self::Cognition(err) => write!(f, "cognition failed: {}", err),
             Self::Deliberation(err) => write!(f, "deliberation contributor failed: {}", err),
             Self::Decision(err) => write!(f, "{}", err),
+            Self::Emission(err) => write!(f, "thought component event emission failed: {}", err),
+            Self::Action(err) => write!(f, "action execution failed: {}", err),
         }
     }
 }
@@ -298,7 +305,7 @@ pub(crate) trait CognitionComponent: Send + Sync {
     async fn build_decision_context(
         &self,
         input: &ThoughtProcessInput,
-    ) -> Result<CognitionRunResult, String>;
+    ) -> Result<CognitionRunResult, CognitionFailure>;
 }
 
 #[async_trait]
@@ -308,17 +315,32 @@ pub(crate) trait DeliberationContributor: Send + Sync {
     async fn contribute(
         &self,
         context: &DecisionContext,
-    ) -> Result<DeliberationContributorResult, String>;
+    ) -> Result<DeliberationContributorResult, DeliberationContributorFailure>;
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DeliberationContributorResult {
-    pub(crate) contributions: DeliberationContributions,
+    pub(crate) contribution: DeliberationContribution,
     pub(crate) trace: Option<ComponentTrace>,
     pub(crate) llm_usage: Option<ComponentLlmUsage>,
     pub(crate) input: Option<ContributorComponentInput>,
     pub(crate) rendered_prompt: Option<String>,
     pub(crate) configuration: Option<ComponentExecutionConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeliberationContributorFailure {
+    message: String,
+    llm_usage: Option<ComponentLlmUsage>,
+}
+
+impl DeliberationContributorFailure {
+    fn new(message: impl Into<String>, llm_usage: Option<ComponentLlmUsage>) -> Self {
+        Self {
+            message: message.into(),
+            llm_usage,
+        }
+    }
 }
 
 /// Identifies how a standalone component input was obtained. The origin is part
@@ -347,7 +369,7 @@ pub(crate) enum ComponentInputOrigin {
 pub(crate) struct DecisionComponentInput {
     pub(crate) origin: ComponentInputOrigin,
     pub(crate) context: DecisionContext,
-    pub(crate) contributions: DeliberationContributions,
+    pub(crate) contributions: DeliberationOutput,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,12 +381,7 @@ pub(crate) struct ContributorComponentInput {
     pub(crate) context_template: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ContributorComponentOutput {
-    pub(crate) contributions: DeliberationContributions,
-    pub(crate) trace: Option<ComponentTrace>,
-}
+pub(crate) type ContributorComponentOutput = DeliberationContribution;
 
 /// Explicit immutable data required to run cognition outside the production
 /// graph, recall, clock, and module-registry capabilities.
@@ -381,14 +398,14 @@ pub(crate) struct CognitionSnapshot {
     pub(crate) concept_candidates: Vec<String>,
     pub(crate) active_concepts_and_arousal: String,
     pub(crate) recalled_history: String,
-    pub(crate) deliberation_contributors: Vec<String>,
     pub(crate) available_actions: Vec<AvailableAction>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CognitionComponentInput {
     pub(crate) origin: ComponentInputOrigin,
+    pub(crate) event_history: Vec<Event>,
     pub(crate) snapshot: CognitionSnapshot,
 }
 
@@ -417,7 +434,7 @@ pub(crate) struct ActionEffectFixture {
 pub(crate) struct ActionComponentInput {
     pub(crate) origin: ComponentInputOrigin,
     pub(crate) available_actions: Vec<AvailableAction>,
-    pub(crate) selected_actions: Vec<ExecutableAction>,
+    pub(crate) selected_actions: Vec<Action>,
     pub(crate) action_context: ActionExecutionContext,
     pub(crate) fixture_effects: Vec<ActionEffectFixture>,
 }
@@ -459,16 +476,11 @@ fn compose_cognition_decision_context(
             "<recalled_history>\n{}\n</recalled_history>",
             snapshot.recalled_history
         ),
-        format!(
-            "<deliberation_contributors>\n{}\n</deliberation_contributors>",
-            format_list_or_none(&snapshot.deliberation_contributors)
-        ),
     ]
     .join("\n\n");
     Ok(DecisionContext {
         context,
         available_actions: snapshot.available_actions,
-        deliberation_contributors: snapshot.deliberation_contributors,
         action_context: ActionExecutionContext {
             recent_event_history: snapshot.recent_event_history,
             recalled_history: snapshot.recalled_history,
@@ -481,23 +493,28 @@ fn compose_cognition_decision_context(
 /// graph, recall, clock, event, action-executor, or provider capability.
 pub(crate) fn execute_isolated_cognition_experiment(
     input: CognitionComponentInput,
-) -> Result<CognitionComponentOutput, String> {
-    Ok(CognitionComponentOutput {
-        context: compose_cognition_decision_context(input.snapshot)?,
-    })
+) -> ComponentExperimentEnvelope<CognitionComponentInput, CognitionComponentOutput> {
+    let started = Instant::now();
+    let output = compose_cognition_decision_context(input.snapshot.clone())
+        .map(|context| CognitionComponentOutput { context });
+    isolated_component_envelope("cognition", input, started, output)
 }
 
 /// Runs selected actions through the same `ActionExecutionService` dispatch as
 /// runtime. Fixtures replace only external LLM/tool/message effects.
 pub(crate) async fn execute_isolated_action_experiment(
     input: ActionComponentInput,
-) -> Result<ActionComponentOutput, String> {
-    validate_action_effect_fixtures(
+) -> ComponentExperimentEnvelope<ActionComponentInput, ActionComponentOutput> {
+    let started = Instant::now();
+    let validation = validate_action_effect_fixtures(
         &input.available_actions,
         &input.selected_actions,
         &input.fixture_effects,
-    )?;
-    let service = ActionExecutionService::with_fixture_effects(input.fixture_effects);
+    );
+    if let Err(error) = validation {
+        return isolated_component_envelope("action_execution", input, started, Err(error));
+    }
+    let service = ActionExecutionService::with_fixture_effects(input.fixture_effects.clone());
     let output = service
         .execute(
             &input.available_actions,
@@ -507,15 +524,69 @@ pub(crate) async fn execute_isolated_action_experiment(
             None,
             "isolated-action-experiment",
         )
-        .await;
-    Ok(ActionComponentOutput {
-        action_results: output.action_results,
-    })
+        .await
+        .map_err(|err| err.to_string());
+    isolated_component_envelope(
+        "action_execution",
+        input,
+        started,
+        output.map(|output| ActionComponentOutput {
+            action_results: output.action_results,
+        }),
+    )
+}
+
+fn isolated_component_envelope<I, O>(
+    component: &str,
+    input: I,
+    started: Instant,
+    output: Result<O, String>,
+) -> ComponentExperimentEnvelope<I, O> {
+    match output {
+        Ok(output) => ComponentExperimentEnvelope {
+            component: component.to_string(),
+            input,
+            configuration: None,
+            rendered_prompt: None,
+            state: ComponentExperimentState::Completed,
+            duration_ms: started.elapsed().as_millis(),
+            adapter_invocations: AdapterInvocationAccounting {
+                limit: 0,
+                consumed: 0,
+                remaining: 0,
+            },
+            provider_request_budget: None,
+            calls: Vec::new(),
+            output: Some(output),
+            error: None,
+            memory_observations: ComponentMemoryObservations::default(),
+            memory_changes: ComponentMemoryChanges::default(),
+        },
+        Err(message) => ComponentExperimentEnvelope {
+            component: component.to_string(),
+            input,
+            configuration: None,
+            rendered_prompt: None,
+            state: ComponentExperimentState::Failed,
+            duration_ms: started.elapsed().as_millis(),
+            adapter_invocations: AdapterInvocationAccounting {
+                limit: 0,
+                consumed: 0,
+                remaining: 0,
+            },
+            provider_request_budget: None,
+            calls: Vec::new(),
+            output: None,
+            error: Some(ComponentExperimentFailure::Configuration { message }),
+            memory_observations: ComponentMemoryObservations::default(),
+            memory_changes: ComponentMemoryChanges::default(),
+        },
+    }
 }
 
 fn validate_action_effect_fixtures(
     available_actions: &[AvailableAction],
-    selected_actions: &[ExecutableAction],
+    selected_actions: &[Action],
     fixture_effects: &[ActionEffectFixture],
 ) -> Result<(), String> {
     let mut fixtures_by_index = HashMap::<usize, &ActionEffectFixture>::new();
@@ -620,7 +691,7 @@ pub(crate) struct PaidCallBudgetStatus {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ComponentAdapterConfig {
     Fixture {
-        fixture_path: String,
+        response: ComponentFixture,
     },
     ResponseApi {
         model: String,
@@ -735,7 +806,7 @@ pub(crate) struct ThoughtProcessService {
     contributors: Vec<Arc<dyn DeliberationContributor>>,
     decision: DecisionService,
     action_execution: ActionExecutionService,
-    emit_component_event: Option<Arc<dyn Fn(Event) + Send + Sync>>,
+    emit_component_event: Option<Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>>,
 }
 
 impl ThoughtProcessService {
@@ -756,7 +827,7 @@ impl ThoughtProcessService {
 
     pub(crate) fn with_component_event_emitter(
         mut self,
-        emit_component_event: Arc<dyn Fn(Event) + Send + Sync>,
+        emit_component_event: Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>,
     ) -> Self {
         self.emit_component_event = Some(emit_component_event);
         self
@@ -775,7 +846,7 @@ impl ThoughtProcessService {
         input: &ThoughtProcessInput,
         mode: ThoughtProcessRunMode,
     ) -> Result<ThoughtProcessResult, ThoughtProcessError> {
-        println!("THOUGHT_PROCESS stage=start events={}", input.events.len());
+        eprintln!("THOUGHT_PROCESS stage=start events={}", input.events.len());
         let run_id = Uuid::new_v4().to_string();
         let total_started = Instant::now();
         let mut timings = Vec::<ComponentTiming>::new();
@@ -792,20 +863,25 @@ impl ThoughtProcessService {
                         &run_id,
                         ComponentObservation {
                             component: "cognition",
-                            input: Some(_trace_payload(input)),
+                            input: Some(_trace_payload(&run.input)),
                             rendered_prompt: None,
                             configuration: None,
-                            output: Some(_trace_payload(&run.context)),
+                            output: Some(json!({
+                                "context": &run.context,
+                                "memory_observations": &run.memory_observations,
+                                "memory_changes": &run.memory_changes,
+                            })),
                             elapsed_ms,
                             metrics: Some(_trace_payload(&run.timings)),
                             usage: None,
                             error: None,
                         },
-                    );
+                    )
+                    .map_err(ThoughtProcessError::Emission)?;
                 }
                 run
             }
-            Err(err) => {
+            Err(failure) => {
                 let elapsed_ms = cognition_started.elapsed().as_millis();
                 if let Some(emit_event) = emit_observation {
                     emit_component_observation(
@@ -813,18 +889,22 @@ impl ThoughtProcessService {
                         &run_id,
                         ComponentObservation {
                             component: "cognition",
-                            input: Some(_trace_payload(input)),
+                            input: Some(_trace_payload(&failure.input)),
                             rendered_prompt: None,
                             configuration: None,
-                            output: None,
+                            output: Some(json!({
+                                "memory_observations": &failure.memory_observations,
+                                "memory_changes": &failure.memory_changes,
+                            })),
                             elapsed_ms,
-                            metrics: None,
+                            metrics: Some(_trace_payload(&failure.timings)),
                             usage: None,
-                            error: Some(err.clone()),
+                            error: Some(failure.message.clone()),
                         },
-                    );
+                    )
+                    .map_err(ThoughtProcessError::Emission)?;
                 }
-                return Err(ThoughtProcessError::Cognition(err));
+                return Err(ThoughtProcessError::Cognition(failure.message));
             }
         };
         timings.push(component_timing(
@@ -841,8 +921,7 @@ impl ThoughtProcessService {
             emit_observation,
             &run_id,
         )
-        .await
-        .map_err(ThoughtProcessError::Deliberation)?;
+        .await?;
         timings.extend(deliberation_result.timings);
         llm_usages.extend(deliberation_result.llm_usages);
 
@@ -850,7 +929,7 @@ impl ThoughtProcessService {
         let decision_component_input = DecisionComponentInput {
             origin: ComponentInputOrigin::Runtime,
             context: decision_context.clone(),
-            contributions: deliberation_result.contributions.clone(),
+            contributions: deliberation_result.output.clone(),
         };
         let decision_input = render_decision_input(
             &decision_component_input.context,
@@ -858,7 +937,7 @@ impl ThoughtProcessService {
         );
         let decision_result = match self
             .decision
-            .decide(&decision_context, &deliberation_result.contributions)
+            .decide(&decision_context, &deliberation_result.output)
             .await
         {
             Ok(result) => {
@@ -878,11 +957,12 @@ impl ThoughtProcessService {
                             usage: result.llm_usage.clone(),
                             error: None,
                         },
-                    );
+                    )
+                    .map_err(ThoughtProcessError::Emission)?;
                 }
                 result
             }
-            Err(err) => {
+            Err(failure) => {
                 let elapsed_ms = decision_started.elapsed().as_millis();
                 if let Some(emit_event) = emit_observation {
                     emit_component_observation(
@@ -896,12 +976,13 @@ impl ThoughtProcessService {
                             output: None,
                             elapsed_ms,
                             metrics: None,
-                            usage: None,
-                            error: Some(err.to_string()),
+                            usage: failure.llm_usage.clone(),
+                            error: Some(failure.error.to_string()),
                         },
-                    );
+                    )
+                    .map_err(ThoughtProcessError::Emission)?;
                 }
-                return Err(ThoughtProcessError::Decision(err));
+                return Err(ThoughtProcessError::Decision(failure.error));
             }
         };
         timings.push(component_timing(
@@ -913,23 +994,18 @@ impl ThoughtProcessService {
             llm_usages.push(usage);
         }
 
-        let executable_actions = resolve_executable_actions(
-            &decision_result.output.actions,
-            &deliberation_result.contributions,
-        )
-        .map_err(ThoughtProcessError::Decision)?;
-
         let action_run = self
             .action_execution
             .execute(
                 &decision_context.available_actions,
-                &executable_actions,
+                &decision_result.output.actions,
                 &decision_context.action_context,
                 mode,
                 emit_observation,
                 &run_id,
             )
-            .await;
+            .await
+            .map_err(ThoughtProcessError::Action)?;
         timings.extend(action_run.timings);
         llm_usages.extend(action_run.llm_usages);
         timings.push(component_timing(
@@ -937,14 +1013,14 @@ impl ThoughtProcessService {
             total_started.elapsed().as_millis(),
             true,
         ));
-        println!(
+        eprintln!(
             "THOUGHT_PROCESS stage=end actions={} action_results={}",
             decision_result.output.actions.len(),
             action_run.action_results.len()
         );
         Ok(ThoughtProcessResult {
             decision_context,
-            deliberation_contributions: deliberation_result.contributions,
+            deliberation_output: deliberation_result.output,
             decision_output: decision_result.output,
             action_results: action_run.action_results,
             trace: ThoughtProcessTrace {
@@ -1046,7 +1122,7 @@ impl DeliberationContributor for PromptDeliberationContributor {
     async fn contribute(
         &self,
         context: &DecisionContext,
-    ) -> Result<DeliberationContributorResult, String> {
+    ) -> Result<DeliberationContributorResult, DeliberationContributorFailure> {
         let input = ContributorComponentInput {
             origin: ComponentInputOrigin::Runtime,
             contributor_name: self.name.clone(),
@@ -1054,7 +1130,7 @@ impl DeliberationContributor for PromptDeliberationContributor {
             context_template: self.context_template.clone(),
         };
         let rendered_prompt = render_contributor_input(&input.context_template, &input.context);
-        println!(
+        eprintln!(
             "THOUGHT_CONTRIBUTOR stage=start source={} input_len={}",
             self.name,
             rendered_prompt.len()
@@ -1064,21 +1140,27 @@ impl DeliberationContributor for PromptDeliberationContributor {
                 .await;
         let (execution_output, execution_error, execution_calls) =
             (execution.output, execution.error, execution.calls);
+        let llm_usage =
+            component_llm_usage_from_call(&format!("deliberation:{}", self.name), &execution_calls);
         let output = execution_output.map(|output| output.value).ok_or_else(|| {
             execution_error
                 .map(|failure| failure.message())
-                .unwrap_or_else(|| "contributor execution ended without output".to_string())
+                .map(|message| DeliberationContributorFailure::new(message, llm_usage.clone()))
+                .unwrap_or_else(|| {
+                    DeliberationContributorFailure::new(
+                        "contributor execution ended without output",
+                        llm_usage.clone(),
+                    )
+                })
         })?;
-        let llm_usage =
-            component_llm_usage_from_call(&format!("deliberation:{}", self.name), &execution_calls);
-        println!(
-            "THOUGHT_CONTRIBUTOR stage=end source={} intent_candidates={}",
+        eprintln!(
+            "THOUGHT_CONTRIBUTOR stage=end source={} text_len={}",
             self.name,
-            output.contributions.intent_candidates.len()
+            output.text.len()
         );
         Ok(DeliberationContributorResult {
-            contributions: output.contributions,
-            trace: output.trace,
+            contribution: output,
+            trace: None,
             llm_usage,
             input: Some(execution.input),
             rendered_prompt: Some(rendered_prompt),
@@ -1092,7 +1174,7 @@ impl CognitionComponent for AppCognition {
     async fn build_decision_context(
         &self,
         input: &ThoughtProcessInput,
-    ) -> Result<CognitionRunResult, String> {
+    ) -> Result<CognitionRunResult, CognitionFailure> {
         let mut timings = Vec::<ComponentTiming>::new();
         let latest_input = latest_router_input(&input.events);
         let input_text = latest_input
@@ -1117,7 +1199,7 @@ impl CognitionComponent for AppCognition {
                 symbolization.error.is_none(),
             ));
             if let Some(err) = &symbolization.error {
-                println!("COGNITION_SYMBOLIZE_ERROR error={}", err);
+                eprintln!("COGNITION_SYMBOLIZE_ERROR error={}", err);
             }
             let concept_limit = self.state.config.router.query_terms_max.max(1);
             let active_state_limit = self.state.config.router.active_state_limit.max(1);
@@ -1144,11 +1226,6 @@ impl CognitionComponent for AppCognition {
                 let activation_elapsed = activation_started.elapsed().as_millis();
                 (retrieval, retrieval_elapsed, activation, activation_elapsed)
             };
-            let contributors_task = async {
-                let contributors_started = Instant::now();
-                let result = list_active_deliberation_contributors(&self.state).await;
-                (result, contributors_started.elapsed().as_millis())
-            };
             let recall_task = async {
                 let recall_started = Instant::now();
                 let recalled_history =
@@ -1157,10 +1234,8 @@ impl CognitionComponent for AppCognition {
             };
             let (
                 (retrieval, retrieval_elapsed, activation, activation_elapsed),
-                (deliberation_contributors, contributors_elapsed),
                 (recalled_history, recall_elapsed),
-            ) = tokio::join!(concept_task, contributors_task, recall_task);
-            let deliberation_contributors = deliberation_contributors?;
+            ) = tokio::join!(concept_task, recall_task);
             timings.push(component_timing(
                 "cognition:concept_retrieval",
                 retrieval_elapsed,
@@ -1174,7 +1249,7 @@ impl CognitionComponent for AppCognition {
                 )
             }));
             for err in &retrieval.errors {
-                println!("COGNITION_CONCEPT_RETRIEVAL_ERROR error={}", err);
+                eprintln!("COGNITION_CONCEPT_RETRIEVAL_ERROR error={}", err);
             }
             timings.push(component_timing(
                 "cognition:concept_activation",
@@ -1189,47 +1264,110 @@ impl CognitionComponent for AppCognition {
                 )
             }));
             for err in &activation.errors {
-                println!("COGNITION_CONCEPT_ACTIVATION_ERROR error={}", err);
+                eprintln!("COGNITION_CONCEPT_ACTIVATION_ERROR error={}", err);
             }
-            timings.push(component_timing(
-                "cognition:active_deliberation_contributors",
-                contributors_elapsed,
-                true,
-            ));
             timings.push(component_timing(
                 "cognition:conversation_recall",
                 recall_elapsed,
-                true,
+                recalled_history.is_ok(),
             ));
+            if let Err(error) = &recalled_history {
+                eprintln!("COGNITION_CONVERSATION_RECALL_ERROR error={}", error);
+            }
+            let recall_error = recalled_history.as_ref().err().cloned();
+            let mut capability_errors = retrieval.errors.clone();
+            capability_errors.extend(activation.errors.clone());
+            let recalled_history =
+                recalled_history.unwrap_or_else(|error| format!("unavailable: {error}"));
+            let recall_output = recall_error.is_none().then(|| json!(&recalled_history));
+            let snapshot = CognitionSnapshot {
+                fixed_time_context,
+                recent_event_history,
+                latest_input: input_text.trim().to_string(),
+                symbolized_input: symbolization.text.trim().to_string(),
+                concept_candidate_source: retrieval.candidate_source,
+                concept_candidates: retrieval.candidate_concepts,
+                active_concepts_and_arousal: activation.active_concepts_and_arousal,
+                recalled_history,
+                available_actions: default_available_actions(),
+            };
+            let mut memory_observations = retrieval.memory_observations;
+            memory_observations
+                .reads
+                .extend(activation.memory_observations.reads);
+            memory_observations.reads.push(ComponentMemoryRead {
+                kind: "conversation_recall".to_string(),
+                input: json!({ "query": input_text }),
+                output: recall_output,
+                error: recall_error.clone(),
+            });
+            let memory_changes = activation.memory_changes;
+            let cognition_input = CognitionComponentInput {
+                origin: ComponentInputOrigin::Runtime,
+                event_history: input.events.clone(),
+                snapshot,
+            };
+            if let Some(error) = recall_error {
+                capability_errors.push(format!("conversation_recall: {error}"));
+            }
+            if !capability_errors.is_empty() {
+                return Err(CognitionFailure::new(
+                    capability_errors.join("; "),
+                    cognition_input,
+                    memory_observations,
+                    memory_changes,
+                    timings,
+                ));
+            }
+            let context = compose_cognition_decision_context(cognition_input.snapshot.clone())
+                .map_err(|error| {
+                    CognitionFailure::new(
+                        error,
+                        cognition_input.clone(),
+                        memory_observations.clone(),
+                        memory_changes.clone(),
+                        timings.clone(),
+                    )
+                })?;
             return Ok(CognitionRunResult {
-                context: compose_cognition_decision_context(CognitionSnapshot {
-                    fixed_time_context,
-                    recent_event_history,
-                    latest_input: input_text.trim().to_string(),
-                    symbolized_input: symbolization.text.trim().to_string(),
-                    concept_candidate_source: retrieval.candidate_source,
-                    concept_candidates: retrieval.candidate_concepts,
-                    active_concepts_and_arousal: activation.active_concepts_and_arousal,
-                    recalled_history,
-                    deliberation_contributors,
-                    available_actions: default_available_actions(),
-                })?,
+                input: cognition_input,
+                context,
+                memory_observations,
+                memory_changes,
                 timings,
             });
         }
+        let snapshot = CognitionSnapshot {
+            fixed_time_context,
+            recent_event_history,
+            latest_input: "none".to_string(),
+            symbolized_input: "none".to_string(),
+            concept_candidate_source: "none".to_string(),
+            concept_candidates: Vec::new(),
+            active_concepts_and_arousal: "none".to_string(),
+            recalled_history: "none".to_string(),
+            available_actions: default_available_actions(),
+        };
+        let cognition_input = CognitionComponentInput {
+            origin: ComponentInputOrigin::Runtime,
+            event_history: input.events.clone(),
+            snapshot,
+        };
+        let context = compose_cognition_decision_context(cognition_input.snapshot.clone())
+            .map_err(|error| {
+                CognitionFailure::new(
+                    error,
+                    cognition_input.clone(),
+                    ComponentMemoryObservations::default(),
+                    ComponentMemoryChanges::default(),
+                    timings.clone(),
+                )
+            })?;
         Ok(CognitionRunResult {
-            context: compose_cognition_decision_context(CognitionSnapshot {
-                fixed_time_context,
-                recent_event_history,
-                latest_input: "none".to_string(),
-                symbolized_input: "none".to_string(),
-                concept_candidate_source: "none".to_string(),
-                concept_candidates: Vec::new(),
-                active_concepts_and_arousal: "none".to_string(),
-                recalled_history: "none".to_string(),
-                deliberation_contributors: Vec::new(),
-                available_actions: default_available_actions(),
-            })?,
+            input: cognition_input,
+            context,
+            memory_observations: ComponentMemoryObservations::default(),
+            memory_changes: ComponentMemoryChanges::default(),
             timings,
         })
     }
@@ -1339,7 +1477,7 @@ pub(crate) async fn run_basic_thought_process_with_config_and_event_emitter(
     runtime: &ModuleRuntime,
     config: &BasicThoughtProcessConfig,
     mode: ThoughtProcessRunMode,
-    emit_event: Arc<dyn Fn(Event) + Send + Sync>,
+    emit_event: Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>,
 ) -> Result<ThoughtProcessResult, ThoughtProcessError> {
     run_basic_thought_process_with_config_event_emitter_and_embedding_scope(
         state, events, runtime, config, mode, emit_event, None,
@@ -1353,7 +1491,7 @@ pub(crate) async fn run_basic_thought_process_with_config_event_emitter_and_embe
     runtime: &ModuleRuntime,
     config: &BasicThoughtProcessConfig,
     mode: ThoughtProcessRunMode,
-    emit_event: Arc<dyn Fn(Event) + Send + Sync>,
+    emit_event: Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>,
     embedding_scope: Option<Arc<dyn EmbeddingRequestScope>>,
 ) -> Result<ThoughtProcessResult, ThoughtProcessError> {
     let execution_runtime = ModuleRuntime {
@@ -1736,7 +1874,7 @@ where
         }
     }
 
-    println!(
+    eprintln!(
         "COMPONENT_EXECUTION stage=adapter_call_start component={} paid_units={} prompt_chars={}",
         component,
         paid_units,
@@ -1761,7 +1899,7 @@ where
             }];
             match decode(&response) {
                 Ok(output) => {
-                    println!(
+                    eprintln!(
                         "COMPONENT_EXECUTION stage=adapter_call_end component={} ok=true duration_ms={}",
                         component, call_elapsed_ms
                     );
@@ -1793,7 +1931,7 @@ where
         }
         Err(err) => {
             let message = err.to_string();
-            println!(
+            eprintln!(
                 "COMPONENT_EXECUTION stage=adapter_call_end component={} ok=false duration_ms={} error={}",
                 component, call_elapsed_ms, message
             );
@@ -1862,37 +2000,25 @@ pub(crate) async fn execute_contributor_component(
         configuration,
         llm,
         move |response| {
-            let text = response.text.trim().to_string();
-            let contributions = if text.is_empty() {
-                DeliberationContributions::default()
-            } else {
-                DeliberationContributions {
-                    intent_candidates: vec![IntentCandidate {
-                        source: contributor_name.clone(),
-                        text,
-                    }],
-                    constraints: Vec::new(),
-                }
-            };
             Ok(ContributorComponentOutput {
-                contributions,
-                trace: None,
+                source: contributor_name.clone(),
+                text: response.text.trim().to_string(),
             })
         },
     )
     .await
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ComponentFixture {
+pub(crate) struct ComponentFixture {
     text: String,
     usage: Option<ComponentFixtureUsage>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ComponentFixtureUsage {
+pub(crate) struct ComponentFixtureUsage {
     input_tokens: Option<i64>,
     output_tokens: Option<i64>,
     total_tokens: Option<i64>,
@@ -1928,23 +2054,9 @@ fn build_component_adapter(
     configuration: &ComponentExecutionConfig,
 ) -> Result<Arc<dyn LlmAdapter>, ComponentExecutionFailure> {
     match &configuration.adapter {
-        ComponentAdapterConfig::Fixture { fixture_path } => {
-            let fixture_text = fs::read_to_string(fixture_path).map_err(|err| {
-                ComponentExecutionFailure::Fixture {
-                    message: format!("fixture read failed path={} error={}", fixture_path, err),
-                }
-            })?;
-            let fixture =
-                serde_json::from_str::<ComponentFixture>(&fixture_text).map_err(|err| {
-                    ComponentExecutionFailure::Fixture {
-                        message: format!(
-                            "fixture parse failed path={} error={}",
-                            fixture_path, err
-                        ),
-                    }
-                })?;
-            Ok(Arc::new(FixtureLlm { fixture }))
-        }
+        ComponentAdapterConfig::Fixture { response } => Ok(Arc::new(FixtureLlm {
+            fixture: response.clone(),
+        })),
         ComponentAdapterConfig::ResponseApi {
             model,
             instructions,
@@ -2143,8 +2255,8 @@ pub(crate) async fn execute_persisted_saved_decision_experiment(
         request,
         "decision",
         &input,
-        &configuration,
-        &rendered_prompt,
+        Some(&configuration),
+        Some(&rendered_prompt),
     )
     .await?;
     let execution = execute_saved_decision_experiment(input, configuration).await;
@@ -2182,8 +2294,8 @@ pub(crate) async fn execute_persisted_saved_contributor_experiment(
         request,
         &component,
         &input,
-        &configuration,
-        &rendered_prompt,
+        Some(&configuration),
+        Some(&rendered_prompt),
     )
     .await?;
     let execution = execute_saved_contributor_experiment(input, configuration).await;
@@ -2192,6 +2304,65 @@ pub(crate) async fn execute_persisted_saved_contributor_experiment(
         &persisted,
         &execution,
         false,
+        current_epoch_milliseconds()?,
+    )
+    .await?;
+    Ok((execution, record))
+}
+
+pub(crate) async fn execute_persisted_isolated_cognition_experiment(
+    persistence: &dyn ComponentExperimentPersistence,
+    request: ComponentExperimentPersistenceRequest,
+    input: CognitionComponentInput,
+) -> Result<
+    (
+        ComponentExperimentEnvelope<CognitionComponentInput, CognitionComponentOutput>,
+        ExecutionRecord,
+    ),
+    String,
+> {
+    let persisted =
+        begin_persisted_component_experiment(persistence, request, "cognition", &input, None, None)
+            .await?;
+    let execution = execute_isolated_cognition_experiment(input);
+    let record = finish_persisted_component_experiment(
+        persistence,
+        &persisted,
+        &execution,
+        false,
+        current_epoch_milliseconds()?,
+    )
+    .await?;
+    Ok((execution, record))
+}
+
+pub(crate) async fn execute_persisted_isolated_action_experiment(
+    persistence: &dyn ComponentExperimentPersistence,
+    request: ComponentExperimentPersistenceRequest,
+    input: ActionComponentInput,
+) -> Result<
+    (
+        ComponentExperimentEnvelope<ActionComponentInput, ActionComponentOutput>,
+        ExecutionRecord,
+    ),
+    String,
+> {
+    let completed_no_action = input.selected_actions.is_empty();
+    let persisted = begin_persisted_component_experiment(
+        persistence,
+        request,
+        "action_execution",
+        &input,
+        None,
+        None,
+    )
+    .await?;
+    let execution = execute_isolated_action_experiment(input).await;
+    let record = finish_persisted_component_experiment(
+        persistence,
+        &persisted,
+        &execution,
+        completed_no_action,
         current_epoch_milliseconds()?,
     )
     .await?;
@@ -2227,7 +2398,7 @@ fn validate_contributor_component_input(input: &ContributorComponentInput) -> Re
     validate_decision_component_input(&DecisionComponentInput {
         origin: input.origin.clone(),
         context: input.context.clone(),
-        contributions: DeliberationContributions::default(),
+        contributions: DeliberationOutput::default(),
     })
 }
 
@@ -2235,21 +2406,9 @@ fn contributor_output_from_response(
     contributor_name: &str,
     response: &LlmResponse,
 ) -> ContributorComponentOutput {
-    let text = response.text.trim().to_string();
-    let contributions = if text.is_empty() {
-        DeliberationContributions::default()
-    } else {
-        DeliberationContributions {
-            intent_candidates: vec![IntentCandidate {
-                source: contributor_name.to_string(),
-                text,
-            }],
-            constraints: Vec::new(),
-        }
-    };
     ContributorComponentOutput {
-        contributions,
-        trace: None,
+        source: contributor_name.to_string(),
+        text: response.text.trim().to_string(),
     }
 }
 
@@ -2278,14 +2437,13 @@ impl DecisionService {
     pub(crate) async fn decide(
         &self,
         context: &DecisionContext,
-        contributions: &DeliberationContributions,
-    ) -> Result<DecisionRunResult, DecisionError> {
-        println!(
-            "THOUGHT_DECISION stage=start context_len={} available_actions={} intent_candidates={} constraints={}",
+        contributions: &DeliberationOutput,
+    ) -> Result<DecisionRunResult, DecisionFailure> {
+        eprintln!(
+            "THOUGHT_DECISION stage=start context_len={} available_actions={} contributions={}",
             context.context.len(),
             context.available_actions.len(),
-            contributions.intent_candidates.len(),
-            contributions.constraints.len()
+            contributions.contributions.len()
         );
         let execution = execute_decision_component(
             DecisionComponentInput {
@@ -2299,21 +2457,33 @@ impl DecisionService {
         .await;
         let (execution_output, execution_error, execution_calls) =
             (execution.output, execution.error, execution.calls);
-        let output = execution_output.map(|output| output.value).ok_or_else(|| {
-            execution_error
-                .map(decision_error_from_execution_failure)
-                .unwrap_or_else(|| {
-                    DecisionError::Llm("decision execution ended without output".to_string())
-                })
-        })?;
         let llm_usage = component_llm_usage_from_call("decision", &execution_calls);
-        println!(
-            "THOUGHT_DECISION stage=end actions={} intent_scores={}",
+        let output =
+            execution_output
+                .map(|output| output.value)
+                .ok_or_else(|| DecisionFailure {
+                    error: execution_error
+                        .map(decision_error_from_execution_failure)
+                        .unwrap_or_else(|| {
+                            DecisionError::Llm(
+                                "decision execution ended without output".to_string(),
+                            )
+                        }),
+                    llm_usage: llm_usage.clone(),
+                })?;
+        eprintln!(
+            "THOUGHT_DECISION stage=end actions={} reason_len={}",
             output.actions.len(),
-            output.intent_scores.len()
+            output.reason.len()
         );
         Ok(DecisionRunResult { output, llm_usage })
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DecisionFailure {
+    error: DecisionError,
+    llm_usage: Option<ComponentLlmUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2332,7 +2502,7 @@ impl std::ops::Deref for DecisionRunResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct DeliberationRunResult {
-    pub(crate) contributions: DeliberationContributions,
+    pub(crate) output: DeliberationOutput,
     pub(crate) traces: Vec<ComponentTrace>,
     pub(crate) timings: Vec<ComponentTiming>,
     pub(crate) llm_usages: Vec<ComponentLlmUsage>,
@@ -2341,26 +2511,15 @@ pub(crate) struct DeliberationRunResult {
 pub(crate) async fn run_deliberation_contributors(
     contributors: &[Arc<dyn DeliberationContributor>],
     context: &DecisionContext,
-    emit_component_event: Option<&Arc<dyn Fn(Event) + Send + Sync>>,
+    emit_component_event: Option<&Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>>,
     run_id: &str,
-) -> Result<DeliberationRunResult, String> {
-    let selected = context
-        .deliberation_contributors
-        .iter()
-        .map(String::as_str)
-        .collect::<HashSet<_>>();
-    println!(
-        "THOUGHT_CONTRIBUTIONS stage=start contributors={} selected={}",
-        contributors.len(),
-        selected.len()
+) -> Result<DeliberationRunResult, ThoughtProcessError> {
+    eprintln!(
+        "THOUGHT_CONTRIBUTIONS stage=start active_contributors={}",
+        contributors.len()
     );
     let mut tasks = Vec::new();
-    let mut executed = HashSet::<String>::new();
     for contributor in contributors {
-        if !selected.contains(contributor.source()) {
-            continue;
-        }
-        executed.insert(contributor.source().to_string());
         let component_key = format!("deliberation:{}", contributor.source());
         tasks.push(async move {
             let started = Instant::now();
@@ -2370,7 +2529,7 @@ pub(crate) async fn run_deliberation_contributors(
         });
     }
     let outputs = futures::future::join_all(tasks).await;
-    let mut combined = DeliberationContributions::default();
+    let mut combined = DeliberationOutput::default();
     let mut traces = Vec::<ComponentTrace>::new();
     let mut timings = Vec::<ComponentTiming>::new();
     let mut llm_usages = Vec::<ComponentLlmUsage>::new();
@@ -2381,7 +2540,7 @@ pub(crate) async fn run_deliberation_contributors(
                 if let Some(emit_event) = emit_component_event {
                     let component = component_key.as_str();
                     let output_payload = json!({
-                        "contributions": _trace_payload(&output.contributions),
+                        "contribution": _trace_payload(&output.contribution),
                         "trace": output.trace.as_ref().map(_trace_payload),
                     });
                     emit_component_observation(
@@ -2398,7 +2557,8 @@ pub(crate) async fn run_deliberation_contributors(
                             usage: output.llm_usage.clone(),
                             error: None,
                         },
-                    );
+                    )
+                    .map_err(ThoughtProcessError::Emission)?;
                 }
                 output
             }
@@ -2416,20 +2576,16 @@ pub(crate) async fn run_deliberation_contributors(
                             output: None,
                             elapsed_ms,
                             metrics: None,
-                            usage: None,
-                            error: Some(err.clone()),
+                            usage: err.llm_usage.clone(),
+                            error: Some(err.message.clone()),
                         },
-                    );
+                    )
+                    .map_err(ThoughtProcessError::Emission)?;
                 }
-                return Err(err);
+                return Err(ThoughtProcessError::Deliberation(err.message));
             }
         };
-        combined
-            .intent_candidates
-            .extend(output.contributions.intent_candidates);
-        combined
-            .constraints
-            .extend(output.contributions.constraints);
+        combined.contributions.push(output.contribution);
         if let Some(trace) = output.trace {
             traces.push(trace);
         }
@@ -2437,40 +2593,24 @@ pub(crate) async fn run_deliberation_contributors(
             llm_usages.push(usage);
         }
     }
-    let missing = selected
-        .iter()
-        .filter(|source| !executed.contains(**source))
-        .map(|source| source.to_string())
-        .collect::<Vec<_>>();
-    if !missing.is_empty() {
-        return Err(format!(
-            "selected deliberation contributors are unavailable: {}",
-            missing.join(", ")
-        ));
-    }
-    println!(
-        "THOUGHT_CONTRIBUTIONS stage=end intent_candidates={} constraints={} traces={}",
-        combined.intent_candidates.len(),
-        combined.constraints.len(),
+    eprintln!(
+        "THOUGHT_CONTRIBUTIONS stage=end contributions={} traces={}",
+        combined.contributions.len(),
         traces.len()
     );
     Ok(DeliberationRunResult {
-        contributions: combined,
+        output: combined,
         traces,
         timings,
         llm_usages,
     })
 }
 
-fn render_decision_input(
-    context: &DecisionContext,
-    contributions: &DeliberationContributions,
-) -> String {
+fn render_decision_input(context: &DecisionContext, contributions: &DeliberationOutput) -> String {
     format!(
-        "Context:\n{}\n\nDeliberation contributions:\n{}\n\nConstraints:\n{}\n\nAvailable actions:\n{}",
+        "Context:\n{}\n\nDeliberation contributions:\n{}\n\nAvailable actions:\n{}",
         context.context,
-        format_intent_candidates(&contributions.intent_candidates),
-        format_constraints(&contributions.constraints),
+        format_deliberation_contributions(&contributions.contributions),
         format_available_actions(&context.available_actions)
     )
 }
@@ -2500,24 +2640,13 @@ fn format_available_actions(actions: &[AvailableAction]) -> String {
         .join("\n")
 }
 
-fn format_intent_candidates(candidates: &[IntentCandidate]) -> String {
-    if candidates.is_empty() {
+fn format_deliberation_contributions(contributions: &[DeliberationContribution]) -> String {
+    if contributions.is_empty() {
         return "none".to_string();
     }
-    candidates
+    contributions
         .iter()
-        .map(|candidate| format!("- {}: {}", candidate.source, candidate.text))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn format_constraints(constraints: &[String]) -> String {
-    if constraints.is_empty() {
-        return "none".to_string();
-    }
-    constraints
-        .iter()
-        .map(|constraint| format!("- {}", constraint))
+        .map(|contribution| format!("- {}: {}", contribution.source, contribution.text))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -2541,41 +2670,17 @@ fn validate_decision_actions(
         }
         validate_action_payload(action).map_err(DecisionError::InvalidActionPayload)?;
     }
-    validate_intent_scores(&output.intent_scores).map_err(DecisionError::InvalidActionPayload)?;
-    Ok(())
-}
-
-fn validate_intent_scores(scores: &[IntentScore]) -> Result<(), String> {
-    for score in scores {
-        if score.source.trim().is_empty() {
-            return Err("intent_scores.source must not be empty".to_string());
-        }
-        for (field, value) in [
-            ("relevance", score.relevance),
-            ("specificity", score.specificity),
-            ("conversational_fit", score.conversational_fit),
-            ("grounding", score.grounding),
-        ] {
-            if !(1..=5).contains(&value) {
-                return Err(format!(
-                    "intent_scores.{} must be an integer from 1 to 5",
-                    field
-                ));
-            }
-        }
+    if output.reason.trim().is_empty() {
+        return Err(DecisionError::InvalidActionPayload(
+            "decision reason must not be empty".to_string(),
+        ));
     }
     Ok(())
 }
 
 fn validate_action_payload(action: &Action) -> Result<(), String> {
     match (action.name.as_str(), &action.payload) {
-        ("user_reply", ActionPayload::UserReply(selection)) => {
-            if selection.source.trim().is_empty() {
-                Err("user_reply payload.source must not be empty".to_string())
-            } else {
-                Ok(())
-            }
-        }
+        ("user_reply", ActionPayload::UserReply(intent)) => validate_focus_pragmatic_intent(intent),
         ("perform_task", ActionPayload::PerformTask(payload)) => {
             if payload.task.trim().is_empty() {
                 Err("perform_task payload.task must not be empty".to_string())
@@ -2583,7 +2688,7 @@ fn validate_action_payload(action: &Action) -> Result<(), String> {
                 Ok(())
             }
         }
-        ("user_reply", _) => Err("user_reply requires {\"source\":\"...\"} payload".to_string()),
+        ("user_reply", _) => Err("user_reply requires a FocusPragmaticIntent payload".to_string()),
         ("perform_task", _) => Err("perform_task requires {\"task\":\"...\"} payload".to_string()),
         _ => Ok(()),
     }
@@ -2593,100 +2698,26 @@ fn validate_focus_pragmatic_intent(intent: &FocusPragmaticIntent) -> Result<(), 
     if intent.target.trim().is_empty() {
         return Err("user_reply payload.target must not be empty".to_string());
     }
+    if intent.aim.trim().is_empty() {
+        return Err("user_reply payload.aim must not be empty".to_string());
+    }
     Ok(())
 }
 
-fn resolve_executable_actions(
-    actions: &[Action],
-    contributions: &DeliberationContributions,
-) -> Result<Vec<ExecutableAction>, DecisionError> {
-    actions
-        .iter()
-        .map(|action| match &action.payload {
-            ActionPayload::UserReply(selection) => {
-                let candidate = contributions
-                    .intent_candidates
-                    .iter()
-                    .find(|candidate| candidate.source == selection.source)
-                    .ok_or_else(|| {
-                        DecisionError::UnavailableIntentSource(selection.source.clone())
-                    })?;
-                let intent = parse_focus_pragmatic_candidate(candidate.text.as_str())
-                    .map_err(DecisionError::InvalidIntentCandidate)?;
-                Ok(ExecutableAction {
-                    name: action.name.clone(),
-                    payload: ExecutableActionPayload::UserReply(intent),
-                })
-            }
-            ActionPayload::PerformTask(payload) => Ok(ExecutableAction {
-                name: action.name.clone(),
-                payload: ExecutableActionPayload::PerformTask(payload.clone()),
-            }),
-        })
-        .collect()
-}
-
-fn parse_focus_pragmatic_candidate(raw: &str) -> Result<FocusPragmaticIntent, String> {
-    let mut operation = None;
-    let mut motive = None;
-    let mut target = None;
-    for part in raw.split(';') {
-        let (key, value) = part
-            .trim()
-            .split_once('=')
-            .ok_or_else(|| format!("intent candidate segment must contain '=': {}", part.trim()))?;
-        let value = value.trim();
-        match key.trim() {
-            "operation" => operation = Some(parse_focus_operation(value)?),
-            "motive" => motive = Some(parse_pragmatic_motive(value)?),
-            "target" => target = Some(value.to_string()),
-            other => return Err(format!("unknown intent candidate field: {}", other)),
-        }
-    }
-    let intent = FocusPragmaticIntent {
-        operation: operation.ok_or("intent candidate missing operation")?,
-        motive: motive.ok_or("intent candidate missing motive")?,
-        target: target.ok_or("intent candidate missing target")?,
-    };
-    validate_focus_pragmatic_intent(&intent)?;
-    Ok(intent)
-}
-
-fn parse_focus_operation(raw: &str) -> Result<FocusOperation, String> {
-    match raw {
-        "paraphrase" => Ok(FocusOperation::Paraphrase),
-        "switch" => Ok(FocusOperation::Switch),
-        "add" => Ok(FocusOperation::Add),
-        "topic_shift" => Ok(FocusOperation::TopicShift),
-        _ => Err(format!("unknown focus operation: {}", raw)),
-    }
-}
-
-fn parse_pragmatic_motive(raw: &str) -> Result<PragmaticMotive, String> {
-    match raw {
-        "affiliation" => Ok(PragmaticMotive::Affiliation),
-        "self_interest" => Ok(PragmaticMotive::SelfInterest),
-        "play" => Ok(PragmaticMotive::Play),
-        "epistemic" => Ok(PragmaticMotive::Epistemic),
-        "meta" => Ok(PragmaticMotive::Meta),
-        _ => Err(format!("unknown pragmatic motive: {}", raw)),
-    }
-}
-
 fn action_executor_input(
-    action: &ExecutableAction,
+    action: &Action,
     action_context: &ActionExecutionContext,
     prior_action_results: &[ActionResult],
 ) -> Result<(RuntimeActionComponentInput, String), ActionExecutionError> {
     let input = match &action.payload {
-        ExecutableActionPayload::UserReply(intent) => RuntimeActionComponentInput::UserReply {
+        ActionPayload::UserReply(intent) => RuntimeActionComponentInput::UserReply {
             intent: intent.clone(),
             recent_event_history: action_context.recent_event_history.clone(),
             recalled_history: action_context.recalled_history.clone(),
             latest_input: action_context.latest_input.clone(),
             prior_action_results: prior_action_results.to_vec(),
         },
-        ExecutableActionPayload::PerformTask(payload) => RuntimeActionComponentInput::PerformTask {
+        ActionPayload::PerformTask(payload) => RuntimeActionComponentInput::PerformTask {
             task: payload.task.clone(),
             recent_event_history: action_context.recent_event_history.clone(),
             recalled_history: action_context.recalled_history.clone(),
@@ -2722,16 +2753,49 @@ fn action_executor_input(
             "prior_action_results": prior_action_results,
         }),
     };
-    let rendered_prompt =
-        serde_json::to_string(&rendered_prompt_value).map_err(|err| ActionExecutionError {
-            message: err.to_string(),
-        })?;
+    let rendered_prompt = serde_json::to_string(&rendered_prompt_value)
+        .map_err(|err| ActionExecutionError::execution(err.to_string()))?;
     Ok((input, rendered_prompt))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ActionExecutionError {
     message: String,
+    emission_failed: bool,
+    llm_usage: Option<ComponentLlmUsage>,
+}
+
+impl ActionExecutionError {
+    fn execution(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            emission_failed: false,
+            llm_usage: None,
+        }
+    }
+
+    fn emission(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            emission_failed: true,
+            llm_usage: None,
+        }
+    }
+
+    fn is_emission_failure(&self) -> bool {
+        self.emission_failed
+    }
+
+    fn llm_failure(component_key: &str, error: &crate::llm::LlmError) -> Self {
+        Self {
+            message: error.to_string(),
+            emission_failed: false,
+            llm_usage: component_llm_usage_from_provider_calls(
+                component_key,
+                error.provider_calls(),
+            ),
+        }
+    }
 }
 
 impl std::fmt::Display for ActionExecutionError {
@@ -2755,13 +2819,13 @@ pub(crate) struct ActionExecutorOutput {
 }
 
 pub(crate) struct UserReplyExecutor {
-    emit_event: Arc<dyn Fn(Event) + Send + Sync>,
+    emit_event: Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>,
     llm: Arc<dyn LlmAdapter>,
 }
 
 impl UserReplyExecutor {
     pub(crate) fn new(
-        emit_event: Arc<dyn Fn(Event) + Send + Sync>,
+        emit_event: Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>,
         llm: Arc<dyn LlmAdapter>,
     ) -> Self {
         Self { emit_event, llm }
@@ -2777,7 +2841,7 @@ impl ActionExecutor for UserReplyExecutor {
     async fn commit(&self, input: &str) -> Result<ActionExecutorOutput, ActionExecutionError> {
         let output = self.realize(input).await?;
         let event = response_text(output.output.clone());
-        (self.emit_event)(event);
+        (self.emit_event)(event).map_err(ActionExecutionError::emission)?;
         Ok(output)
     }
 }
@@ -2790,8 +2854,8 @@ impl UserReplyExecutor {
                 input: input.to_string(),
             })
             .await
-            .map_err(|err| ActionExecutionError {
-                message: err.to_string(),
+            .map_err(|err| {
+                ActionExecutionError::llm_failure("action_execution:user_reply", &err)
             })?;
         let llm_usage = component_llm_usage("action_execution:user_reply", &response);
         Ok(ActionExecutorOutput {
@@ -2833,8 +2897,8 @@ impl ActionExecutor for PerformTaskExecutor {
                 input: input.to_string(),
             })
             .await
-            .map_err(|err| ActionExecutionError {
-                message: err.to_string(),
+            .map_err(|err| {
+                ActionExecutionError::llm_failure("action_execution:perform_task", &err)
             })?;
         let llm_usage = component_llm_usage("action_execution:perform_task", &response);
         Ok(ActionExecutorOutput {
@@ -2846,7 +2910,7 @@ impl ActionExecutor for PerformTaskExecutor {
 
 pub(crate) struct ActionExecutionService {
     executors: HashMap<String, Arc<dyn ActionExecutor>>,
-    emit_event: Option<Arc<dyn Fn(Event) + Send + Sync>>,
+    emit_event: Option<Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>>,
     component_config: Option<ComponentExecutionConfig>,
     fixture_effects: Option<Vec<ActionEffectFixture>>,
 }
@@ -2879,7 +2943,7 @@ impl ActionExecutionService {
 
     #[cfg(test)]
     pub(crate) fn with_user_reply(
-        emit_event: Arc<dyn Fn(Event) + Send + Sync>,
+        emit_event: Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>,
         llm: Arc<dyn LlmAdapter>,
     ) -> Self {
         let mut executors = HashMap::<String, Arc<dyn ActionExecutor>>::new();
@@ -2897,7 +2961,7 @@ impl ActionExecutionService {
     }
 
     pub(crate) fn with_default_executors(
-        emit_event: Arc<dyn Fn(Event) + Send + Sync>,
+        emit_event: Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>,
         runtime: &ModuleRuntime,
         state: &AppState,
         user_reply_instructions: &str,
@@ -2914,7 +2978,7 @@ impl ActionExecutionService {
     }
 
     pub(crate) fn with_default_executors_for_mode(
-        emit_event: Arc<dyn Fn(Event) + Send + Sync>,
+        emit_event: Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>,
         runtime: &ModuleRuntime,
         state: &AppState,
         user_reply_instructions: &str,
@@ -2932,7 +2996,7 @@ impl ActionExecutionService {
     }
 
     fn with_default_executors_with_usage(
-        emit_event: Arc<dyn Fn(Event) + Send + Sync>,
+        emit_event: Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>,
         runtime: &ModuleRuntime,
         state: &AppState,
         user_reply_instructions: &str,
@@ -2999,12 +3063,12 @@ impl ActionExecutionService {
     pub(crate) async fn execute(
         &self,
         available_actions: &[AvailableAction],
-        selected_actions: &[ExecutableAction],
+        selected_actions: &[Action],
         action_context: &ActionExecutionContext,
         mode: ThoughtProcessRunMode,
-        emit_component_event: Option<&Arc<dyn Fn(Event) + Send + Sync>>,
+        emit_component_event: Option<&Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>>,
         run_id: &str,
-    ) -> ActionExecutionRunResult {
+    ) -> Result<ActionExecutionRunResult, ActionExecutionError> {
         let mut results = Vec::with_capacity(selected_actions.len());
         let mut timings = Vec::<ComponentTiming>::new();
         let mut llm_usages = Vec::<ComponentLlmUsage>::new();
@@ -3015,7 +3079,7 @@ impl ActionExecutionService {
                 .any(|available| available.name == action.name)
             {
                 let error = format!("unavailable action: {}", action.name);
-                println!(
+                eprintln!(
                     "THOUGHT_ACTION stage=validate name={} ok=false error={}",
                     action.name, error
                 );
@@ -3026,7 +3090,7 @@ impl ActionExecutionService {
                     error: Some(error.clone()),
                 };
                 if mode == ThoughtProcessRunMode::Commit {
-                    self.emit_action_result(&result);
+                    self.emit_action_result(&result)?;
                 }
                 timings.push(component_timing(&component_key, 0, false));
                 if let Some(emit_event) = emit_component_event {
@@ -3047,7 +3111,8 @@ impl ActionExecutionService {
                             usage: None,
                             error: Some(error.clone()),
                         },
-                    );
+                    )
+                    .map_err(ActionExecutionError::emission)?;
                 }
                 results.push(result);
                 continue;
@@ -3057,7 +3122,7 @@ impl ActionExecutionService {
             } else {
                 let Some(executor) = self.executors.get(&action.name) else {
                     let error = format!("missing executor for action: {}", action.name);
-                    println!(
+                    eprintln!(
                         "THOUGHT_ACTION stage=resolve name={} ok=false error={}",
                         action.name, error
                     );
@@ -3068,7 +3133,7 @@ impl ActionExecutionService {
                         error: Some(error.clone()),
                     };
                     if mode == ThoughtProcessRunMode::Commit {
-                        self.emit_action_result(&result);
+                        self.emit_action_result(&result)?;
                     }
                     timings.push(component_timing(&component_key, 0, false));
                     if let Some(emit_event) = emit_component_event {
@@ -3089,14 +3154,15 @@ impl ActionExecutionService {
                                 usage: None,
                                 error: Some(error.clone()),
                             },
-                        );
+                        )
+                        .map_err(ActionExecutionError::emission)?;
                     }
                     results.push(result);
                     continue;
                 };
                 Some(executor)
             };
-            println!(
+            eprintln!(
                 "THOUGHT_ACTION stage=execute name={} payload_len={} mode={:?}",
                 action.name,
                 serde_json::to_string(&action.payload)
@@ -3116,7 +3182,7 @@ impl ActionExecutionService {
                             error: Some(error.clone()),
                         };
                         if mode == ThoughtProcessRunMode::Commit {
-                            self.emit_action_result(&result);
+                            self.emit_action_result(&result)?;
                         }
                         timings.push(component_timing(&component_key, 0, false));
                         if let Some(emit_event) = emit_component_event {
@@ -3137,7 +3203,8 @@ impl ActionExecutionService {
                                     usage: None,
                                     error: Some(error.clone()),
                                 },
-                            );
+                            )
+                            .map_err(ActionExecutionError::emission)?;
                         }
                         results.push(result);
                         continue;
@@ -3156,7 +3223,7 @@ impl ActionExecutionService {
             let elapsed_ms = started.elapsed().as_millis();
             match execution {
                 Ok(output) => {
-                    println!("THOUGHT_ACTION stage=end name={} ok=true", action.name);
+                    eprintln!("THOUGHT_ACTION stage=end name={} ok=true", action.name);
                     let result = ActionResult {
                         name: action.name.clone(),
                         ok: true,
@@ -3164,7 +3231,7 @@ impl ActionExecutionService {
                         error: None,
                     };
                     if mode == ThoughtProcessRunMode::Commit {
-                        self.emit_action_result(&result);
+                        self.emit_action_result(&result)?;
                     }
                     timings.push(component_timing(&component_key, elapsed_ms, true));
                     let llm_usage = output.llm_usage;
@@ -3186,13 +3253,17 @@ impl ActionExecutionService {
                                 usage: llm_usage,
                                 error: None,
                             },
-                        );
+                        )
+                        .map_err(ActionExecutionError::emission)?;
                     }
                     results.push(result);
                 }
                 Err(err) => {
+                    if err.is_emission_failure() {
+                        return Err(err);
+                    }
                     let error = err.to_string();
-                    println!(
+                    eprintln!(
                         "THOUGHT_ACTION stage=end name={} ok=false error={}",
                         action.name, error
                     );
@@ -3203,7 +3274,7 @@ impl ActionExecutionService {
                         error: Some(error.clone()),
                     };
                     if mode == ThoughtProcessRunMode::Commit {
-                        self.emit_action_result(&result);
+                        self.emit_action_result(&result)?;
                     }
                     timings.push(component_timing(&component_key, elapsed_ms, false));
                     if let Some(emit_event) = emit_component_event {
@@ -3218,26 +3289,27 @@ impl ActionExecutionService {
                                 output: None,
                                 elapsed_ms,
                                 metrics: None,
-                                usage: None,
+                                usage: err.llm_usage.clone(),
                                 error: Some(error.clone()),
                             },
-                        );
+                        )
+                        .map_err(ActionExecutionError::emission)?;
                     }
                     results.push(result);
                 }
             }
         }
-        ActionExecutionRunResult {
+        Ok(ActionExecutionRunResult {
             action_results: results,
             timings,
             llm_usages,
-        }
+        })
     }
 
     fn execute_fixture_effect(
         &self,
         action_index: usize,
-        action: &ExecutableAction,
+        action: &Action,
         rendered_input: &str,
     ) -> Result<ActionExecutorOutput, ActionExecutionError> {
         let fixture = self
@@ -3248,33 +3320,27 @@ impl ActionExecutionService {
                     .iter()
                     .find(|effect| effect.action_index == action_index)
             })
-            .ok_or_else(|| ActionExecutionError {
-                message: format!(
+            .ok_or_else(|| {
+                ActionExecutionError::execution(format!(
                     "isolated action experiment missing fixture action_index={action_index}"
-                ),
+                ))
             })?;
         if fixture.action_name != action.name {
-            return Err(ActionExecutionError {
-                message: format!(
+            return Err(ActionExecutionError::execution(format!(
                     "isolated action fixture does not match selected action_index={} selected={} fixture_action={}",
                     action_index, action.name, fixture.action_name
-                ),
-            });
+                )));
         }
         if let Some(expected) = &fixture.expected_rendered_input {
             if !rendered_input.contains(expected) {
-                return Err(ActionExecutionError {
-                    message: format!(
+                return Err(ActionExecutionError::execution(format!(
                         "isolated action fixture input assertion failed: action_index={} expected_fragment={}",
                         action_index, expected
-                    ),
-                });
+                    )));
             }
         }
         if let Some(error) = &fixture.error {
-            return Err(ActionExecutionError {
-                message: error.clone(),
-            });
+            return Err(ActionExecutionError::execution(error.clone()));
         }
         fixture
             .output
@@ -3283,22 +3349,24 @@ impl ActionExecutionService {
                 output,
                 llm_usage: None,
             })
-            .ok_or_else(|| ActionExecutionError {
-                message: format!(
+            .ok_or_else(|| {
+                ActionExecutionError::execution(format!(
                     "isolated action fixture missing output action_index={action_index}"
-                ),
+                ))
             })
     }
 
-    fn emit_action_result(&self, result: &ActionResult) {
+    fn emit_action_result(&self, result: &ActionResult) -> Result<(), ActionExecutionError> {
         if let Some(emit_event) = &self.emit_event {
             emit_event(action_result(
                 &result.name,
                 result.ok,
                 &result.output,
                 result.error.as_deref(),
-            ));
+            ))
+            .map_err(ActionExecutionError::emission)?;
         }
+        Ok(())
     }
 }
 
@@ -3307,7 +3375,7 @@ pub(crate) fn default_available_actions() -> Vec<AvailableAction> {
         AvailableAction {
             name: "user_reply".to_string(),
             description: "Realize a conversational response and send it to the user.".to_string(),
-            payload_description: "{\"source\":\"deliberation contributor source\"}".to_string(),
+            payload_description: "{\"operation\":\"paraphrase|switch|add|topic_shift\",\"motive\":\"affiliation|self_interest|play|epistemic|meta\",\"target\":\"string\",\"aim\":\"string\"}".to_string(),
         },
         AvailableAction {
             name: "perform_task".to_string(),
@@ -3336,10 +3404,10 @@ struct ComponentObservation<'a> {
 }
 
 fn emit_component_observation(
-    emit_event: &Arc<dyn Fn(Event) + Send + Sync>,
+    emit_event: &Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>,
     run_id: &str,
     observation: ComponentObservation<'_>,
-) {
+) -> Result<(), String> {
     let mut payload = serde_json::Map::new();
     if let Some(input) = observation.input {
         payload.insert("input".to_string(), input);
@@ -3352,6 +3420,19 @@ fn emit_component_observation(
             payload.insert("model".to_string(), json!(model));
         }
         payload.insert("settings".to_string(), _trace_payload(configuration));
+    }
+    if observation.component == "cognition" {
+        if let Some(output) = observation.output.as_ref() {
+            if let Some(memory_observations) = output.get("memory_observations") {
+                payload.insert(
+                    "memory_observations".to_string(),
+                    memory_observations.clone(),
+                );
+            }
+            if let Some(memory_changes) = output.get("memory_changes") {
+                payload.insert("memory_changes".to_string(), memory_changes.clone());
+            }
+        }
     }
     if let Some(output) = observation.output {
         payload.insert("output".to_string(), output);
@@ -3368,7 +3449,7 @@ fn emit_component_observation(
         observation.component,
         payload,
         observation.error.as_deref(),
-    ));
+    ))
 }
 
 fn component_configuration_model(configuration: &ComponentExecutionConfig) -> Option<&str> {
@@ -3379,24 +3460,16 @@ fn component_configuration_model(configuration: &ComponentExecutionConfig) -> Op
     }
 }
 
-pub(crate) fn emit_event_blocking(state: AppState) -> Arc<dyn Fn(Event) + Send + Sync> {
+pub(crate) fn emit_event_blocking(
+    state: AppState,
+) -> Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync> {
     Arc::new(move |event| {
         let state = state.clone();
-        tokio::task::block_in_place(|| {
-            require_canonical_event_recorded(
-                Handle::current().block_on(record_event(&state, event)),
-            );
-        });
+        let handle = Handle::try_current().map_err(|err| err.to_string())?;
+        tokio::task::block_in_place(|| handle.block_on(record_event(&state, event)))
+            .map(|_| ())
+            .map_err(|err| err.to_string())
     })
-}
-
-fn require_canonical_event_recorded<T, E>(result: Result<T, E>)
-where
-    E: std::fmt::Display,
-{
-    if let Err(error) = result {
-        panic!("synchronous canonical event emission failed: {error}");
-    }
 }
 
 fn latest_router_input(events: &[Event]) -> Option<RouterInput> {
@@ -3561,6 +3634,22 @@ fn component_llm_usage(component_key: &str, response: &LlmResponse) -> Option<Co
     }
 }
 
+fn component_llm_usage_from_provider_calls(
+    component_key: &str,
+    provider_calls: &[LlmProviderCall],
+) -> Option<ComponentLlmUsage> {
+    (!provider_calls.is_empty()).then(|| ComponentLlmUsage {
+        component_key: component_key.to_string(),
+        usage_stat_id: None,
+        input_tokens: None,
+        output_tokens: None,
+        total_tokens: None,
+        reasoning_tokens: None,
+        cached_input_tokens: None,
+        provider_calls: provider_calls.to_vec(),
+    })
+}
+
 fn component_llm_usage_from_usage(
     component_key: &str,
     usage_stat_id: Option<String>,
@@ -3580,1351 +3669,5 @@ fn component_llm_usage_from_usage(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::application::component_experiment_service::{
-        AdapterInvocationLimit, ComponentExperimentState, ExperimentAdapterConfig,
-    };
-    use crate::llm::{LlmError, LlmResponse};
-    use std::sync::Mutex;
-
-    #[test]
-    #[should_panic(expected = "synchronous canonical event emission failed: fixture failure")]
-    fn synchronous_event_emission_does_not_discard_persistence_failure() {
-        require_canonical_event_recorded::<(), _>(Err("fixture failure"));
-    }
-
-    #[test]
-    fn dry_run_disables_production_usage_accounting() {
-        assert!(!records_production_usage(ThoughtProcessRunMode::DryRun));
-        assert!(records_production_usage(ThoughtProcessRunMode::Commit));
-    }
-
-    fn isolated_cognition_snapshot() -> CognitionSnapshot {
-        CognitionSnapshot {
-            fixed_time_context: "<time_context>\ncurrent_time=2026-09-12 10:00:00\n</time_context>"
-                .to_string(),
-            recent_event_history: "2026-09-12 | user | hello".to_string(),
-            latest_input: "hello".to_string(),
-            symbolized_input: "a greeting".to_string(),
-            concept_candidate_source: "captured".to_string(),
-            concept_candidates: vec!["greeting".to_string()],
-            active_concepts_and_arousal: "greeting: 0.7".to_string(),
-            recalled_history: "none".to_string(),
-            deliberation_contributors: vec!["curiosity".to_string()],
-            available_actions: default_available_actions(),
-        }
-    }
-
-    #[test]
-    fn isolated_cognition_uses_only_the_explicit_snapshot() {
-        let input = CognitionComponentInput {
-            origin: ComponentInputOrigin::Captured {
-                source_event_ids: vec!["event-1".to_string()],
-            },
-            snapshot: isolated_cognition_snapshot(),
-        };
-
-        let output = execute_isolated_cognition_experiment(input)
-            .expect("complete snapshot must run without production capabilities");
-
-        assert!(output
-            .context
-            .context
-            .contains("<time_context>\ncurrent_time=2026-09-12 10:00:00"));
-        assert!(output
-            .context
-            .context
-            .contains("<symbolized_input>\na greeting"));
-        assert_eq!(output.context.action_context.latest_input, "hello");
-        assert_eq!(output.context.deliberation_contributors, vec!["curiosity"]);
-    }
-
-    #[test]
-    fn isolated_cognition_and_runtime_composition_share_one_context_composer() {
-        let snapshot = isolated_cognition_snapshot();
-        let runtime_composed = compose_cognition_decision_context(snapshot.clone())
-            .expect("runtime snapshot composition must be valid");
-        let experiment_composed = execute_isolated_cognition_experiment(CognitionComponentInput {
-            origin: ComponentInputOrigin::Synthetic {
-                description: "captured runtime-shaped cognition inputs".to_string(),
-            },
-            snapshot,
-        })
-        .expect("experiment must call the shared context composer");
-
-        assert_eq!(experiment_composed.context, runtime_composed);
-    }
-
-    #[test]
-    fn isolated_cognition_rejects_missing_fixed_snapshot_data() {
-        let mut snapshot = isolated_cognition_snapshot();
-        snapshot.fixed_time_context.clear();
-
-        let error = execute_isolated_cognition_experiment(CognitionComponentInput {
-            origin: ComponentInputOrigin::Synthetic {
-                description: "missing clock fixture".to_string(),
-            },
-            snapshot,
-        })
-        .expect_err("missing fixed-time snapshot must fail");
-
-        assert_eq!(
-            error,
-            "cognition snapshot fixed_time_context must not be empty"
-        );
-    }
-
-    #[tokio::test]
-    async fn isolated_action_uses_shared_dispatch_and_prior_result_sequencing() {
-        let selected = vec![
-            perform_task_action("inspect captured state"),
-            perform_task_action("summarize captured state"),
-        ];
-        let input = ActionComponentInput {
-            origin: ComponentInputOrigin::Edited {
-                source_record_id: "action-record-1".to_string(),
-                description: "fixture-only action experiment".to_string(),
-            },
-            available_actions: default_available_actions(),
-            selected_actions: selected,
-            action_context: action_execution_context(),
-            fixture_effects: vec![
-                ActionEffectFixture {
-                    action_index: 0,
-                    action_name: "perform_task".to_string(),
-                    expected_rendered_input: None,
-                    output: Some("first fixture result".to_string()),
-                    error: None,
-                },
-                ActionEffectFixture {
-                    action_index: 1,
-                    action_name: "perform_task".to_string(),
-                    expected_rendered_input: Some("first fixture result".to_string()),
-                    output: Some("second fixture result".to_string()),
-                    error: None,
-                },
-            ],
-        };
-
-        let output = execute_isolated_action_experiment(input)
-            .await
-            .expect("matching fixture must run without an executor");
-
-        assert_eq!(output.action_results.len(), 2);
-        assert_eq!(output.action_results[0].output, "first fixture result");
-        assert_eq!(output.action_results[1].output, "second fixture result");
-    }
-
-    #[tokio::test]
-    async fn isolated_action_rejects_missing_fixture_without_fallback() {
-        let error = execute_isolated_action_experiment(ActionComponentInput {
-            origin: ComponentInputOrigin::Synthetic {
-                description: "missing fixture".to_string(),
-            },
-            available_actions: default_available_actions(),
-            selected_actions: vec![ExecutableAction {
-                name: "user_reply".to_string(),
-                payload: ExecutableActionPayload::UserReply(FocusPragmaticIntent {
-                    operation: FocusOperation::Add,
-                    motive: PragmaticMotive::Play,
-                    target: "greeting".to_string(),
-                }),
-            }],
-            action_context: action_execution_context(),
-            fixture_effects: Vec::new(),
-        })
-        .await
-        .expect_err("a missing fixture must not invoke a real executor");
-
-        assert!(error.contains("requires one fixture per selected action"));
-    }
-
-    struct StaticLlm {
-        response: Result<String, String>,
-        requests: Arc<Mutex<Vec<LlmRequest>>>,
-    }
-
-    #[async_trait]
-    impl LlmAdapter for StaticLlm {
-        async fn respond(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
-            self.requests.lock().expect("lock").push(request);
-            match &self.response {
-                Ok(text) => Ok(LlmResponse {
-                    text: text.clone(),
-                    raw: json!({}),
-                    tool_calls: Vec::new(),
-                    provider_calls: Vec::new(),
-                    usage: None,
-                    usage_stat_id: None,
-                }),
-                Err(err) => Err(LlmError::new(err.clone())),
-            }
-        }
-    }
-
-    struct ProviderObservedLlm;
-
-    #[async_trait]
-    impl LlmAdapter for ProviderObservedLlm {
-        async fn respond(&self, _request: LlmRequest) -> Result<LlmResponse, LlmError> {
-            Ok(LlmResponse {
-                text: r#"{"actions":[],"intent_scores":[]}"#.to_string(),
-                raw: json!({}),
-                tool_calls: Vec::new(),
-                provider_calls: vec![
-                    LlmProviderCall {
-                        ordinal: 1,
-                        provider_response_id: Some("response-1".to_string()),
-                        elapsed_ms: 3,
-                        usage: Some(LlmUsage {
-                            input_tokens: Some(10),
-                            output_tokens: Some(2),
-                            total_tokens: Some(12),
-                            reasoning_tokens: None,
-                            cached_input_tokens: None,
-                        }),
-                        usage_stat_id: Some("response-1".to_string()),
-                        error: None,
-                    },
-                    LlmProviderCall {
-                        ordinal: 2,
-                        provider_response_id: Some("response-2".to_string()),
-                        elapsed_ms: 5,
-                        usage: Some(LlmUsage {
-                            input_tokens: Some(4),
-                            output_tokens: Some(6),
-                            total_tokens: Some(10),
-                            reasoning_tokens: None,
-                            cached_input_tokens: None,
-                        }),
-                        usage_stat_id: Some("response-2".to_string()),
-                        error: None,
-                    },
-                ],
-                usage: Some(LlmUsage {
-                    input_tokens: Some(14),
-                    output_tokens: Some(8),
-                    total_tokens: Some(22),
-                    reasoning_tokens: None,
-                    cached_input_tokens: None,
-                }),
-                usage_stat_id: Some("response-2".to_string()),
-            })
-        }
-    }
-
-    struct FailingExecutor;
-
-    #[async_trait]
-    impl ActionExecutor for FailingExecutor {
-        async fn inspect(
-            &self,
-            _input: &str,
-        ) -> Result<ActionExecutorOutput, ActionExecutionError> {
-            Err(ActionExecutionError {
-                message: "boom".to_string(),
-            })
-        }
-
-        async fn commit(&self, _input: &str) -> Result<ActionExecutorOutput, ActionExecutionError> {
-            Err(ActionExecutionError {
-                message: "boom".to_string(),
-            })
-        }
-    }
-
-    struct EchoExecutor;
-
-    #[async_trait]
-    impl ActionExecutor for EchoExecutor {
-        async fn inspect(&self, input: &str) -> Result<ActionExecutorOutput, ActionExecutionError> {
-            Ok(ActionExecutorOutput {
-                output: json!({ "input": input }).to_string(),
-                llm_usage: None,
-            })
-        }
-
-        async fn commit(&self, input: &str) -> Result<ActionExecutorOutput, ActionExecutionError> {
-            Ok(ActionExecutorOutput {
-                output: format!("executed: {}", input),
-                llm_usage: None,
-            })
-        }
-    }
-
-    struct StaticCognition {
-        context: Result<DecisionContext, String>,
-        seen_event_count: Arc<Mutex<Vec<usize>>>,
-    }
-
-    #[async_trait]
-    impl CognitionComponent for StaticCognition {
-        async fn build_decision_context(
-            &self,
-            input: &ThoughtProcessInput,
-        ) -> Result<CognitionRunResult, String> {
-            self.seen_event_count
-                .lock()
-                .expect("lock")
-                .push(input.events.len());
-            self.context.clone().map(|context| CognitionRunResult {
-                context,
-                timings: vec![component_timing("cognition:test", 1, true)],
-            })
-        }
-    }
-
-    struct StaticContributor {
-        output: Result<DeliberationContributorResult, String>,
-        seen_contexts: Arc<Mutex<Vec<String>>>,
-    }
-
-    #[async_trait]
-    impl DeliberationContributor for StaticContributor {
-        fn source(&self) -> &str {
-            "curiosity"
-        }
-
-        async fn contribute(
-            &self,
-            context: &DecisionContext,
-        ) -> Result<DeliberationContributorResult, String> {
-            self.seen_contexts
-                .lock()
-                .expect("lock")
-                .push(context.context.clone());
-            self.output.clone()
-        }
-    }
-
-    fn decision_context() -> DecisionContext {
-        DecisionContext {
-            context: "The user greeted Tsuki.".to_string(),
-            available_actions: default_available_actions(),
-            deliberation_contributors: vec!["curiosity".to_string()],
-            action_context: action_execution_context(),
-        }
-    }
-
-    fn action_execution_context() -> ActionExecutionContext {
-        ActionExecutionContext {
-            recent_event_history: "ts | role | message\n2026-05-17 12:00:00 | user | hi"
-                .to_string(),
-            recalled_history: "none".to_string(),
-            latest_input: "hi".to_string(),
-        }
-    }
-
-    fn empty_contributions() -> DeliberationContributions {
-        DeliberationContributions::default()
-    }
-
-    fn component_test_config(limit: u32) -> ComponentExecutionConfig {
-        ComponentExecutionConfig {
-            adapter: ComponentAdapterConfig::ResponseApi {
-                model: "test-model".to_string(),
-                instructions: "test instructions".to_string(),
-                temperature: None,
-                max_output_tokens: None,
-            },
-            authorization: ComponentExecutionAuthorization::Experiment {
-                paid_call_budget: PaidCallBudget {
-                    unit: PaidCallBudgetUnit::LlmAdapterCall,
-                    limit,
-                    consumed: 0,
-                },
-            },
-        }
-    }
-
-    fn component_experiment_fixture_config(path: &std::path::Path) -> ComponentExperimentConfig {
-        ComponentExperimentConfig {
-            adapter: ExperimentAdapterConfig::Fixture {
-                fixture_path: path.display().to_string(),
-            },
-            adapter_invocation_limit: AdapterInvocationLimit { limit: 1 },
-        }
-    }
-
-    fn temporary_component_path(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "tsuki-component-workbench-{}-{}.json",
-            name,
-            Uuid::new_v4()
-        ))
-    }
-
-    #[tokio::test]
-    async fn saved_synthetic_decision_input_runs_with_explicit_fixture_and_zero_actions() {
-        let input_path = temporary_component_path("input");
-        let fixture_path = temporary_component_path("fixture");
-        let input = DecisionComponentInput {
-            origin: ComponentInputOrigin::Synthetic {
-                description: "offline zero-action experiment".to_string(),
-            },
-            context: decision_context(),
-            contributions: empty_contributions(),
-        };
-        std::fs::write(
-            &input_path,
-            serde_json::to_vec(&input).expect("input must serialize"),
-        )
-        .expect("must write saved input");
-        std::fs::write(
-            &fixture_path,
-            json!({
-                "text": r#"{"actions":[],"intent_scores":[]}"#,
-                "usage": {
-                    "input_tokens": 13,
-                    "output_tokens": 4,
-                    "total_tokens": 17,
-                    "reasoning_tokens": null,
-                    "cached_input_tokens": null
-                }
-            })
-            .to_string(),
-        )
-        .expect("must write fixture");
-
-        let loaded = load_decision_component_input(&input_path).expect("must load saved input");
-        let execution = execute_saved_decision_component(
-            loaded,
-            ComponentExecutionConfig {
-                adapter: ComponentAdapterConfig::Fixture {
-                    fixture_path: fixture_path.display().to_string(),
-                },
-                authorization: ComponentExecutionAuthorization::Experiment {
-                    paid_call_budget: PaidCallBudget {
-                        unit: PaidCallBudgetUnit::LlmAdapterCall,
-                        limit: 0,
-                        consumed: 0,
-                    },
-                },
-            },
-        )
-        .await;
-
-        assert_eq!(execution.state, ComponentExecutionState::Completed);
-        assert_eq!(
-            execution.output.expect("typed output").value.actions.len(),
-            0
-        );
-        assert_eq!(execution.calls.len(), 1);
-        assert_eq!(execution.calls[0].paid_units, 0);
-        assert!(matches!(
-            &execution.calls[0].usage,
-            ComponentCallUsage::Reported {
-                total_tokens: Some(17),
-                ..
-            }
-        ));
-        let _ = std::fs::remove_file(input_path);
-        let _ = std::fs::remove_file(fixture_path);
-    }
-
-    #[test]
-    fn inspection_renders_saved_input_without_invoking_an_adapter() {
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let unused_adapter = StaticLlm {
-            response: Ok("must not be called".to_string()),
-            requests: requests.clone(),
-        };
-        let input = DecisionComponentInput {
-            origin: ComponentInputOrigin::Imported {
-                source_record_id: "record-1".to_string(),
-            },
-            context: decision_context(),
-            contributions: empty_contributions(),
-        };
-
-        let inspection = inspect_decision_component(input);
-
-        assert!(inspection
-            .rendered_prompt
-            .contains("The user greeted Tsuki."));
-        assert!(requests.lock().expect("lock").is_empty());
-        drop(unused_adapter);
-    }
-
-    #[tokio::test]
-    async fn exhausted_budget_stops_before_adapter_call() {
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let execution = execute_decision_component(
-            DecisionComponentInput {
-                origin: ComponentInputOrigin::Synthetic {
-                    description: "zero budget".to_string(),
-                },
-                context: decision_context(),
-                contributions: empty_contributions(),
-            },
-            component_test_config(0),
-            Arc::new(StaticLlm {
-                response: Ok(r#"{"actions":[],"intent_scores":[]}"#.to_string()),
-                requests: requests.clone(),
-            }),
-        )
-        .await;
-
-        assert_eq!(execution.state, ComponentExecutionState::BudgetStopped);
-        assert!(execution.calls.is_empty());
-        assert!(requests.lock().expect("lock").is_empty());
-        assert_eq!(
-            execution.budget.expect("budget status").remaining,
-            0,
-            "an exhausted budget must remain exhausted without a call"
-        );
-    }
-
-    #[tokio::test]
-    async fn component_observation_preserves_provider_calls_without_spending_extra_budget() {
-        let execution = execute_decision_component(
-            DecisionComponentInput {
-                origin: ComponentInputOrigin::Synthetic {
-                    description: "provider call observation".to_string(),
-                },
-                context: decision_context(),
-                contributions: empty_contributions(),
-            },
-            component_test_config(1),
-            Arc::new(ProviderObservedLlm),
-        )
-        .await;
-
-        assert_eq!(execution.state, ComponentExecutionState::Completed);
-        assert_eq!(execution.calls.len(), 1);
-        assert_eq!(execution.calls[0].paid_units, 1);
-        assert_eq!(execution.calls[0].provider_calls.len(), 2);
-        assert_eq!(execution.calls[0].provider_calls[0].ordinal, 1);
-        assert_eq!(execution.calls[0].provider_calls[1].ordinal, 2);
-        assert_eq!(execution.budget.expect("budget status").consumed, 1);
-    }
-
-    #[tokio::test]
-    async fn missing_fixture_fails_without_provider_fallback() {
-        let fixture_path = temporary_component_path("missing-fixture");
-        let execution = execute_saved_decision_component(
-            DecisionComponentInput {
-                origin: ComponentInputOrigin::Imported {
-                    source_record_id: "record-1".to_string(),
-                },
-                context: decision_context(),
-                contributions: empty_contributions(),
-            },
-            ComponentExecutionConfig {
-                adapter: ComponentAdapterConfig::Fixture {
-                    fixture_path: fixture_path.display().to_string(),
-                },
-                authorization: ComponentExecutionAuthorization::Experiment {
-                    paid_call_budget: PaidCallBudget {
-                        unit: PaidCallBudgetUnit::LlmAdapterCall,
-                        limit: 0,
-                        consumed: 0,
-                    },
-                },
-            },
-        )
-        .await;
-
-        assert_eq!(execution.state, ComponentExecutionState::Failed);
-        assert!(execution.calls.is_empty());
-        assert!(matches!(
-            execution.error,
-            Some(ComponentExecutionFailure::Fixture { .. })
-        ));
-    }
-
-    #[tokio::test]
-    async fn individual_contributor_runs_without_batch_selection() {
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let execution = execute_contributor_component(
-            ContributorComponentInput {
-                origin: ComponentInputOrigin::Edited {
-                    source_record_id: "record-1".to_string(),
-                    description: "run only curiosity".to_string(),
-                },
-                contributor_name: "curiosity".to_string(),
-                context: decision_context(),
-                context_template: "Context: {{decision_context}}\nActions: {{available_actions}}"
-                    .to_string(),
-            },
-            component_test_config(1),
-            Arc::new(StaticLlm {
-                response: Ok("operation=add; motive=play; target=moon".to_string()),
-                requests: requests.clone(),
-            }),
-        )
-        .await;
-
-        let output = execution.output.expect("contributor output").value;
-        assert_eq!(execution.state, ComponentExecutionState::Completed);
-        assert_eq!(output.contributions.intent_candidates.len(), 1);
-        assert_eq!(
-            output.contributions.intent_candidates[0].source,
-            "curiosity"
-        );
-        assert_eq!(
-            execution.budget.expect("budget status"),
-            PaidCallBudgetStatus {
-                unit: PaidCallBudgetUnit::LlmAdapterCall,
-                limit: 1,
-                consumed: 1,
-                remaining: 0,
-            }
-        );
-        assert_eq!(requests.lock().expect("lock").len(), 1);
-    }
-
-    fn user_reply_action(target: &str) -> ExecutableAction {
-        ExecutableAction {
-            name: "user_reply".to_string(),
-            payload: ExecutableActionPayload::UserReply(FocusPragmaticIntent {
-                operation: FocusOperation::Add,
-                motive: PragmaticMotive::Affiliation,
-                target: target.to_string(),
-            }),
-        }
-    }
-
-    fn perform_task_action(task: &str) -> ExecutableAction {
-        ExecutableAction {
-            name: "perform_task".to_string(),
-            payload: ExecutableActionPayload::PerformTask(PerformTaskPayload {
-                task: task.to_string(),
-            }),
-        }
-    }
-
-    #[tokio::test]
-    async fn decision_rejects_invalid_json_without_actions() {
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let service = DecisionService::new(Arc::new(StaticLlm {
-            response: Ok("decision=respond reason=test".to_string()),
-            requests,
-        }));
-
-        let err = service
-            .decide(&decision_context(), &empty_contributions())
-            .await
-            .expect_err("must reject non-json");
-
-        assert!(matches!(err, DecisionError::InvalidJson(_)));
-    }
-
-    #[tokio::test]
-    async fn decision_rejects_action_not_in_available_actions() {
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let service = DecisionService::new(Arc::new(StaticLlm {
-            response: Ok(
-                r#"{"actions":[{"name":"shell_exec","payload":{"task":"date"}}],"intent_scores":[]}"#
-                    .to_string(),
-            ),
-            requests,
-        }));
-
-        let err = service
-            .decide(&decision_context(), &empty_contributions())
-            .await
-            .expect_err("must reject unavailable action");
-
-        assert_eq!(
-            err,
-            DecisionError::UnavailableAction("shell_exec".to_string())
-        );
-    }
-
-    #[tokio::test]
-    async fn decision_rejects_legacy_action_input_field() {
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let service = DecisionService::new(Arc::new(StaticLlm {
-            response: Ok(
-                r#"{"actions":[{"name":"user_reply","input":"hi"}],"intent_scores":[]}"#
-                    .to_string(),
-            ),
-            requests,
-        }));
-
-        let err = service
-            .decide(&decision_context(), &empty_contributions())
-            .await
-            .expect_err("legacy input must be rejected");
-
-        assert!(matches!(err, DecisionError::InvalidJson(_)));
-    }
-
-    #[tokio::test]
-    async fn decision_renders_context_and_available_actions_for_llm() {
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let service = DecisionService::new(Arc::new(StaticLlm {
-            response: Ok(
-                r#"{"actions":[{"name":"user_reply","payload":{"source":"curiosity"}}],"intent_scores":[{"source":"curiosity","relevance":5,"specificity":5,"conversational_fit":5,"grounding":1}]}"#.to_string(),
-            ),
-            requests: requests.clone(),
-        }));
-
-        let output = service
-            .decide(
-                &decision_context(),
-                &DeliberationContributions {
-                    intent_candidates: vec![IntentCandidate {
-                        source: "curiosity".to_string(),
-                        text: "operation=add; motive=epistemic; target=greeting".to_string(),
-                    }],
-                    constraints: vec!["do not execute external tasks".to_string()],
-                },
-            )
-            .await
-            .expect("must decide");
-
-        assert_eq!(output.actions[0].name, "user_reply");
-        let requests = requests.lock().expect("lock");
-        assert_eq!(requests.len(), 1);
-        assert!(requests[0].input.contains("The user greeted Tsuki."));
-        assert!(requests[0]
-            .input
-            .contains("curiosity: operation=add; motive=epistemic"));
-        assert!(requests[0].input.contains("do not execute external tasks"));
-        assert!(requests[0].input.contains("name: user_reply"));
-        assert!(requests[0].input.contains("name: perform_task"));
-    }
-
-    #[tokio::test]
-    async fn action_execution_emits_user_reply_event() {
-        let emitted = Arc::new(Mutex::new(Vec::<Event>::new()));
-        let emitted_for_executor = emitted.clone();
-        let service = ActionExecutionService::with_user_reply(
-            Arc::new(move |event| {
-                emitted_for_executor.lock().expect("lock").push(event);
-            }),
-            Arc::new(StaticLlm {
-                response: Ok("hello surface".to_string()),
-                requests: Arc::new(Mutex::new(Vec::new())),
-            }),
-        );
-
-        let results = service
-            .execute(
-                &default_available_actions(),
-                &[user_reply_action("greeting")],
-                &action_execution_context(),
-                ThoughtProcessRunMode::Commit,
-                None,
-                "test-run",
-            )
-            .await;
-
-        assert_eq!(results.len(), 1);
-        assert!(results[0].ok);
-        let emitted = emitted.lock().expect("lock");
-        assert_eq!(emitted.len(), 2);
-        assert_eq!(emitted[0].source, "assistant");
-        assert_eq!(emitted[0].payload["text"], "hello surface");
-        assert!(emitted[0].meta.tags.iter().any(|tag| tag == "response"));
-        assert_eq!(emitted[1].source, "action_execution");
-        assert_eq!(emitted[1].payload["action"], "user_reply");
-        assert_eq!(emitted[1].payload["ok"], true);
-        assert!(emitted[1]
-            .meta
-            .tags
-            .iter()
-            .any(|tag| tag == "action.result"));
-    }
-
-    #[tokio::test]
-    async fn action_execution_rejects_unavailable_action() {
-        let service = ActionExecutionService::new(HashMap::new());
-
-        let results = service
-            .execute(
-                &default_available_actions(),
-                &[ExecutableAction {
-                    name: "shell_exec".to_string(),
-                    payload: ExecutableActionPayload::PerformTask(PerformTaskPayload {
-                        task: "inspect logs".to_string(),
-                    }),
-                }],
-                &action_execution_context(),
-                ThoughtProcessRunMode::Commit,
-                None,
-                "test-run",
-            )
-            .await;
-
-        assert_eq!(results.len(), 1);
-        assert!(!results[0].ok);
-        assert_eq!(
-            results[0].error.as_deref(),
-            Some("unavailable action: shell_exec")
-        );
-    }
-
-    #[tokio::test]
-    async fn action_execution_reports_missing_executor_for_available_action() {
-        let service = ActionExecutionService::new(HashMap::new());
-
-        let results = service
-            .execute(
-                &default_available_actions(),
-                &[perform_task_action("inspect logs")],
-                &action_execution_context(),
-                ThoughtProcessRunMode::Commit,
-                None,
-                "test-run",
-            )
-            .await;
-
-        assert_eq!(results.len(), 1);
-        assert!(!results[0].ok);
-        assert_eq!(
-            results[0].error.as_deref(),
-            Some("missing executor for action: perform_task")
-        );
-    }
-
-    #[tokio::test]
-    async fn action_execution_delegates_perform_task_to_executor() {
-        let mut executors = HashMap::<String, Arc<dyn ActionExecutor>>::new();
-        executors.insert("perform_task".to_string(), Arc::new(EchoExecutor));
-        let service = ActionExecutionService::new(executors);
-
-        let results = service
-            .execute(
-                &default_available_actions(),
-                &[perform_task_action("inspect logs")],
-                &action_execution_context(),
-                ThoughtProcessRunMode::Commit,
-                None,
-                "test-run",
-            )
-            .await;
-
-        assert_eq!(results.len(), 1);
-        assert!(results[0].ok);
-        assert!(results[0].output.contains("inspect logs"));
-        assert!(results[0].output.contains("\"latest_input\":\"hi\""));
-    }
-
-    #[tokio::test]
-    async fn action_execution_emits_component_observation_when_requested() {
-        let emitted = Arc::new(Mutex::new(Vec::<Event>::new()));
-        let emitted_for_observation = emitted.clone();
-        let emit_observation: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |event| {
-            emitted_for_observation.lock().expect("lock").push(event);
-        });
-        let mut executors = HashMap::<String, Arc<dyn ActionExecutor>>::new();
-        executors.insert("perform_task".to_string(), Arc::new(EchoExecutor));
-        let service = ActionExecutionService::new(executors);
-
-        let results = service
-            .execute(
-                &default_available_actions(),
-                &[perform_task_action("inspect logs")],
-                &action_execution_context(),
-                ThoughtProcessRunMode::Commit,
-                Some(&emit_observation),
-                "run-1",
-            )
-            .await;
-
-        assert_eq!(results.len(), 1);
-        let emitted = emitted.lock().expect("lock");
-        assert_eq!(emitted.len(), 1);
-        let event = &emitted[0];
-        assert_eq!(event.source, "thought_process");
-        assert_eq!(event.modality, "state");
-        assert_eq!(event.payload["run_id"], "run-1");
-        assert_eq!(event.payload["component"], "action_execution:perform_task");
-        assert!(event.payload["output"]["output"]
-            .as_str()
-            .expect("output string")
-            .contains("inspect logs"));
-        assert!(event.payload.get("stage").is_none());
-        assert!(event.payload.get("ok").is_none());
-        assert!(event.payload.get("error").is_none());
-        assert!(event.meta.tags.iter().any(|tag| tag == "debug"));
-        assert!(event.meta.tags.iter().any(|tag| tag == "thought_process"));
-    }
-
-    #[tokio::test]
-    async fn action_execution_reports_executor_failure() {
-        let mut executors = HashMap::<String, Arc<dyn ActionExecutor>>::new();
-        executors.insert("user_reply".to_string(), Arc::new(FailingExecutor));
-        let service = ActionExecutionService::new(executors);
-
-        let results = service
-            .execute(
-                &default_available_actions(),
-                &[user_reply_action("greeting")],
-                &action_execution_context(),
-                ThoughtProcessRunMode::Commit,
-                None,
-                "test-run",
-            )
-            .await;
-
-        assert_eq!(results.len(), 1);
-        assert!(!results[0].ok);
-        assert_eq!(results[0].error.as_deref(), Some("boom"));
-    }
-
-    #[tokio::test]
-    async fn action_execution_dry_run_realizes_user_reply_without_emitting() {
-        let emitted = Arc::new(Mutex::new(Vec::<Event>::new()));
-        let emitted_for_executor = emitted.clone();
-        let reply_requests = Arc::new(Mutex::new(Vec::new()));
-        let service = ActionExecutionService::with_user_reply(
-            Arc::new(move |event| {
-                emitted_for_executor.lock().expect("lock").push(event);
-            }),
-            Arc::new(StaticLlm {
-                response: Ok("hello surface".to_string()),
-                requests: reply_requests.clone(),
-            }),
-        );
-
-        let results = service
-            .execute(
-                &default_available_actions(),
-                &[user_reply_action("affiliation")],
-                &action_execution_context(),
-                ThoughtProcessRunMode::DryRun,
-                None,
-                "test-run",
-            )
-            .await;
-
-        assert_eq!(results.len(), 1);
-        assert!(results[0].ok);
-        assert_eq!(results[0].output, "hello surface");
-        assert!(emitted.lock().expect("lock").is_empty());
-        let reply_requests = reply_requests.lock().expect("lock");
-        assert_eq!(reply_requests.len(), 1);
-        assert!(reply_requests[0].input.contains("\"recent_event_history\""));
-        assert!(reply_requests[0].input.contains("\"latest_input\":\"hi\""));
-        assert!(reply_requests[0].input.contains("\"intent\""));
-        assert!(reply_requests[0]
-            .input
-            .contains("\"prior_action_results\":[]"));
-    }
-
-    #[tokio::test]
-    async fn action_execution_dry_run_inspects_perform_task_without_calling_llm() {
-        let task_requests = Arc::new(Mutex::new(Vec::new()));
-        let mut executors = HashMap::<String, Arc<dyn ActionExecutor>>::new();
-        executors.insert(
-            "perform_task".to_string(),
-            Arc::new(PerformTaskExecutor::new(Arc::new(StaticLlm {
-                response: Ok("done".to_string()),
-                requests: task_requests.clone(),
-            }))),
-        );
-        let service = ActionExecutionService::new(executors);
-
-        let results = service
-            .execute(
-                &default_available_actions(),
-                &[perform_task_action("inspect logs")],
-                &action_execution_context(),
-                ThoughtProcessRunMode::DryRun,
-                None,
-                "test-run",
-            )
-            .await;
-
-        assert_eq!(results.len(), 1);
-        assert!(results[0].ok);
-        assert!(results[0].output.contains("llm_mediated_task"));
-        assert!(results[0].output.contains("tools_available_in_commit"));
-        assert!(results[0]
-            .output
-            .contains("\\\"latest_input\\\":\\\"hi\\\""));
-        assert!(task_requests.lock().expect("lock").is_empty());
-    }
-
-    #[tokio::test]
-    async fn action_execution_passes_prior_results_to_later_user_reply() {
-        let emitted = Arc::new(Mutex::new(Vec::<Event>::new()));
-        let emitted_for_reply = emitted.clone();
-        let reply_requests = Arc::new(Mutex::new(Vec::new()));
-        let mut executors = HashMap::<String, Arc<dyn ActionExecutor>>::new();
-        executors.insert("perform_task".to_string(), Arc::new(EchoExecutor));
-        executors.insert(
-            "user_reply".to_string(),
-            Arc::new(UserReplyExecutor::new(
-                Arc::new(move |event| {
-                    emitted_for_reply.lock().expect("lock").push(event);
-                }),
-                Arc::new(StaticLlm {
-                    response: Ok("task result surfaced".to_string()),
-                    requests: reply_requests.clone(),
-                }),
-            )),
-        );
-        let service = ActionExecutionService::new(executors);
-
-        let results = service
-            .execute(
-                &default_available_actions(),
-                &[
-                    perform_task_action("inspect logs"),
-                    user_reply_action("report task result"),
-                ],
-                &action_execution_context(),
-                ThoughtProcessRunMode::Commit,
-                None,
-                "test-run",
-            )
-            .await;
-
-        assert_eq!(results.len(), 2);
-        assert!(results.iter().all(|result| result.ok));
-        let reply_requests = reply_requests.lock().expect("lock");
-        assert_eq!(reply_requests.len(), 1);
-        assert!(reply_requests[0].input.contains("\"prior_action_results\""));
-        assert!(reply_requests[0]
-            .input
-            .contains("\"name\":\"perform_task\""));
-        assert!(reply_requests[0].input.contains("executed:"));
-        let emitted = emitted.lock().expect("lock");
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(emitted[0].source, "assistant");
-        assert_eq!(emitted[0].payload["text"], "task result surfaced");
-    }
-
-    #[tokio::test]
-    async fn thought_process_runs_cognition_decision_and_execution() {
-        let seen_event_count = Arc::new(Mutex::new(Vec::new()));
-        let expected_context = decision_context();
-        let cognition = Arc::new(StaticCognition {
-            context: Ok(expected_context.clone()),
-            seen_event_count: seen_event_count.clone(),
-        });
-        let decision_requests = Arc::new(Mutex::new(Vec::new()));
-        let decision_configuration = ComponentExecutionConfig {
-            adapter: ComponentAdapterConfig::Runtime {
-                model: Some("decision-model".to_string()),
-                temperature: Some(0.25),
-                max_output_tokens: Some(256),
-            },
-            authorization: ComponentExecutionAuthorization::Runtime,
-        };
-        let decision = DecisionService::with_execution_config(
-            Arc::new(StaticLlm {
-                response: Ok(
-                    r#"{"actions":[{"name":"user_reply","payload":{"source":"curiosity"}}],"intent_scores":[{"source":"curiosity","relevance":5,"specificity":5,"conversational_fit":5,"grounding":1}]}"#
-                        .to_string(),
-                ),
-                requests: decision_requests,
-            }),
-            decision_configuration.clone(),
-        );
-        let emitted = Arc::new(Mutex::new(Vec::<Event>::new()));
-        let emitted_for_executor = emitted.clone();
-        let actions = ActionExecutionService::with_user_reply(
-            Arc::new(move |event| {
-                emitted_for_executor.lock().expect("lock").push(event);
-            }),
-            Arc::new(StaticLlm {
-                response: Ok("hi surface".to_string()),
-                requests: Arc::new(Mutex::new(Vec::new())),
-            }),
-        );
-        let contributor_contexts = Arc::new(Mutex::new(Vec::new()));
-        let contributor_configuration = ComponentExecutionConfig {
-            adapter: ComponentAdapterConfig::Runtime {
-                model: Some("contributor-model".to_string()),
-                temperature: None,
-                max_output_tokens: Some(128),
-            },
-            authorization: ComponentExecutionAuthorization::Runtime,
-        };
-        let contributor_input = ContributorComponentInput {
-            origin: ComponentInputOrigin::Runtime,
-            contributor_name: "curiosity".to_string(),
-            context: expected_context.clone(),
-            context_template: "Context={{decision_context}} Actions={{available_actions}}"
-                .to_string(),
-        };
-        let contributor_prompt = render_contributor_input(
-            &contributor_input.context_template,
-            &contributor_input.context,
-        );
-        let contributor = Arc::new(StaticContributor {
-            output: Ok(DeliberationContributorResult {
-                contributions: DeliberationContributions {
-                    intent_candidates: vec![IntentCandidate {
-                        source: "curiosity".to_string(),
-                        text: "operation=add; motive=affiliation; target=greeting".to_string(),
-                    }],
-                    constraints: Vec::new(),
-                },
-                trace: Some(ComponentTrace {
-                    source: "curiosity".to_string(),
-                    payload: json!({"prompt": "rendered"}),
-                }),
-                llm_usage: None,
-                input: Some(contributor_input.clone()),
-                rendered_prompt: Some(contributor_prompt.clone()),
-                configuration: Some(contributor_configuration.clone()),
-            }),
-            seen_contexts: contributor_contexts.clone(),
-        });
-        let observations = Arc::new(Mutex::new(Vec::<Event>::new()));
-        let observations_for_emitter = observations.clone();
-        let service = ThoughtProcessService::new(cognition, vec![contributor], decision, actions)
-            .with_component_event_emitter(Arc::new(move |event| {
-                observations_for_emitter.lock().expect("lock").push(event);
-            }));
-        let input = ThoughtProcessInput {
-            events: vec![crate::event::contracts::input_text("user", "message", "hi")],
-        };
-
-        let result = service.run(&input).await.expect("must run thought process");
-
-        assert_eq!(*seen_event_count.lock().expect("lock"), vec![1]);
-        assert_eq!(result.decision_output.intent_scores.len(), 1);
-        assert_eq!(result.deliberation_contributions.intent_candidates.len(), 1);
-        assert_eq!(
-            *contributor_contexts.lock().expect("lock"),
-            vec!["The user greeted Tsuki.".to_string()]
-        );
-        assert_eq!(result.action_results.len(), 1);
-        assert!(result.action_results[0].ok);
-        assert_eq!(result.trace.deliberation.len(), 1);
-        assert_eq!(result.trace.deliberation[0].source, "curiosity");
-        assert!(result
-            .trace
-            .timings
-            .iter()
-            .any(|timing| timing.component_key == "cognition:test"));
-        assert_eq!(emitted.lock().expect("lock").len(), 2);
-
-        let observations = observations.lock().expect("lock");
-        let contributor_observation = observations
-            .iter()
-            .find(|event| event.payload["component"] == "deliberation:curiosity")
-            .expect("contributor observation");
-        assert_eq!(
-            serde_json::from_value::<ContributorComponentInput>(
-                contributor_observation.payload["input"].clone()
-            )
-            .expect("typed contributor input"),
-            contributor_input
-        );
-        assert_eq!(
-            contributor_observation.payload["rendered_prompt"],
-            contributor_prompt
-        );
-        assert_eq!(
-            contributor_observation.payload["model"],
-            "contributor-model"
-        );
-        assert_eq!(
-            contributor_observation.payload["settings"],
-            serde_json::to_value(contributor_configuration).expect("contributor settings")
-        );
-
-        let decision_observation = observations
-            .iter()
-            .find(|event| event.payload["component"] == "decision")
-            .expect("decision observation");
-        let observed_decision_input = serde_json::from_value::<DecisionComponentInput>(
-            decision_observation.payload["input"].clone(),
-        )
-        .expect("typed decision input");
-        assert_eq!(
-            observed_decision_input.origin,
-            ComponentInputOrigin::Runtime
-        );
-        assert_eq!(observed_decision_input.context, expected_context);
-        assert_eq!(
-            decision_observation.payload["rendered_prompt"],
-            render_decision_input(
-                &observed_decision_input.context,
-                &observed_decision_input.contributions
-            )
-        );
-        assert_eq!(decision_observation.payload["model"], "decision-model");
-        assert_eq!(
-            decision_observation.payload["settings"],
-            serde_json::to_value(decision_configuration).expect("decision settings")
-        );
-
-        let action_observation = observations
-            .iter()
-            .find(|event| event.payload["component"] == "action_execution:user_reply")
-            .expect("action observation");
-        serde_json::from_value::<RuntimeActionComponentInput>(
-            action_observation.payload["input"].clone(),
-        )
-        .expect("typed action input");
-    }
-
-    #[tokio::test]
-    async fn thought_process_stops_before_execution_when_decision_fails() {
-        let seen_event_count = Arc::new(Mutex::new(Vec::new()));
-        let cognition = Arc::new(StaticCognition {
-            context: Ok(DecisionContext {
-                deliberation_contributors: Vec::new(),
-                ..decision_context()
-            }),
-            seen_event_count,
-        });
-        let decision = DecisionService::new(Arc::new(StaticLlm {
-            response: Ok("not json".to_string()),
-            requests: Arc::new(Mutex::new(Vec::new())),
-        }));
-        let emitted = Arc::new(Mutex::new(Vec::<Event>::new()));
-        let emitted_for_executor = emitted.clone();
-        let actions = ActionExecutionService::with_user_reply(
-            Arc::new(move |event| {
-                emitted_for_executor.lock().expect("lock").push(event);
-            }),
-            Arc::new(StaticLlm {
-                response: Ok("hi surface".to_string()),
-                requests: Arc::new(Mutex::new(Vec::new())),
-            }),
-        );
-        let service = ThoughtProcessService::new(cognition, Vec::new(), decision, actions);
-        let input = ThoughtProcessInput { events: Vec::new() };
-
-        let err = service
-            .run(&input)
-            .await
-            .expect_err("decision failure must stop process");
-
-        assert!(matches!(
-            err,
-            ThoughtProcessError::Decision(DecisionError::InvalidJson(_))
-        ));
-        assert!(emitted.lock().expect("lock").is_empty());
-    }
-
-    #[tokio::test]
-    async fn thought_process_stops_before_decision_when_contributor_fails() {
-        let cognition = Arc::new(StaticCognition {
-            context: Ok(decision_context()),
-            seen_event_count: Arc::new(Mutex::new(Vec::new())),
-        });
-        let decision_requests = Arc::new(Mutex::new(Vec::new()));
-        let decision = DecisionService::new(Arc::new(StaticLlm {
-            response: Ok(
-                r#"{"actions":[{"name":"user_reply","payload":{"source":"curiosity"}}],"intent_scores":[{"source":"curiosity","relevance":5,"specificity":5,"conversational_fit":5,"grounding":1}]}"#
-                    .to_string(),
-            ),
-            requests: decision_requests.clone(),
-        }));
-        let contributor = Arc::new(StaticContributor {
-            output: Err("cannot contribute".to_string()),
-            seen_contexts: Arc::new(Mutex::new(Vec::new())),
-        });
-        let emitted = Arc::new(Mutex::new(Vec::<Event>::new()));
-        let emitted_for_executor = emitted.clone();
-        let actions = ActionExecutionService::with_user_reply(
-            Arc::new(move |event| {
-                emitted_for_executor.lock().expect("lock").push(event);
-            }),
-            Arc::new(StaticLlm {
-                response: Ok("hi surface".to_string()),
-                requests: Arc::new(Mutex::new(Vec::new())),
-            }),
-        );
-        let service = ThoughtProcessService::new(cognition, vec![contributor], decision, actions);
-        let input = ThoughtProcessInput { events: Vec::new() };
-
-        let err = service
-            .run(&input)
-            .await
-            .expect_err("contributor failure must stop process");
-
-        assert!(matches!(err, ThoughtProcessError::Deliberation(_)));
-        assert!(decision_requests.lock().expect("lock").is_empty());
-        assert!(emitted.lock().expect("lock").is_empty());
-    }
-
-    #[tokio::test]
-    async fn saved_decision_experiment_preserves_origin_and_runs_fixture_without_provider() {
-        let input_path = temporary_component_path("experiment-saved-decision-input");
-        let fixture_path = temporary_component_path("experiment-saved-decision-fixture");
-        let saved_input = DecisionComponentInput {
-            origin: ComponentInputOrigin::Edited {
-                source_record_id: "decision-record-1".to_string(),
-                description: "test saved decision".to_string(),
-            },
-            context: decision_context(),
-            contributions: empty_contributions(),
-        };
-        std::fs::write(
-            &input_path,
-            serde_json::to_vec(&saved_input).expect("saved input must serialize"),
-        )
-        .expect("saved input must be written");
-        std::fs::write(
-            &fixture_path,
-            json!({ "text": r#"{"actions":[],"intent_scores":[]}"# }).to_string(),
-        )
-        .expect("fixture must be written");
-
-        let loaded = load_decision_component_input(&input_path).expect("saved input must load");
-        let inspection =
-            inspect_saved_decision_experiment(loaded.clone()).expect("inspection must validate");
-        assert_eq!(inspection.input.origin, saved_input.origin);
-        assert!(inspection
-            .rendered_prompt
-            .contains("The user greeted Tsuki."));
-        let execution = execute_saved_decision_experiment(
-            loaded,
-            component_experiment_fixture_config(&fixture_path),
-        )
-        .await;
-
-        assert_eq!(execution.state, ComponentExperimentState::Completed);
-        assert_eq!(execution.input.origin, saved_input.origin);
-        assert_eq!(execution.output.expect("decision output").actions.len(), 0);
-        assert_eq!(execution.calls.len(), 1);
-        assert!(execution.calls[0].provider_calls.is_empty());
-        assert!(execution.provider_request_budget.is_none());
-        let _ = std::fs::remove_file(input_path);
-        let _ = std::fs::remove_file(fixture_path);
-    }
-
-    #[tokio::test]
-    async fn individual_contributor_experiment_runs_exactly_the_named_contributor() {
-        let fixture_path = temporary_component_path("experiment-contributor-fixture");
-        std::fs::write(
-            &fixture_path,
-            json!({ "text": "notice playful greeting" }).to_string(),
-        )
-        .expect("fixture must be written");
-        let input = ContributorComponentInput {
-            origin: ComponentInputOrigin::Synthetic {
-                description: "run only curiosity".to_string(),
-            },
-            contributor_name: "curiosity".to_string(),
-            context: DecisionContext {
-                deliberation_contributors: vec!["curiosity".to_string(), "caution".to_string()],
-                ..decision_context()
-            },
-            context_template: "Context: {{decision_context}}".to_string(),
-        };
-        let inspection = inspect_contributor_component(input.clone()).expect("must inspect");
-        assert_eq!(inspection.input.origin, input.origin);
-        let execution = execute_saved_contributor_experiment(
-            input,
-            component_experiment_fixture_config(&fixture_path),
-        )
-        .await;
-
-        assert_eq!(execution.state, ComponentExperimentState::Completed);
-        assert_eq!(execution.component, "deliberation:curiosity");
-        assert_eq!(execution.calls.len(), 1);
-        let output = execution.output.expect("contributor output");
-        assert_eq!(output.contributions.intent_candidates.len(), 1);
-        assert_eq!(
-            output.contributions.intent_candidates[0].source,
-            "curiosity"
-        );
-        assert!(execution.provider_request_budget.is_none());
-        let _ = std::fs::remove_file(fixture_path);
-    }
-}
+#[path = "thought_process_service_tests.rs"]
+mod tests;

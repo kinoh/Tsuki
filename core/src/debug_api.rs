@@ -6,13 +6,14 @@ use crate::{
         ComponentExperimentConfig, ComponentExperimentEnvelope,
     },
     application::thought_process_service::{
-        ContributorComponentInput, ContributorComponentOutput, DecisionComponentInput,
-        DecisionOutput,
+        ActionComponentInput, ActionComponentOutput, CognitionComponentInput,
+        CognitionComponentOutput, ContributorComponentInput, ContributorComponentOutput,
+        DecisionComponentInput, DecisionOutput,
     },
     event::Event,
     execution_store::{
-        CallUsageRecord, CompletionUnknownDisposition, ComponentCallRecord,
-        EventProjectionStateRecord, ExecutionEventReference, ExecutionRecord,
+        CallUsageRecord, ComponentCallRecord, EventProjectionStateRecord, ExecutionEventReference,
+        ExecutionRecord,
     },
 };
 
@@ -64,15 +65,6 @@ pub(crate) struct ProjectionRetryResponse {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct CompletionUnknownResolutionRequest {
-    pub(crate) disposition: CompletionUnknownDisposition,
-    pub(crate) reason: String,
-    #[serde(default)]
-    pub(crate) output: Option<Value>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct ThoughtProcessEventHistoryRequest {
     #[serde(default)]
     pub(crate) input: Option<String>,
@@ -101,6 +93,31 @@ pub(crate) struct DecisionExperimentRunRequest {
 pub(crate) struct ContributorExperimentRunRequest {
     pub(crate) input: ContributorComponentInput,
     pub(crate) configuration: ComponentExperimentConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CognitionExperimentRunRequest {
+    pub(crate) input: CognitionComponentInput,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ActionExecutionExperimentRunRequest {
+    pub(crate) input: ActionComponentInput,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct CognitionExperimentRunResponse {
+    pub(crate) execution: ExecutionRecord,
+    pub(crate) result:
+        ComponentExperimentEnvelope<CognitionComponentInput, CognitionComponentOutput>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ActionExecutionExperimentRunResponse {
+    pub(crate) execution: ExecutionRecord,
+    pub(crate) result: ComponentExperimentEnvelope<ActionComponentInput, ActionComponentOutput>,
 }
 
 #[derive(Debug, Serialize)]
@@ -161,7 +178,7 @@ pub(crate) struct DebugImproveResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::ThoughtProcessEventHistoryRequest;
+    use super::*;
     use serde_json::json;
 
     #[test]
@@ -186,6 +203,122 @@ mod tests {
             assert!(
                 serde_json::from_value::<ThoughtProcessEventHistoryRequest>(forbidden).is_err()
             );
+        }
+    }
+
+    const COGNITION_INPUT: &str =
+        include_str!("../tests/fixtures/component-experiments/cognition-input.json");
+    const ACTION_INPUT: &str =
+        include_str!("../tests/fixtures/component-experiments/action-execution-input.json");
+
+    #[test]
+    fn stateful_requests_accept_only_typed_input_without_llm_or_queue_controls() {
+        let cognition: Value = serde_json::from_str(COGNITION_INPUT).unwrap();
+        let action: Value = serde_json::from_str(ACTION_INPUT).unwrap();
+        assert!(serde_json::from_value::<CognitionExperimentRunRequest>(
+            json!({"input": cognition})
+        )
+        .is_ok());
+        assert!(
+            serde_json::from_value::<ActionExecutionExperimentRunRequest>(json!({"input": action}))
+                .is_ok()
+        );
+        for field in [
+            "configuration",
+            "claim_token",
+            "worker_id",
+            "eligible_at_ms",
+            "retry",
+        ] {
+            let mut request = json!({"input": cognition});
+            request[field] = Value::Null;
+            assert!(
+                serde_json::from_value::<CognitionExperimentRunRequest>(request).is_err(),
+                "{field}"
+            );
+            let mut request = json!({"input": action});
+            request[field] = Value::Null;
+            assert!(
+                serde_json::from_value::<ActionExecutionExperimentRunRequest>(request).is_err(),
+                "{field}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stateful_responses_wrap_actual_persisted_envelopes_and_match_shared_fixtures() {
+        use crate::application::component_experiment_service::ComponentExperimentPersistenceRequest;
+        use crate::application::thought_process_service::{
+            execute_persisted_isolated_action_experiment,
+            execute_persisted_isolated_cognition_experiment,
+        };
+        use crate::config::DbConfig;
+        use crate::db::Db;
+        use crate::execution_store::ExecutionStore;
+        let db = Db::connect(&DbConfig {
+            path: ":memory:".into(),
+            remote_url: None,
+        })
+        .await
+        .unwrap();
+        let store = ExecutionStore::new(db);
+        let request = ComponentExperimentPersistenceRequest::new_now().unwrap();
+        let (result, execution) = execute_persisted_isolated_cognition_experiment(
+            &store,
+            request,
+            serde_json::from_str(COGNITION_INPUT).unwrap(),
+        )
+        .await
+        .unwrap();
+        let cognition =
+            serde_json::to_value(CognitionExperimentRunResponse { execution, result }).unwrap();
+        assert_eq!(
+            cognition["result"]["output"],
+            serde_json::from_str::<Value>(include_str!(
+                "../tests/fixtures/component-experiments/cognition-output.json"
+            ))
+            .unwrap()
+        );
+        let request = ComponentExperimentPersistenceRequest::new_now().unwrap();
+        let (result, execution) = execute_persisted_isolated_action_experiment(
+            &store,
+            request,
+            serde_json::from_str(ACTION_INPUT).unwrap(),
+        )
+        .await
+        .unwrap();
+        let action =
+            serde_json::to_value(ActionExecutionExperimentRunResponse { execution, result })
+                .unwrap();
+        assert_eq!(
+            action["result"]["output"],
+            serde_json::from_str::<Value>(include_str!(
+                "../tests/fixtures/component-experiments/action-execution-output.json"
+            ))
+            .unwrap()
+        );
+        for response in [cognition, action] {
+            assert_eq!(response.as_object().unwrap().len(), 2);
+            assert_eq!(response["result"]["state"], "completed");
+            assert_eq!(response["execution"]["status"], "completed");
+            assert_eq!(response["execution"]["mode"], "experiment");
+            assert!(response["result"]["provider_request_budget"].is_null());
+            assert_eq!(response["result"]["calls"], json!([]));
+            assert!(response["result"].get("configuration").is_none());
+            assert!(response["result"].get("rendered_prompt").is_none());
+            let id = response["execution"]["execution_id"].as_str().unwrap();
+            let stored = store.list_component_calls(id).await.unwrap();
+            assert_eq!(stored.len(), 1);
+            assert_eq!(stored[0].input, response["result"]["input"]);
+            assert_eq!(
+                stored[0].output.as_ref().unwrap(),
+                &response["result"]["output"]
+            );
+            assert_eq!(
+                stored[0].memory_observations.as_ref().unwrap(),
+                &response["result"]["memory_observations"]
+            );
+            assert!(store.list_call_usage(id).await.unwrap().is_empty());
         }
     }
 }

@@ -1,4 +1,3 @@
-use std::fs;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -8,8 +7,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::execution_store::{
-    CallUsageRecord, ComponentCallOutcome, ExecutionClaim, ExecutionMode, ExecutionRecord,
-    ExecutionStore, ExecutionTerminalOutcome, NewComponentCall, NewExecution, PaidCallKind,
+    CallUsageRecord, ComponentCallOutcome, ExecutionMode, ExecutionRecord, ExecutionStore,
+    ExecutionTerminalOutcome, NewComponentCall, NewExecution, PaidCallKind,
 };
 use crate::llm::{
     build_experiment_response_api_llm, LlmAdapter, LlmError, LlmProviderCall, LlmRequest,
@@ -35,7 +34,7 @@ pub(crate) struct AdapterInvocationAccounting {
 }
 
 impl AdapterInvocationLimit {
-    fn initial_accounting(&self) -> AdapterInvocationAccounting {
+    pub(crate) fn initial_accounting(&self) -> AdapterInvocationAccounting {
         AdapterInvocationAccounting {
             limit: self.limit,
             consumed: 0,
@@ -48,7 +47,7 @@ impl AdapterInvocationLimit {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ExperimentAdapterConfig {
     Fixture {
-        fixture_path: String,
+        response: FixtureResponse,
     },
     ResponseApi {
         model: String,
@@ -114,12 +113,52 @@ pub(crate) struct ComponentExperimentCall {
     pub(crate) error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ComponentMemoryRead {
+    pub(crate) kind: String,
+    pub(crate) input: Value,
+    pub(crate) output: Option<Value>,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ComponentMemoryObservations {
+    pub(crate) reads: Vec<ComponentMemoryRead>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ComponentMemoryChangeStatus {
+    Intended,
+    Applied,
+    Failure { error: String },
+    Unknown { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ComponentMemoryChange {
+    pub(crate) kind: String,
+    pub(crate) input: Value,
+    pub(crate) status: ComponentMemoryChangeStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ComponentMemoryChanges {
+    pub(crate) changes: Vec<ComponentMemoryChange>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct ComponentExperimentEnvelope<I, O> {
     pub(crate) component: String,
     pub(crate) input: I,
-    pub(crate) configuration: ComponentExperimentConfig,
-    pub(crate) rendered_prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) configuration: Option<ComponentExperimentConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) rendered_prompt: Option<String>,
     pub(crate) state: ComponentExperimentState,
     pub(crate) duration_ms: u128,
     pub(crate) adapter_invocations: AdapterInvocationAccounting,
@@ -127,23 +166,25 @@ pub(crate) struct ComponentExperimentEnvelope<I, O> {
     pub(crate) calls: Vec<ComponentExperimentCall>,
     pub(crate) output: Option<O>,
     pub(crate) error: Option<ComponentExperimentFailure>,
+    pub(crate) memory_observations: ComponentMemoryObservations,
+    pub(crate) memory_changes: ComponentMemoryChanges,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FixtureResponse {
-    text: String,
-    usage: Option<FixtureUsage>,
+pub(crate) struct FixtureResponse {
+    pub(crate) text: String,
+    pub(crate) usage: Option<FixtureUsage>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FixtureUsage {
-    input_tokens: Option<i64>,
-    output_tokens: Option<i64>,
-    total_tokens: Option<i64>,
-    reasoning_tokens: Option<i64>,
-    cached_input_tokens: Option<i64>,
+pub(crate) struct FixtureUsage {
+    pub(crate) input_tokens: Option<i64>,
+    pub(crate) output_tokens: Option<i64>,
+    pub(crate) total_tokens: Option<i64>,
+    pub(crate) reasoning_tokens: Option<i64>,
+    pub(crate) cached_input_tokens: Option<i64>,
 }
 
 struct FixtureAdapter {
@@ -174,26 +215,12 @@ pub(crate) fn build_experiment_adapter(
     config: &ComponentExperimentConfig,
 ) -> Result<(Arc<dyn LlmAdapter>, Option<ProviderRequestBudget>), ComponentExperimentFailure> {
     match &config.adapter {
-        ExperimentAdapterConfig::Fixture { fixture_path } => {
-            let fixture_text = fs::read_to_string(fixture_path).map_err(|error| {
-                ComponentExperimentFailure::Fixture {
-                    message: format!(
-                        "component experiment fixture read failed path={} error={}",
-                        fixture_path, error
-                    ),
-                }
-            })?;
-            let fixture =
-                serde_json::from_str::<FixtureResponse>(&fixture_text).map_err(|error| {
-                    ComponentExperimentFailure::Fixture {
-                        message: format!(
-                            "component experiment fixture parse failed path={} error={}",
-                            fixture_path, error
-                        ),
-                    }
-                })?;
-            Ok((Arc::new(FixtureAdapter { fixture }), None))
-        }
+        ExperimentAdapterConfig::Fixture { response } => Ok((
+            Arc::new(FixtureAdapter {
+                fixture: response.clone(),
+            }),
+            None,
+        )),
         ExperimentAdapterConfig::ResponseApi {
             model,
             instructions,
@@ -210,6 +237,12 @@ pub(crate) fn build_experiment_adapter(
             if instructions.trim().is_empty() {
                 return Err(ComponentExperimentFailure::Configuration {
                     message: "component experiment response_api instructions must not be empty"
+                        .to_string(),
+                });
+            }
+            if *paid_provider_request_limit == 0 {
+                return Err(ComponentExperimentFailure::Configuration {
+                    message: "component experiment paid provider request limit must be positive"
                         .to_string(),
                 });
             }
@@ -327,8 +360,8 @@ where
             Ok(output) => ComponentExperimentEnvelope {
                 component,
                 input,
-                configuration,
-                rendered_prompt,
+                configuration: Some(configuration),
+                rendered_prompt: Some(rendered_prompt),
                 state: ComponentExperimentState::Completed,
                 duration_ms: started.elapsed().as_millis(),
                 adapter_invocations,
@@ -342,12 +375,14 @@ where
                 }],
                 output: Some(output),
                 error: None,
+                memory_observations: ComponentMemoryObservations::default(),
+                memory_changes: ComponentMemoryChanges::default(),
             },
             Err(message) => ComponentExperimentEnvelope {
                 component,
                 input,
-                configuration,
-                rendered_prompt,
+                configuration: Some(configuration),
+                rendered_prompt: Some(rendered_prompt),
                 state: ComponentExperimentState::Failed,
                 duration_ms: started.elapsed().as_millis(),
                 adapter_invocations,
@@ -361,6 +396,8 @@ where
                 }],
                 output: None,
                 error: Some(ComponentExperimentFailure::Output { message }),
+                memory_observations: ComponentMemoryObservations::default(),
+                memory_changes: ComponentMemoryChanges::default(),
             },
         },
         Err(error) => {
@@ -391,8 +428,8 @@ where
             ComponentExperimentEnvelope {
                 component,
                 input,
-                configuration,
-                rendered_prompt,
+                configuration: Some(configuration),
+                rendered_prompt: Some(rendered_prompt),
                 state,
                 duration_ms: started.elapsed().as_millis(),
                 adapter_invocations,
@@ -400,6 +437,8 @@ where
                 calls,
                 output: None,
                 error: Some(failure),
+                memory_observations: ComponentMemoryObservations::default(),
+                memory_changes: ComponentMemoryChanges::default(),
             }
         }
     }
@@ -418,8 +457,8 @@ fn failed_experiment<I, O>(
     ComponentExperimentEnvelope {
         component,
         input,
-        configuration,
-        rendered_prompt,
+        configuration: Some(configuration),
+        rendered_prompt: Some(rendered_prompt),
         state: ComponentExperimentState::Failed,
         duration_ms,
         adapter_invocations,
@@ -427,6 +466,8 @@ fn failed_experiment<I, O>(
         calls: Vec::new(),
         output: None,
         error: Some(error),
+        memory_observations: ComponentMemoryObservations::default(),
+        memory_changes: ComponentMemoryChanges::default(),
     }
 }
 
@@ -456,66 +497,34 @@ pub(crate) fn reject_component_experiment<I, O>(
 pub(crate) struct ComponentExperimentPersistenceRequest {
     pub(crate) execution_id: String,
     pub(crate) component_call_id: String,
-    pub(crate) worker_id: String,
-    pub(crate) claim_token: String,
     pub(crate) created_at_ms: i64,
-    pub(crate) lease_expires_at_ms: i64,
 }
 
 impl ComponentExperimentPersistenceRequest {
-    pub(crate) fn new_now(
-        worker_id: impl Into<String>,
-        claim_lease_duration_ms: i64,
-    ) -> Result<Self, String> {
+    pub(crate) fn new_now() -> Result<Self, String> {
         let created_at_ms = system_epoch_milliseconds()?;
         Ok(Self {
             execution_id: Uuid::new_v4().to_string(),
             component_call_id: format!("component-experiment:{}", Uuid::new_v4()),
-            worker_id: worker_id.into(),
-            claim_token: Uuid::new_v4().to_string(),
             created_at_ms,
-            lease_expires_at_ms: lease_expires_at_ms(created_at_ms, claim_lease_duration_ms)?,
         })
     }
 }
 
-fn lease_expires_at_ms(created_at_ms: i64, claim_lease_duration_ms: i64) -> Result<i64, String> {
-    if claim_lease_duration_ms <= 0 {
-        return Err("component experiment claim lease duration must be positive".to_string());
-    }
-    created_at_ms
-        .checked_add(claim_lease_duration_ms)
-        .ok_or("component experiment lease expiry overflow".to_string())
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct PersistedComponentExperiment {
-    pub(crate) claim: ExecutionClaim,
+    pub(crate) execution_id: String,
     pub(crate) component_call_id: String,
 }
 
 #[async_trait]
 pub(crate) trait ComponentExperimentPersistence: Send + Sync {
     async fn create_execution(&self, execution: NewExecution) -> Result<ExecutionRecord, String>;
-    async fn claim_execution_by_id(
-        &self,
-        execution_id: &str,
-        expected_execution_kind: &str,
-        worker_id: &str,
-        claim_token: &str,
-        now_ms: i64,
-        lease_expires_at_ms: i64,
-    ) -> Result<ExecutionClaim, String>;
-    async fn start_component_call(
-        &self,
-        call: NewComponentCall,
-        claim_token: &str,
-    ) -> Result<(), String>;
+    async fn start_component_call(&self, call: NewComponentCall) -> Result<(), String>;
     async fn finish_component_call(
         &self,
         execution_id: &str,
         component_call_id: &str,
-        claim_token: &str,
         outcome: ComponentCallOutcome,
         finished_at_ms: i64,
     ) -> Result<(), String>;
@@ -523,7 +532,6 @@ pub(crate) trait ComponentExperimentPersistence: Send + Sync {
     async fn finish_execution(
         &self,
         execution_id: &str,
-        claim_token: &str,
         outcome: ExecutionTerminalOutcome,
         finished_at_ms: i64,
     ) -> Result<ExecutionRecord, String>;
@@ -537,34 +545,8 @@ impl ComponentExperimentPersistence for ExecutionStore {
             .map_err(|error| error.to_string())
     }
 
-    async fn claim_execution_by_id(
-        &self,
-        execution_id: &str,
-        expected_execution_kind: &str,
-        worker_id: &str,
-        claim_token: &str,
-        now_ms: i64,
-        lease_expires_at_ms: i64,
-    ) -> Result<ExecutionClaim, String> {
-        ExecutionStore::claim_execution_by_id(
-            self,
-            execution_id,
-            expected_execution_kind,
-            worker_id,
-            claim_token,
-            now_ms,
-            lease_expires_at_ms,
-        )
-        .await
-        .map_err(|error| error.to_string())
-    }
-
-    async fn start_component_call(
-        &self,
-        call: NewComponentCall,
-        claim_token: &str,
-    ) -> Result<(), String> {
-        ExecutionStore::start_component_call(self, call, claim_token)
+    async fn start_component_call(&self, call: NewComponentCall) -> Result<(), String> {
+        ExecutionStore::start_component_call(self, call)
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())
@@ -574,7 +556,6 @@ impl ComponentExperimentPersistence for ExecutionStore {
         &self,
         execution_id: &str,
         component_call_id: &str,
-        claim_token: &str,
         outcome: ComponentCallOutcome,
         finished_at_ms: i64,
     ) -> Result<(), String> {
@@ -582,7 +563,6 @@ impl ComponentExperimentPersistence for ExecutionStore {
             self,
             execution_id,
             component_call_id,
-            claim_token,
             outcome,
             finished_at_ms,
         )
@@ -601,11 +581,10 @@ impl ComponentExperimentPersistence for ExecutionStore {
     async fn finish_execution(
         &self,
         execution_id: &str,
-        claim_token: &str,
         outcome: ExecutionTerminalOutcome,
         finished_at_ms: i64,
     ) -> Result<ExecutionRecord, String> {
-        ExecutionStore::finish_execution(self, execution_id, claim_token, outcome, finished_at_ms)
+        ExecutionStore::finish_execution(self, execution_id, outcome, finished_at_ms)
             .await
             .map_err(|error| error.to_string())
     }
@@ -616,16 +595,19 @@ pub(crate) async fn begin_persisted_component_experiment<I>(
     request: ComponentExperimentPersistenceRequest,
     component: &str,
     input: &I,
-    configuration: &ComponentExperimentConfig,
-    rendered_prompt: &str,
+    configuration: Option<&ComponentExperimentConfig>,
+    rendered_prompt: Option<&str>,
 ) -> Result<PersistedComponentExperiment, String>
 where
     I: Serialize,
 {
     let input = serde_json::to_value(input)
         .map_err(|error| format!("component experiment input serialization failed: {error}"))?;
-    let config = serde_json::to_value(configuration)
-        .map_err(|error| format!("component experiment config serialization failed: {error}"))?;
+    let config = configuration
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| format!("component experiment config serialization failed: {error}"))?
+        .unwrap_or(Value::Null);
     persistence
         .create_execution(NewExecution {
             execution_id: request.execution_id.clone(),
@@ -633,39 +615,27 @@ where
             mode: ExecutionMode::Experiment,
             input: input.clone(),
             config,
-            eligible_at_ms: request.created_at_ms,
             created_at_ms: request.created_at_ms,
         })
         .await?;
-    let claim = persistence
-        .claim_execution_by_id(
-            &request.execution_id,
-            COMPONENT_EXPERIMENT_EXECUTION_KIND,
-            &request.worker_id,
-            &request.claim_token,
-            request.created_at_ms,
-            request.lease_expires_at_ms,
-        )
-        .await?;
     persistence
-        .start_component_call(
-            NewComponentCall {
-                component_call_id: request.component_call_id.clone(),
-                execution_id: request.execution_id,
-                component: component.to_string(),
-                input,
-                rendered_prompt: Some(rendered_prompt.to_string()),
-                model: configuration.adapter.model().map(str::to_string),
-                settings: serde_json::to_value(configuration).map_err(|error| {
-                    format!("component experiment settings serialization failed: {error}")
-                })?,
-                started_at_ms: request.created_at_ms,
-            },
-            &claim.claim_token,
-        )
+        .start_component_call(NewComponentCall {
+            component_call_id: request.component_call_id.clone(),
+            execution_id: request.execution_id.clone(),
+            component: component.to_string(),
+            input,
+            rendered_prompt: rendered_prompt.map(str::to_string),
+            model: configuration
+                .and_then(|config| config.adapter.model())
+                .map(str::to_string),
+            settings: serde_json::to_value(configuration).map_err(|error| {
+                format!("component experiment settings serialization failed: {error}")
+            })?,
+            started_at_ms: request.created_at_ms,
+        })
         .await?;
     Ok(PersistedComponentExperiment {
-        claim,
+        execution_id: request.execution_id,
         component_call_id: request.component_call_id,
     })
 }
@@ -681,7 +651,7 @@ where
     I: Serialize,
     O: Serialize,
 {
-    let execution_id = &persisted.claim.execution.execution_id;
+    let execution_id = &persisted.execution_id;
     let full_output = serde_json::to_value(execution)
         .map_err(|error| format!("component experiment output serialization failed: {error}"))?;
     let typed_output = execution
@@ -696,28 +666,43 @@ where
         .error
         .as_ref()
         .map(ComponentExperimentFailure::message);
+    let require_error = || {
+        error.clone().ok_or_else(|| format!(
+            "component experiment failure is missing its required error: execution_id={execution_id} component_call_id={}",
+            persisted.component_call_id,
+        ))
+    };
     let component_outcome = match execution.state {
         ComponentExperimentState::Completed => ComponentCallOutcome::Completed {
-            output: typed_output.unwrap_or(Value::Null),
-            memory_observations: None,
-            memory_changes: None,
+            output: typed_output.ok_or_else(|| {
+                format!(
+                "completed component experiment is missing its output: execution_id={execution_id}",
+            )
+            })?,
+            memory_observations: Some(
+                serde_json::to_value(&execution.memory_observations).map_err(|error| {
+                    format!(
+                        "component experiment memory observations serialization failed: {error}"
+                    )
+                })?,
+            ),
+            memory_changes: Some(serde_json::to_value(&execution.memory_changes).map_err(
+                |error| {
+                    format!("component experiment memory changes serialization failed: {error}")
+                },
+            )?),
         },
         ComponentExperimentState::BudgetStopped => ComponentCallOutcome::BudgetStopped {
-            error: error
-                .clone()
-                .unwrap_or_else(|| "component experiment budget stopped".to_string()),
+            error: require_error()?,
         },
         ComponentExperimentState::Failed => ComponentCallOutcome::Failed {
-            error: error
-                .clone()
-                .unwrap_or_else(|| "component experiment failed".to_string()),
+            error: require_error()?,
         },
     };
     persistence
         .finish_component_call(
             execution_id,
             &persisted.component_call_id,
-            &persisted.claim.claim_token,
             component_outcome,
             finished_at_ms,
         )
@@ -741,7 +726,11 @@ where
                     component_call_id: Some(persisted.component_call_id.clone()),
                     provider_call_id: provider_call.provider_response_id.clone(),
                     kind: PaidCallKind::Llm,
-                    model: execution.configuration.adapter.model().map(str::to_string),
+                    model: execution
+                        .configuration
+                        .as_ref()
+                        .and_then(|config| config.adapter.model())
+                        .map(str::to_string),
                     input_tokens: usage.and_then(|value| value.input_tokens),
                     output_tokens: usage.and_then(|value| value.output_tokens),
                     total_tokens: usage.and_then(|value| value.total_tokens),
@@ -764,19 +753,14 @@ where
             output: full_output,
         },
         ComponentExperimentState::BudgetStopped => ExecutionTerminalOutcome::BudgetStopped {
-            error: error.unwrap_or_else(|| "component experiment budget stopped".to_string()),
+            error: require_error()?,
         },
         ComponentExperimentState::Failed => ExecutionTerminalOutcome::Failed {
-            error: error.unwrap_or_else(|| "component experiment failed".to_string()),
+            error: require_error()?,
         },
     };
     persistence
-        .finish_execution(
-            execution_id,
-            &persisted.claim.claim_token,
-            terminal,
-            finished_at_ms,
-        )
+        .finish_execution(execution_id, terminal, finished_at_ms)
         .await
 }
 
@@ -798,7 +782,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    use crate::execution_store::{ExecutionStatus, RecoverySafety};
+    use crate::execution_store::ExecutionStatus;
 
     struct StaticExperimentAdapter {
         response: LlmResponse,
@@ -814,7 +798,6 @@ mod tests {
     #[derive(Default)]
     struct PersistenceCalls {
         created: Vec<NewExecution>,
-        claims: Vec<(String, String)>,
         started: Vec<NewComponentCall>,
         component_outcomes: Vec<ComponentCallOutcome>,
         usage: Vec<CallUsageRecord>,
@@ -832,7 +815,7 @@ mod tests {
             &self,
             execution: NewExecution,
         ) -> Result<ExecutionRecord, String> {
-            let record = execution_record(&execution, ExecutionStatus::Pending, None, None, None);
+            let record = execution_record(&execution, ExecutionStatus::Started);
             self.calls
                 .lock()
                 .expect("persistence calls lock")
@@ -841,49 +824,7 @@ mod tests {
             Ok(record)
         }
 
-        async fn claim_execution_by_id(
-            &self,
-            execution_id: &str,
-            expected_execution_kind: &str,
-            worker_id: &str,
-            claim_token: &str,
-            _now_ms: i64,
-            lease_expires_at_ms: i64,
-        ) -> Result<ExecutionClaim, String> {
-            let mut calls = self.calls.lock().expect("persistence calls lock");
-            let execution = calls
-                .created
-                .iter()
-                .find(|execution| execution.execution_id == execution_id)
-                .cloned()
-                .ok_or_else(|| format!("unexpected execution id claimed: {execution_id}"))?;
-            if execution.execution_kind != expected_execution_kind {
-                return Err(format!(
-                    "unexpected execution kind={} expected={expected_execution_kind}",
-                    execution.execution_kind
-                ));
-            }
-            calls.claims.push((
-                execution_id.to_string(),
-                expected_execution_kind.to_string(),
-            ));
-            Ok(ExecutionClaim {
-                execution: execution_record(
-                    &execution,
-                    ExecutionStatus::Running,
-                    Some(worker_id.to_string()),
-                    Some(claim_token.to_string()),
-                    Some(lease_expires_at_ms),
-                ),
-                claim_token: claim_token.to_string(),
-            })
-        }
-
-        async fn start_component_call(
-            &self,
-            call: NewComponentCall,
-            _claim_token: &str,
-        ) -> Result<(), String> {
+        async fn start_component_call(&self, call: NewComponentCall) -> Result<(), String> {
             self.calls
                 .lock()
                 .expect("persistence calls lock")
@@ -896,7 +837,6 @@ mod tests {
             &self,
             _execution_id: &str,
             _component_call_id: &str,
-            _claim_token: &str,
             outcome: ComponentCallOutcome,
             _finished_at_ms: i64,
         ) -> Result<(), String> {
@@ -920,7 +860,6 @@ mod tests {
         async fn finish_execution(
             &self,
             execution_id: &str,
-            claim_token: &str,
             outcome: ExecutionTerminalOutcome,
             finished_at_ms: i64,
         ) -> Result<ExecutionRecord, String> {
@@ -933,25 +872,13 @@ mod tests {
                 .ok_or_else(|| format!("unexpected execution id finished: {execution_id}"))?;
             let status = outcome.status();
             calls.terminal_outcomes.push(outcome);
-            let mut record = execution_record(
-                &execution,
-                status,
-                Some("test-worker".to_string()),
-                Some(claim_token.to_string()),
-                None,
-            );
+            let mut record = execution_record(&execution, status);
             record.finished_at_ms = Some(finished_at_ms);
             Ok(record)
         }
     }
 
-    fn execution_record(
-        execution: &NewExecution,
-        status: ExecutionStatus,
-        claim_owner: Option<String>,
-        claim_token: Option<String>,
-        lease_expires_at_ms: Option<i64>,
-    ) -> ExecutionRecord {
+    fn execution_record(execution: &NewExecution, status: ExecutionStatus) -> ExecutionRecord {
         ExecutionRecord {
             execution_id: execution.execution_id.clone(),
             execution_kind: execution.execution_kind.clone(),
@@ -961,26 +888,20 @@ mod tests {
             config: execution.config.clone(),
             output: None,
             error: None,
-            eligible_at_ms: execution.eligible_at_ms,
             created_at_ms: execution.created_at_ms,
             updated_at_ms: execution.created_at_ms,
-            started_at_ms: (status == ExecutionStatus::Running).then_some(execution.created_at_ms),
+            started_at_ms: Some(execution.created_at_ms),
             finished_at_ms: None,
-            claim_owner,
-            claim_token,
-            lease_expires_at_ms,
-            attempt_count: 1,
-            recovery_safety: RecoverySafety::Retryable,
-            completion_unknown_reason: None,
-            operator_disposition: None,
-            operator_disposition_reason: None,
         }
     }
 
-    fn fixture_configuration(path: impl Into<String>) -> ComponentExperimentConfig {
+    fn fixture_configuration(text: impl Into<String>) -> ComponentExperimentConfig {
         ComponentExperimentConfig {
             adapter: ExperimentAdapterConfig::Fixture {
-                fixture_path: path.into(),
+                response: FixtureResponse {
+                    text: text.into(),
+                    usage: None,
+                },
             },
             adapter_invocation_limit: AdapterInvocationLimit { limit: 1 },
         }
@@ -999,109 +920,100 @@ mod tests {
         }
     }
 
-    fn temporary_fixture_path(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "tsuki-component-experiment-{name}-{}.json",
-            Uuid::new_v4()
-        ))
-    }
-
     #[test]
-    fn persistence_request_requires_explicit_positive_lease_duration() {
-        assert_eq!(
-            ComponentExperimentPersistenceRequest::new_now("test-worker", 0)
-                .expect_err("zero lease must be rejected"),
-            "component experiment claim lease duration must be positive"
-        );
-        assert_eq!(
-            ComponentExperimentPersistenceRequest::new_now("test-worker", -1)
-                .expect_err("negative lease must be rejected"),
-            "component experiment claim lease duration must be positive"
-        );
-
-        let request = ComponentExperimentPersistenceRequest::new_now("test-worker", 123)
-            .expect("positive explicit lease must be accepted");
-        assert_eq!(request.lease_expires_at_ms - request.created_at_ms, 123);
-    }
-
-    #[test]
-    fn persistence_request_rejects_lease_expiry_overflow() {
-        assert_eq!(
-            lease_expires_at_ms(i64::MAX, 1).expect_err("expiry overflow must be rejected"),
-            "component experiment lease expiry overflow"
-        );
+    fn persistence_request_allocates_observation_identity_without_control_fields() {
+        let first = ComponentExperimentPersistenceRequest::new_now().unwrap();
+        let second = ComponentExperimentPersistenceRequest::new_now().unwrap();
+        assert_ne!(first.execution_id, second.execution_id);
+        assert_ne!(first.component_call_id, second.component_call_id);
+        assert!(first.created_at_ms > 0);
     }
 
     #[tokio::test]
     async fn fixture_execution_reports_usage_without_provider_budget_or_calls() {
-        let path = temporary_fixture_path("fixture");
-        std::fs::write(
-            &path,
-            json!({
-                "text": "fixture output",
-                "usage": {
-                    "input_tokens": 3,
-                    "output_tokens": 2,
-                    "total_tokens": 5,
-                    "reasoning_tokens": null,
-                    "cached_input_tokens": null
-                }
-            })
-            .to_string(),
-        )
-        .expect("fixture must be written");
-
+        let mut configuration = fixture_configuration("fixture output");
+        if let ExperimentAdapterConfig::Fixture { response } = &mut configuration.adapter {
+            response.usage = Some(FixtureUsage {
+                input_tokens: Some(3),
+                output_tokens: Some(2),
+                total_tokens: Some(5),
+                reasoning_tokens: None,
+                cached_input_tokens: None,
+            });
+        }
         let execution = execute_component_experiment(
             "decision",
-            json!({"origin": "synthetic"}),
+            json!({"origin":"synthetic"}),
             "rendered prompt".to_string(),
-            fixture_configuration(path.display().to_string()),
+            configuration,
             |response| Ok::<_, String>(response.text.clone()),
         )
         .await;
-
         assert_eq!(execution.state, ComponentExperimentState::Completed);
         assert_eq!(execution.adapter_invocations.consumed, 1);
         assert!(execution.provider_request_budget.is_none());
         assert_eq!(execution.calls.len(), 1);
         assert!(execution.calls[0].provider_calls.is_empty());
         assert_eq!(
-            execution.calls[0]
-                .usage
-                .as_ref()
-                .and_then(|usage| usage.total_tokens),
+            execution.calls[0].usage.as_ref().unwrap().total_tokens,
             Some(5)
         );
-        let _ = std::fs::remove_file(path);
+        let value = serde_json::to_value(execution).unwrap();
+        assert_eq!(
+            value["configuration"]["adapter"]["response"]["text"],
+            "fixture output"
+        );
+        assert!(value["configuration"]["adapter"]
+            .get("fixture_path")
+            .is_none());
+    }
+
+    #[test]
+    fn fixture_configuration_requires_embedded_response_and_rejects_legacy_path() {
+        assert!(serde_json::from_value::<ComponentExperimentConfig>(json!({
+            "adapter": {"kind":"fixture","fixture_path":"/not-read"},
+            "adapter_invocation_limit":{"limit":1}
+        }))
+        .is_err());
+        assert!(serde_json::from_value::<ComponentExperimentConfig>(json!({
+            "adapter": {"kind":"fixture","response":{"usage":null}},
+            "adapter_invocation_limit":{"limit":1}
+        }))
+        .is_err());
     }
 
     #[tokio::test]
-    async fn missing_fixture_fails_without_constructing_a_provider_adapter() {
-        let execution = execute_component_experiment(
-            "decision",
-            json!({"origin": "imported"}),
-            "rendered prompt".to_string(),
-            fixture_configuration(temporary_fixture_path("missing").display().to_string()),
-            |response| Ok::<_, String>(response.text.clone()),
-        )
-        .await;
-
-        assert_eq!(execution.state, ComponentExperimentState::Failed);
-        assert!(matches!(
-            execution.error,
-            Some(ComponentExperimentFailure::Fixture { .. })
-        ));
-        assert!(execution.calls.is_empty());
-        assert!(execution.provider_request_budget.is_none());
-    }
-
-    #[tokio::test]
-    async fn response_api_zero_provider_budget_stops_before_transport() {
+    async fn response_api_zero_provider_budget_is_rejected_before_adapter_construction() {
         let execution = execute_component_experiment(
             "decision",
             json!({"origin": "synthetic"}),
             "rendered prompt".to_string(),
             response_api_configuration(0),
+            |response| Ok::<_, String>(response.text.clone()),
+        )
+        .await;
+
+        assert_eq!(execution.state, ComponentExperimentState::Failed);
+        assert_eq!(execution.adapter_invocations.consumed, 0);
+        assert!(execution.calls.is_empty());
+        assert!(matches!(
+            execution.error,
+            Some(ComponentExperimentFailure::Configuration { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn exhausted_explicit_provider_budget_stops_before_transport() {
+        let configuration = response_api_configuration(1);
+        let (adapter, budget) = build_experiment_adapter(&configuration).unwrap();
+        budget.as_ref().unwrap().reserve().unwrap();
+        let execution = execute_component_experiment_with_adapter(
+            "decision",
+            json!({"origin":"synthetic"}),
+            "rendered prompt".into(),
+            configuration,
+            adapter,
+            budget,
             |response| Ok::<_, String>(response.text.clone()),
         )
         .await;
@@ -1119,23 +1031,20 @@ mod tests {
             Some(ProviderRequestBudgetSnapshot {
                 unit:
                     crate::provider_request_budget::ProviderRequestBudgetUnit::PaidProviderRequest,
-                limit: 0,
-                consumed: 0,
+                limit: 1,
+                consumed: 1,
                 remaining: 0,
             })
         );
     }
 
     #[tokio::test]
-    async fn persistence_uses_exact_claim_one_component_call_and_nullable_provider_usage() {
+    async fn persistence_records_one_component_call_and_nullable_provider_usage() {
         let persistence = FakePersistence::default();
         let request = ComponentExperimentPersistenceRequest {
             execution_id: "experiment-1".to_string(),
             component_call_id: "component-1".to_string(),
-            worker_id: "test-worker".to_string(),
-            claim_token: "claim-1".to_string(),
             created_at_ms: 100,
-            lease_expires_at_ms: 200,
         };
         let configuration = fixture_configuration("not-read-by-injected-adapter");
         let input = json!({"origin": "edited", "source_record_id": "saved-1"});
@@ -1144,8 +1053,8 @@ mod tests {
             request,
             "deliberation:curiosity",
             &input,
-            &configuration,
-            "rendered contributor prompt",
+            Some(&configuration),
+            Some("rendered contributor prompt"),
         )
         .await
         .expect("persistence begin must succeed");
@@ -1184,13 +1093,6 @@ mod tests {
         let calls = persistence.calls.lock().expect("persistence calls lock");
         assert_eq!(calls.created.len(), 1);
         assert_eq!(calls.created[0].mode, ExecutionMode::Experiment);
-        assert_eq!(
-            calls.claims,
-            vec![(
-                "experiment-1".to_string(),
-                COMPONENT_EXPERIMENT_EXECUTION_KIND.to_string(),
-            )]
-        );
         assert_eq!(calls.started.len(), 1);
         assert_eq!(calls.started[0].component, "deliberation:curiosity");
         assert_eq!(calls.component_outcomes.len(), 1);

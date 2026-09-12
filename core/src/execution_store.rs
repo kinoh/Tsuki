@@ -1,5 +1,4 @@
 use crate::db::{Db, DbResult};
-use crate::event::Event;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
@@ -32,37 +31,31 @@ impl ExecutionMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ExecutionStatus {
-    Pending,
-    Running,
+    Started,
     Completed,
     CompletedNoAction,
     Failed,
     BudgetStopped,
-    CompletionUnknown,
 }
 
 impl ExecutionStatus {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            Self::Pending => "pending",
-            Self::Running => "running",
+            Self::Started => "started",
             Self::Completed => "completed",
             Self::CompletedNoAction => "completed_no_action",
             Self::Failed => "failed",
             Self::BudgetStopped => "budget_stopped",
-            Self::CompletionUnknown => "completion_unknown",
         }
     }
 
     pub(crate) fn parse(value: &str) -> Result<Self, String> {
         match value {
-            "pending" => Ok(Self::Pending),
-            "running" => Ok(Self::Running),
+            "started" => Ok(Self::Started),
             "completed" => Ok(Self::Completed),
             "completed_no_action" => Ok(Self::CompletedNoAction),
             "failed" => Ok(Self::Failed),
             "budget_stopped" => Ok(Self::BudgetStopped),
-            "completion_unknown" => Ok(Self::CompletionUnknown),
             _ => Err(format!("invalid execution status: {value}")),
         }
     }
@@ -70,75 +63,8 @@ impl ExecutionStatus {
     pub(crate) fn is_terminal(self) -> bool {
         matches!(
             self,
-            Self::Completed
-                | Self::CompletedNoAction
-                | Self::Failed
-                | Self::BudgetStopped
-                | Self::CompletionUnknown
+            Self::Completed | Self::CompletedNoAction | Self::Failed | Self::BudgetStopped
         )
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum RecoverySafety {
-    Retryable,
-    CompletionMayBeUnknown,
-}
-
-impl RecoverySafety {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Retryable => "retryable",
-            Self::CompletionMayBeUnknown => "completion_may_be_unknown",
-        }
-    }
-
-    pub(crate) fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "retryable" => Ok(Self::Retryable),
-            "completion_may_be_unknown" => Ok(Self::CompletionMayBeUnknown),
-            _ => Err(format!("invalid recovery safety: {value}")),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum CompletionUnknownDisposition {
-    Retry,
-    ConfirmCompleted,
-    ConfirmCompletedNoAction,
-    ConfirmFailed,
-}
-
-impl CompletionUnknownDisposition {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Retry => "retry",
-            Self::ConfirmCompleted => "confirm_completed",
-            Self::ConfirmCompletedNoAction => "confirm_completed_no_action",
-            Self::ConfirmFailed => "confirm_failed",
-        }
-    }
-
-    pub(crate) fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "retry" => Ok(Self::Retry),
-            "confirm_completed" => Ok(Self::ConfirmCompleted),
-            "confirm_completed_no_action" => Ok(Self::ConfirmCompletedNoAction),
-            "confirm_failed" => Ok(Self::ConfirmFailed),
-            _ => Err(format!("invalid completion-unknown disposition: {value}")),
-        }
-    }
-
-    pub(crate) fn resolved_status(self) -> ExecutionStatus {
-        match self {
-            Self::Retry => ExecutionStatus::Pending,
-            Self::ConfirmCompleted => ExecutionStatus::Completed,
-            Self::ConfirmCompletedNoAction => ExecutionStatus::CompletedNoAction,
-            Self::ConfirmFailed => ExecutionStatus::Failed,
-        }
     }
 }
 
@@ -149,7 +75,6 @@ pub(crate) struct NewExecution {
     pub mode: ExecutionMode,
     pub input: Value,
     pub config: Value,
-    pub eligible_at_ms: i64,
     pub created_at_ms: i64,
 }
 
@@ -163,32 +88,10 @@ pub(crate) struct ExecutionRecord {
     pub config: Value,
     pub output: Option<Value>,
     pub error: Option<String>,
-    pub eligible_at_ms: i64,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub started_at_ms: Option<i64>,
     pub finished_at_ms: Option<i64>,
-    pub claim_owner: Option<String>,
-    pub claim_token: Option<String>,
-    pub lease_expires_at_ms: Option<i64>,
-    pub attempt_count: i64,
-    pub recovery_safety: RecoverySafety,
-    pub completion_unknown_reason: Option<String>,
-    pub operator_disposition: Option<CompletionUnknownDisposition>,
-    pub operator_disposition_reason: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ExecutionClaim {
-    pub execution: ExecutionRecord,
-    pub claim_token: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct PersistedEventExecution {
-    pub event_id: String,
-    pub execution: ExecutionRecord,
-    pub source_reference: ExecutionEventReference,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -198,7 +101,6 @@ pub(crate) enum ExecutionTerminalOutcome {
     CompletedNoAction { output: Option<Value> },
     Failed { error: String },
     BudgetStopped { error: String },
-    CompletionUnknown { reason: String },
 }
 
 impl ExecutionTerminalOutcome {
@@ -208,45 +110,35 @@ impl ExecutionTerminalOutcome {
             Self::CompletedNoAction { .. } => ExecutionStatus::CompletedNoAction,
             Self::Failed { .. } => ExecutionStatus::Failed,
             Self::BudgetStopped { .. } => ExecutionStatus::BudgetStopped,
-            Self::CompletionUnknown { .. } => ExecutionStatus::CompletionUnknown,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct StaleRecoveryResult {
-    pub requeued_execution_ids: Vec<String>,
-    pub completion_unknown_execution_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ComponentCallStatus {
-    Running,
+    Started,
     Completed,
     Failed,
     BudgetStopped,
-    CompletionUnknown,
 }
 
 impl ComponentCallStatus {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            Self::Running => "running",
+            Self::Started => "started",
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::BudgetStopped => "budget_stopped",
-            Self::CompletionUnknown => "completion_unknown",
         }
     }
 
     pub(crate) fn parse(value: &str) -> Result<Self, String> {
         match value {
-            "running" => Ok(Self::Running),
+            "started" => Ok(Self::Started),
             "completed" => Ok(Self::Completed),
             "failed" => Ok(Self::Failed),
             "budget_stopped" => Ok(Self::BudgetStopped),
-            "completion_unknown" => Ok(Self::CompletionUnknown),
             _ => Err(format!("invalid component-call status: {value}")),
         }
     }
@@ -296,9 +188,6 @@ pub(crate) enum ComponentCallOutcome {
     BudgetStopped {
         error: String,
     },
-    CompletionUnknown {
-        reason: String,
-    },
 }
 
 impl ComponentCallOutcome {
@@ -307,7 +196,6 @@ impl ComponentCallOutcome {
             Self::Completed { .. } => ComponentCallStatus::Completed,
             Self::Failed { .. } => ComponentCallStatus::Failed,
             Self::BudgetStopped { .. } => ComponentCallStatus::BudgetStopped,
-            Self::CompletionUnknown { .. } => ComponentCallStatus::CompletionUnknown,
         }
     }
 }
@@ -452,25 +340,6 @@ impl ExecutionStore {
         Self { db }
     }
 
-    pub(crate) async fn persist_event_with_execution(
-        &self,
-        event: &Event,
-        execution: NewExecution,
-        source_reference: NewExecutionEventReference,
-    ) -> DbResult<PersistedEventExecution> {
-        let event_id = event.event_id.clone();
-        let execution_id = execution.execution_id.clone();
-        log_result(
-            self.db
-                .persist_event_with_execution(event, execution, source_reference)
-                .await,
-            "persist_event_with_execution",
-            Some(&execution_id),
-            None,
-            Some(&event_id),
-        )
-    }
-
     pub(crate) async fn create_execution(
         &self,
         execution: NewExecution,
@@ -522,185 +391,17 @@ impl ExecutionStore {
         )
     }
 
-    pub(crate) async fn claim_next(
-        &self,
-        worker_id: &str,
-        claim_token: &str,
-        now_ms: i64,
-        lease_expires_at_ms: i64,
-    ) -> DbResult<Option<ExecutionClaim>> {
-        log_result(
-            self.db
-                .claim_next_execution(worker_id, claim_token, now_ms, lease_expires_at_ms)
-                .await,
-            "claim_next_execution",
-            None,
-            None,
-            None,
-        )
-    }
-
-    pub(crate) async fn claim_next_of_kind(
-        &self,
-        execution_kind: &str,
-        worker_id: &str,
-        claim_token: &str,
-        now_ms: i64,
-        lease_expires_at_ms: i64,
-    ) -> DbResult<Option<ExecutionClaim>> {
-        log_result(
-            self.db
-                .claim_next_execution_of_kind(
-                    execution_kind,
-                    worker_id,
-                    claim_token,
-                    now_ms,
-                    lease_expires_at_ms,
-                )
-                .await,
-            "claim_next_execution_of_kind",
-            None,
-            None,
-            None,
-        )
-    }
-
-    pub(crate) async fn claim_execution_by_id(
-        &self,
-        execution_id: &str,
-        expected_execution_kind: &str,
-        worker_id: &str,
-        claim_token: &str,
-        now_ms: i64,
-        lease_expires_at_ms: i64,
-    ) -> DbResult<ExecutionClaim> {
-        log_result(
-            self.db
-                .claim_execution_by_id(
-                    execution_id,
-                    expected_execution_kind,
-                    worker_id,
-                    claim_token,
-                    now_ms,
-                    lease_expires_at_ms,
-                )
-                .await,
-            "claim_execution_by_id",
-            Some(execution_id),
-            None,
-            None,
-        )
-    }
-
-    pub(crate) async fn earliest_running_lease_expiry(
-        &self,
-        execution_kind: &str,
-    ) -> DbResult<Option<i64>> {
-        log_result(
-            self.db
-                .earliest_running_execution_lease_expiry(execution_kind)
-                .await,
-            "earliest_running_execution_lease_expiry",
-            None,
-            None,
-            None,
-        )
-    }
-
-    pub(crate) async fn renew_claim(
-        &self,
-        execution_id: &str,
-        claim_token: &str,
-        now_ms: i64,
-        lease_expires_at_ms: i64,
-    ) -> DbResult<ExecutionRecord> {
-        log_result(
-            self.db
-                .renew_execution_claim(execution_id, claim_token, now_ms, lease_expires_at_ms)
-                .await,
-            "renew_execution_claim",
-            Some(execution_id),
-            None,
-            None,
-        )
-    }
-
-    pub(crate) async fn set_recovery_safety(
-        &self,
-        execution_id: &str,
-        claim_token: &str,
-        recovery_safety: RecoverySafety,
-        updated_at_ms: i64,
-    ) -> DbResult<ExecutionRecord> {
-        log_result(
-            self.db
-                .set_execution_recovery_safety(
-                    execution_id,
-                    claim_token,
-                    recovery_safety,
-                    updated_at_ms,
-                )
-                .await,
-            "set_execution_recovery_safety",
-            Some(execution_id),
-            None,
-            None,
-        )
-    }
-
     pub(crate) async fn finish_execution(
         &self,
         execution_id: &str,
-        claim_token: &str,
         outcome: ExecutionTerminalOutcome,
         finished_at_ms: i64,
     ) -> DbResult<ExecutionRecord> {
         log_result(
             self.db
-                .finish_execution(execution_id, claim_token, outcome, finished_at_ms)
+                .finish_execution(execution_id, outcome, finished_at_ms)
                 .await,
             "finish_execution",
-            Some(execution_id),
-            None,
-            None,
-        )
-    }
-
-    pub(crate) async fn recover_stale_of_kind(
-        &self,
-        execution_kind: &str,
-        now_ms: i64,
-    ) -> DbResult<StaleRecoveryResult> {
-        log_result(
-            self.db
-                .recover_stale_executions_of_kind(execution_kind, now_ms)
-                .await,
-            "recover_stale_executions_of_kind",
-            None,
-            None,
-            None,
-        )
-    }
-
-    pub(crate) async fn resolve_completion_unknown(
-        &self,
-        execution_id: &str,
-        disposition: CompletionUnknownDisposition,
-        reason: &str,
-        output: Option<Value>,
-        resolved_at_ms: i64,
-    ) -> DbResult<ExecutionRecord> {
-        log_result(
-            self.db
-                .resolve_completion_unknown(
-                    execution_id,
-                    disposition,
-                    reason,
-                    output,
-                    resolved_at_ms,
-                )
-                .await,
-            "resolve_completion_unknown",
             Some(execution_id),
             None,
             None,
@@ -710,13 +411,31 @@ impl ExecutionStore {
     pub(crate) async fn start_component_call(
         &self,
         call: NewComponentCall,
-        claim_token: &str,
     ) -> DbResult<ComponentCallRecord> {
         let execution_id = call.execution_id.clone();
         let component_call_id = call.component_call_id.clone();
         log_result(
-            self.db.start_component_call(call, claim_token).await,
+            self.db.start_component_call(call).await,
             "start_component_call",
+            Some(&execution_id),
+            Some(&component_call_id),
+            None,
+        )
+    }
+
+    pub(crate) async fn record_component_snapshot(
+        &self,
+        call: NewComponentCall,
+        memory_observations: Option<Value>,
+        memory_changes: Option<Value>,
+    ) -> DbResult<ComponentCallRecord> {
+        let execution_id = call.execution_id.clone();
+        let component_call_id = call.component_call_id.clone();
+        log_result(
+            self.db
+                .record_component_snapshot(call, memory_observations, memory_changes)
+                .await,
+            "record_component_snapshot",
             Some(&execution_id),
             Some(&component_call_id),
             None,
@@ -727,19 +446,12 @@ impl ExecutionStore {
         &self,
         execution_id: &str,
         component_call_id: &str,
-        claim_token: &str,
         outcome: ComponentCallOutcome,
         finished_at_ms: i64,
     ) -> DbResult<ComponentCallRecord> {
         log_result(
             self.db
-                .finish_component_call(
-                    execution_id,
-                    component_call_id,
-                    claim_token,
-                    outcome,
-                    finished_at_ms,
-                )
+                .finish_component_call(execution_id, component_call_id, outcome, finished_at_ms)
                 .await,
             "finish_component_call",
             Some(execution_id),
@@ -921,12 +633,12 @@ fn log_result<T>(
     }
     result
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::DbConfig;
     use crate::event::rehydrate_event;
+    use crate::event::Event;
     use serde_json::json;
     use std::path::PathBuf;
     use uuid::Uuid;
@@ -972,15 +684,14 @@ mod tests {
         }
     }
 
-    fn execution(execution_id: &str, eligible_at_ms: i64) -> NewExecution {
+    fn execution(execution_id: &str, observed_at_ms: i64) -> NewExecution {
         NewExecution {
             execution_id: execution_id.to_string(),
             execution_kind: "event_processing".to_string(),
             mode: ExecutionMode::Runtime,
             input: json!({"text": "hello"}),
             config: json!({"model": "fixture"}),
-            eligible_at_ms,
-            created_at_ms: eligible_at_ms,
+            created_at_ms: observed_at_ms,
         }
     }
 
@@ -1020,734 +731,6 @@ mod tests {
             position: 0,
             created_at_ms: 1,
         }
-    }
-
-    #[tokio::test]
-    async fn atomic_event_execution_persistence_commits_all_three_records() {
-        let test_db = TestDatabase::new("atomic-success").await;
-        let result = test_db
-            .store
-            .persist_event_with_execution(
-                &event("event-1"),
-                execution("execution-1", 10),
-                source_reference("reference-1", "execution-1", "event-1"),
-            )
-            .await
-            .expect("persist event with durable execution");
-
-        assert_eq!(result.event_id, "event-1");
-        assert_eq!(result.execution.status, ExecutionStatus::Pending);
-        assert_eq!(result.source_reference.event_id, "event-1");
-        assert!(test_db
-            .db
-            .get_event_by_id("event-1")
-            .await
-            .expect("load event")
-            .is_some());
-        assert_eq!(
-            test_db
-                .store
-                .list_event_references("execution-1")
-                .await
-                .expect("load source reference"),
-            vec![result.source_reference]
-        );
-    }
-
-    #[tokio::test]
-    async fn atomic_event_execution_persistence_adds_pending_state_for_eligible_event() {
-        let test_db = TestDatabase::new("atomic-projection-success").await;
-        test_db
-            .store
-            .persist_event_with_execution(
-                &eligible_event("event-1"),
-                execution("execution-1", 10),
-                source_reference("reference-1", "execution-1", "event-1"),
-            )
-            .await
-            .expect("persist eligible event with durable execution and projection state");
-
-        assert_eq!(
-            test_db
-                .db
-                .get_event_projection_state("conversation-recall", "event-1")
-                .await
-                .expect("load pending projection state")
-                .expect("eligible event must have projection state")
-                .status,
-            ProjectionStatus::Pending
-        );
-    }
-
-    #[tokio::test]
-    async fn projection_state_failure_rolls_back_atomic_event_execution_and_reference() {
-        let test_db = TestDatabase::new("atomic-projection-rollback").await;
-        let mut reference = source_reference("reference-1", "execution-1", "event-1");
-        reference.created_at_ms = -1;
-
-        let error = test_db
-            .store
-            .persist_event_with_execution(
-                &eligible_event("event-1"),
-                execution("execution-1", 10),
-                reference,
-            )
-            .await
-            .expect_err("invalid projection state must roll back the whole transaction");
-
-        assert!(error.to_string().contains("must not be negative"));
-        assert!(test_db
-            .db
-            .get_event_by_id("event-1")
-            .await
-            .expect("query rolled-back event")
-            .is_none());
-        assert!(test_db
-            .store
-            .get_execution("execution-1")
-            .await
-            .expect("query rolled-back execution")
-            .is_none());
-        assert!(test_db
-            .store
-            .list_event_references("execution-1")
-            .await
-            .expect("query rolled-back source reference")
-            .is_empty());
-    }
-
-    #[tokio::test]
-    async fn atomic_event_execution_persistence_rolls_back_event_on_execution_failure() {
-        let test_db = TestDatabase::new("atomic-execution-rollback").await;
-        test_db
-            .store
-            .create_execution(execution("duplicate-execution", 1))
-            .await
-            .expect("create conflicting execution");
-
-        let error = test_db
-            .store
-            .persist_event_with_execution(
-                &event("rolled-back-event"),
-                execution("duplicate-execution", 2),
-                source_reference("new-reference", "duplicate-execution", "rolled-back-event"),
-            )
-            .await
-            .expect_err("duplicate execution must fail");
-
-        assert!(error.to_string().contains("UNIQUE"));
-        assert!(test_db
-            .db
-            .get_event_by_id("rolled-back-event")
-            .await
-            .expect("query rolled-back event")
-            .is_none());
-    }
-
-    #[tokio::test]
-    async fn atomic_event_execution_persistence_rolls_back_event_and_execution_on_reference_failure(
-    ) {
-        let test_db = TestDatabase::new("atomic-reference-rollback").await;
-        test_db
-            .db
-            .insert_event(&event("existing-event"))
-            .await
-            .unwrap();
-        test_db
-            .store
-            .create_execution(execution("existing-execution", 1))
-            .await
-            .unwrap();
-        test_db
-            .store
-            .add_event_reference(source_reference(
-                "duplicate-reference",
-                "existing-execution",
-                "existing-event",
-            ))
-            .await
-            .unwrap();
-
-        let error = test_db
-            .store
-            .persist_event_with_execution(
-                &event("rolled-back-event"),
-                execution("rolled-back-execution", 2),
-                source_reference(
-                    "duplicate-reference",
-                    "rolled-back-execution",
-                    "rolled-back-event",
-                ),
-            )
-            .await
-            .expect_err("duplicate reference must fail");
-
-        assert!(error.to_string().contains("UNIQUE"));
-        assert!(test_db
-            .db
-            .get_event_by_id("rolled-back-event")
-            .await
-            .expect("query rolled-back event")
-            .is_none());
-        assert!(test_db
-            .store
-            .get_execution("rolled-back-execution")
-            .await
-            .expect("query rolled-back execution")
-            .is_none());
-    }
-
-    #[tokio::test]
-    async fn atomic_event_execution_persistence_rejects_mismatched_ids_before_insert() {
-        let test_db = TestDatabase::new("atomic-id-mismatch").await;
-        let error = test_db
-            .store
-            .persist_event_with_execution(
-                &event("event-1"),
-                execution("execution-1", 1),
-                source_reference("reference-1", "execution-2", "event-1"),
-            )
-            .await
-            .expect_err("mismatched execution ids must fail");
-
-        assert!(error.to_string().contains("execution mismatch"));
-        assert!(test_db
-            .db
-            .get_event_by_id("event-1")
-            .await
-            .expect("query rejected event")
-            .is_none());
-
-        let error = test_db
-            .store
-            .persist_event_with_execution(
-                &event("event-2"),
-                execution("execution-2", 1),
-                source_reference("reference-2", "execution-2", "different-event"),
-            )
-            .await
-            .expect_err("mismatched event ids must fail");
-        assert!(error.to_string().contains("event mismatch"));
-        assert!(test_db
-            .db
-            .get_event_by_id("event-2")
-            .await
-            .expect("query rejected event")
-            .is_none());
-    }
-
-    #[tokio::test]
-    async fn claim_next_is_exclusive_across_database_connections() {
-        let test_db = TestDatabase::new("claim-exclusive").await;
-        test_db
-            .store
-            .create_execution(execution("execution-1", 10))
-            .await
-            .unwrap();
-        let second_db = Db::connect(&test_db.config)
-            .await
-            .expect("open second database connection");
-        let second_store = ExecutionStore::new(second_db);
-
-        let (first, second) = tokio::join!(
-            test_db.store.claim_next("worker-1", "token-1", 10, 20),
-            second_store.claim_next("worker-2", "token-2", 10, 20)
-        );
-        let claims = [first.unwrap(), second.unwrap()];
-
-        assert_eq!(claims.iter().filter(|claim| claim.is_some()).count(), 1);
-        let claimed = claims.into_iter().flatten().next().unwrap();
-        assert_eq!(claimed.execution.execution_id, "execution-1");
-        assert_eq!(claimed.execution.attempt_count, 1);
-    }
-
-    #[tokio::test]
-    async fn kind_filtered_claim_skips_earlier_foreign_work() {
-        let test_db = TestDatabase::new("claim-kind-filter").await;
-        let mut foreign = execution("foreign-execution", 1);
-        foreign.execution_kind = "component_experiment".to_string();
-        test_db.store.create_execution(foreign).await.unwrap();
-        test_db
-            .store
-            .create_execution(execution("runtime-execution", 2))
-            .await
-            .unwrap();
-
-        let claimed = test_db
-            .store
-            .claim_next_of_kind("event_processing", "runtime-worker", "runtime-token", 2, 10)
-            .await
-            .unwrap()
-            .expect("runtime work must be claimed");
-
-        assert_eq!(claimed.execution.execution_id, "runtime-execution");
-        assert_eq!(
-            test_db
-                .store
-                .get_execution("foreign-execution")
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            ExecutionStatus::Pending
-        );
-    }
-
-    #[tokio::test]
-    async fn exact_id_claim_leaves_earlier_same_kind_work_pending() {
-        let test_db = TestDatabase::new("claim-exact-id").await;
-        test_db
-            .store
-            .create_execution(execution("earlier-execution", 1))
-            .await
-            .unwrap();
-        test_db
-            .store
-            .create_execution(execution("target-execution", 2))
-            .await
-            .unwrap();
-
-        let claimed = test_db
-            .store
-            .claim_execution_by_id(
-                "target-execution",
-                "event_processing",
-                "component-worker",
-                "target-token",
-                2,
-                10,
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(claimed.execution.execution_id, "target-execution");
-        assert_eq!(
-            test_db
-                .store
-                .get_execution("earlier-execution")
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            ExecutionStatus::Pending
-        );
-    }
-
-    #[tokio::test]
-    async fn exact_id_claim_rejects_kind_mismatch_without_claiming() {
-        let test_db = TestDatabase::new("claim-exact-kind-mismatch").await;
-        test_db
-            .store
-            .create_execution(execution("target-execution", 1))
-            .await
-            .unwrap();
-
-        let error = test_db
-            .store
-            .claim_execution_by_id(
-                "target-execution",
-                "component_experiment",
-                "component-worker",
-                "target-token",
-                1,
-                10,
-            )
-            .await
-            .expect_err("kind mismatch must fail");
-
-        assert!(error.to_string().contains("execution kind mismatch"));
-        assert_eq!(
-            test_db
-                .store
-                .get_execution("target-execution")
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            ExecutionStatus::Pending
-        );
-    }
-
-    #[tokio::test]
-    async fn exact_id_claim_reports_not_yet_eligible_without_claiming() {
-        let test_db = TestDatabase::new("claim-exact-ineligible").await;
-        test_db
-            .store
-            .create_execution(execution("future-execution", 20))
-            .await
-            .unwrap();
-
-        let error = test_db
-            .store
-            .claim_execution_by_id(
-                "future-execution",
-                "event_processing",
-                "component-worker",
-                "future-token",
-                10,
-                30,
-            )
-            .await
-            .expect_err("future work must not be claimed");
-
-        assert!(error.to_string().contains("not eligible"));
-        assert_eq!(
-            test_db
-                .store
-                .get_execution("future-execution")
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            ExecutionStatus::Pending
-        );
-    }
-
-    #[tokio::test]
-    async fn earliest_running_lease_expiry_filters_kind_and_returns_none_without_matches() {
-        let test_db = TestDatabase::new("earliest-runtime-lease").await;
-        for execution_id in ["runtime-later", "runtime-earlier"] {
-            test_db
-                .store
-                .create_execution(execution(execution_id, 1))
-                .await
-                .unwrap();
-        }
-        let mut foreign = execution("foreign-earliest", 1);
-        foreign.execution_kind = "component_experiment".to_string();
-        test_db.store.create_execution(foreign).await.unwrap();
-
-        test_db
-            .store
-            .claim_execution_by_id(
-                "runtime-later",
-                "event_processing",
-                "runtime-worker",
-                "runtime-later-token",
-                1,
-                80,
-            )
-            .await
-            .unwrap();
-        test_db
-            .store
-            .claim_execution_by_id(
-                "runtime-earlier",
-                "event_processing",
-                "runtime-worker",
-                "runtime-earlier-token",
-                1,
-                50,
-            )
-            .await
-            .unwrap();
-        test_db
-            .store
-            .claim_execution_by_id(
-                "foreign-earliest",
-                "component_experiment",
-                "component-worker",
-                "foreign-token",
-                1,
-                10,
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(
-            test_db
-                .store
-                .earliest_running_lease_expiry("event_processing")
-                .await
-                .unwrap(),
-            Some(50)
-        );
-        assert_eq!(
-            test_db
-                .store
-                .earliest_running_lease_expiry("unknown_kind")
-                .await
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            test_db
-                .store
-                .get_execution("foreign-earliest")
-                .await
-                .unwrap()
-                .unwrap()
-                .lease_expires_at_ms,
-            Some(10)
-        );
-    }
-
-    #[tokio::test]
-    async fn stale_recovery_requeues_only_retryable_work_and_requires_disposition_for_unknown() {
-        let test_db = TestDatabase::new("stale-recovery").await;
-        test_db
-            .store
-            .create_execution(execution("retryable", 1))
-            .await
-            .unwrap();
-        test_db
-            .store
-            .create_execution(execution("uncertain", 2))
-            .await
-            .unwrap();
-        test_db
-            .store
-            .claim_next("worker", "retry-token", 2, 10)
-            .await
-            .unwrap()
-            .unwrap();
-        test_db
-            .store
-            .claim_next("worker", "uncertain-token", 2, 10)
-            .await
-            .unwrap()
-            .unwrap();
-        test_db
-            .store
-            .set_recovery_safety(
-                "uncertain",
-                "uncertain-token",
-                RecoverySafety::CompletionMayBeUnknown,
-                3,
-            )
-            .await
-            .unwrap();
-
-        let recovery = test_db
-            .store
-            .recover_stale_of_kind("event_processing", 10)
-            .await
-            .unwrap();
-        assert_eq!(recovery.requeued_execution_ids, vec!["retryable"]);
-        assert_eq!(recovery.completion_unknown_execution_ids, vec!["uncertain"]);
-        assert_eq!(
-            test_db
-                .store
-                .get_execution("uncertain")
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            ExecutionStatus::CompletionUnknown
-        );
-        let reclaimed = test_db
-            .store
-            .claim_next("worker-2", "new-token", 10, 20)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(reclaimed.execution.execution_id, "retryable");
-        assert!(test_db
-            .store
-            .claim_next("worker-2", "none", 10, 20)
-            .await
-            .unwrap()
-            .is_none());
-
-        let disposed = test_db
-            .store
-            .resolve_completion_unknown(
-                "uncertain",
-                CompletionUnknownDisposition::Retry,
-                "operator verified the provider did not accept the request",
-                None,
-                11,
-            )
-            .await
-            .unwrap();
-        assert_eq!(disposed.status, ExecutionStatus::Pending);
-        assert_eq!(
-            disposed.operator_disposition,
-            Some(CompletionUnknownDisposition::Retry)
-        );
-    }
-
-    #[tokio::test]
-    async fn kind_filtered_stale_recovery_leaves_expired_foreign_work_running() {
-        let test_db = TestDatabase::new("stale-recovery-kind-filter").await;
-        for execution_id in ["runtime-retryable", "runtime-unknown"] {
-            test_db
-                .store
-                .create_execution(execution(execution_id, 1))
-                .await
-                .unwrap();
-        }
-        for execution_id in ["foreign-retryable", "foreign-unknown"] {
-            let mut foreign = execution(execution_id, 1);
-            foreign.execution_kind = "component_experiment".to_string();
-            test_db.store.create_execution(foreign).await.unwrap();
-        }
-
-        for (execution_id, kind, token) in [
-            (
-                "runtime-retryable",
-                "event_processing",
-                "runtime-retry-token",
-            ),
-            (
-                "runtime-unknown",
-                "event_processing",
-                "runtime-unknown-token",
-            ),
-            (
-                "foreign-retryable",
-                "component_experiment",
-                "foreign-retry-token",
-            ),
-            (
-                "foreign-unknown",
-                "component_experiment",
-                "foreign-unknown-token",
-            ),
-        ] {
-            test_db
-                .store
-                .claim_execution_by_id(execution_id, kind, "worker", token, 1, 5)
-                .await
-                .unwrap();
-        }
-        test_db
-            .store
-            .set_recovery_safety(
-                "runtime-unknown",
-                "runtime-unknown-token",
-                RecoverySafety::CompletionMayBeUnknown,
-                2,
-            )
-            .await
-            .unwrap();
-        test_db
-            .store
-            .set_recovery_safety(
-                "foreign-unknown",
-                "foreign-unknown-token",
-                RecoverySafety::CompletionMayBeUnknown,
-                2,
-            )
-            .await
-            .unwrap();
-
-        let recovered = test_db
-            .store
-            .recover_stale_of_kind("event_processing", 10)
-            .await
-            .unwrap();
-
-        assert_eq!(recovered.requeued_execution_ids, vec!["runtime-retryable"]);
-        assert_eq!(
-            recovered.completion_unknown_execution_ids,
-            vec!["runtime-unknown"]
-        );
-        for execution_id in ["foreign-retryable", "foreign-unknown"] {
-            let foreign = test_db
-                .store
-                .get_execution(execution_id)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(foreign.status, ExecutionStatus::Running);
-            assert_eq!(foreign.lease_expires_at_ms, Some(5));
-        }
-    }
-
-    #[tokio::test]
-    async fn completed_no_action_is_terminal_and_rejects_a_second_transition() {
-        let test_db = TestDatabase::new("no-action").await;
-        test_db
-            .store
-            .create_execution(execution("execution-1", 1))
-            .await
-            .unwrap();
-        test_db
-            .store
-            .claim_next("worker", "token", 1, 10)
-            .await
-            .unwrap();
-
-        let completed = test_db
-            .store
-            .finish_execution(
-                "execution-1",
-                "token",
-                ExecutionTerminalOutcome::CompletedNoAction {
-                    output: Some(json!({"reason": "nothing useful to add"})),
-                },
-                2,
-            )
-            .await
-            .unwrap();
-        assert_eq!(completed.status, ExecutionStatus::CompletedNoAction);
-        assert!(completed.status.is_terminal());
-        let error = test_db
-            .store
-            .finish_execution(
-                "execution-1",
-                "token",
-                ExecutionTerminalOutcome::Failed {
-                    error: "late failure".to_string(),
-                },
-                3,
-            )
-            .await
-            .expect_err("terminal execution must reject another transition");
-        assert!(error.to_string().contains("invalid execution transition"));
-    }
-
-    #[tokio::test]
-    async fn explicit_completion_unknown_is_terminal_until_operator_disposition() {
-        let test_db = TestDatabase::new("completion-unknown").await;
-        test_db
-            .store
-            .create_execution(execution("execution-1", 1))
-            .await
-            .unwrap();
-        test_db
-            .store
-            .claim_next("worker", "token", 1, 10)
-            .await
-            .unwrap();
-        let unknown = test_db
-            .store
-            .finish_execution(
-                "execution-1",
-                "token",
-                ExecutionTerminalOutcome::CompletionUnknown {
-                    reason: "provider timed out after accepting request".to_string(),
-                },
-                2,
-            )
-            .await
-            .unwrap();
-        assert_eq!(unknown.status, ExecutionStatus::CompletionUnknown);
-        assert_eq!(
-            unknown.completion_unknown_reason.as_deref(),
-            Some("provider timed out after accepting request")
-        );
-        assert!(test_db
-            .store
-            .claim_next("worker-2", "token-2", 2, 10)
-            .await
-            .unwrap()
-            .is_none());
-
-        let resolved = test_db
-            .store
-            .resolve_completion_unknown(
-                "execution-1",
-                CompletionUnknownDisposition::ConfirmCompleted,
-                "operator verified provider result",
-                Some(json!({"reply": "done"})),
-                3,
-            )
-            .await
-            .unwrap();
-        assert_eq!(resolved.status, ExecutionStatus::Completed);
-        assert_eq!(resolved.output, Some(json!({"reply": "done"})));
     }
 
     #[tokio::test]
@@ -1899,24 +882,16 @@ mod tests {
             .unwrap();
         test_db
             .store
-            .claim_next("worker", "token", 1, 10)
-            .await
-            .unwrap();
-        test_db
-            .store
-            .start_component_call(
-                NewComponentCall {
-                    component_call_id: "component-call-1".to_string(),
-                    execution_id: "execution-1".to_string(),
-                    component: "decision".to_string(),
-                    input: json!({"events": ["event-1"]}),
-                    rendered_prompt: Some("fixture prompt".to_string()),
-                    model: Some("fixture-model".to_string()),
-                    settings: json!({"temperature": 0.2}),
-                    started_at_ms: 2,
-                },
-                "token",
-            )
+            .start_component_call(NewComponentCall {
+                component_call_id: "component-call-1".to_string(),
+                execution_id: "execution-1".to_string(),
+                component: "decision".to_string(),
+                input: json!({"events": ["event-1"]}),
+                rendered_prompt: Some("fixture prompt".to_string()),
+                model: Some("fixture-model".to_string()),
+                settings: json!({"temperature": 0.2}),
+                started_at_ms: 2,
+            })
             .await
             .unwrap();
         test_db
@@ -1924,7 +899,6 @@ mod tests {
             .finish_component_call(
                 "execution-1",
                 "component-call-1",
-                "token",
                 ComponentCallOutcome::Completed {
                     output: json!({"action": null}),
                     memory_observations: Some(json!(["memory-a"])),
@@ -1976,5 +950,98 @@ mod tests {
             .unwrap();
         assert_eq!(projected.status, ProjectionStatus::Projected);
         assert_eq!(projected.attempt_count, 2);
+    }
+
+    #[tokio::test]
+    async fn start_is_observation_only_and_reopening_does_not_retry_it() {
+        let db = TestDatabase::new("observe-start").await;
+        let started = db
+            .store
+            .create_execution(execution("first", 10))
+            .await
+            .unwrap();
+        assert_eq!(started.status, ExecutionStatus::Started);
+        assert_eq!(started.started_at_ms, Some(10));
+        let json = serde_json::to_value(&started).unwrap();
+        for removed in [
+            "claim_owner",
+            "claim_token",
+            "lease_expires_at_ms",
+            "attempt_count",
+            "recovery_safety",
+            "eligible_at_ms",
+            "operator_disposition",
+        ] {
+            assert!(
+                json.get(removed).is_none(),
+                "{removed} is not an observation field"
+            );
+        }
+        let reopened = ExecutionStore::new(Db::connect(&db.config).await.unwrap());
+        assert_eq!(
+            reopened.get_execution("first").await.unwrap().unwrap(),
+            started
+        );
+    }
+
+    #[tokio::test]
+    async fn no_action_finish_is_visible_and_cannot_be_overwritten() {
+        let db = TestDatabase::new("observe-finish").await;
+        db.store
+            .create_execution(execution("first", 10))
+            .await
+            .unwrap();
+        assert!(db
+            .store
+            .finish_execution(
+                "first",
+                ExecutionTerminalOutcome::CompletedNoAction { output: None },
+                9
+            )
+            .await
+            .is_err());
+        let finished = db
+            .store
+            .finish_execution(
+                "first",
+                ExecutionTerminalOutcome::CompletedNoAction {
+                    output: Some(json!({"actions":[]})),
+                },
+                12,
+            )
+            .await
+            .unwrap();
+        assert_eq!(finished.status, ExecutionStatus::CompletedNoAction);
+        assert!(db
+            .store
+            .finish_execution(
+                "first",
+                ExecutionTerminalOutcome::Failed {
+                    error: "must not overwrite".into()
+                },
+                13
+            )
+            .await
+            .is_err());
+        assert_eq!(
+            db.store.get_execution("first").await.unwrap().unwrap(),
+            finished
+        );
+    }
+
+    #[tokio::test]
+    async fn observation_insert_failure_does_not_erase_canonical_history() {
+        let db = TestDatabase::new("independent-history").await;
+        db.db.insert_event(&eligible_event("source")).await.unwrap();
+        db.store
+            .create_execution(execution("duplicate", 10))
+            .await
+            .unwrap();
+        assert!(db
+            .store
+            .create_execution(execution("duplicate", 11))
+            .await
+            .is_err());
+        assert_eq!(db.db.load_latest_events(10).await.unwrap().len(), 1);
     }
 }

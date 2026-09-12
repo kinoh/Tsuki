@@ -1,5 +1,10 @@
 use crate::activation_concept_graph::ConceptGraphOps;
 use crate::activation_concept_graph::{ActiveGraphNode, ConceptGraphActivationReader};
+use crate::application::component_experiment_service::{
+    ComponentMemoryChange, ComponentMemoryChangeStatus, ComponentMemoryChanges,
+    ComponentMemoryObservations, ComponentMemoryRead,
+};
+use serde_json::json;
 use std::time::Instant;
 
 const RECALL_MAX_HOP: u32 = 2;
@@ -8,6 +13,8 @@ pub(crate) struct ConceptActivationResult {
     pub(crate) active_concepts_and_arousal: String,
     pub(crate) errors: Vec<String>,
     pub(crate) timings: Vec<ConceptActivationTiming>,
+    pub(crate) memory_observations: ComponentMemoryObservations,
+    pub(crate) memory_changes: ComponentMemoryChanges,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +35,8 @@ where
 {
     let mut errors = Vec::<String>::new();
     let mut timings = Vec::<ConceptActivationTiming>::new();
+    let mut memory_observations = ComponentMemoryObservations::default();
+    let mut memory_changes = ComponentMemoryChanges::default();
 
     if !seeds.is_empty() {
         let recall_started = Instant::now();
@@ -40,8 +49,38 @@ where
             recall_started.elapsed().as_millis(),
             recall_ok,
         ));
-        if let Err(err) = recall_result {
-            errors.push(format!("recall_query seeds={:?}: {}", seeds, err));
+        match recall_result {
+            Ok(output) => {
+                memory_changes.changes.push(ComponentMemoryChange {
+                    kind: "recall_query".to_string(),
+                    input: json!({ "seeds": seeds, "max_hop": RECALL_MAX_HOP }),
+                    status: if dry_run {
+                        ComponentMemoryChangeStatus::Intended
+                    } else {
+                        ComponentMemoryChangeStatus::Applied
+                    },
+                });
+                memory_observations.reads.push(ComponentMemoryRead {
+                    kind: "recall_query".to_string(),
+                    input: json!({ "seeds": seeds, "max_hop": RECALL_MAX_HOP }),
+                    output: Some(output),
+                    error: None,
+                });
+            }
+            Err(err) => {
+                errors.push(format!("recall_query seeds={:?}: {}", seeds, err));
+                memory_changes.changes.push(ComponentMemoryChange {
+                    kind: "recall_query".to_string(),
+                    input: json!({ "seeds": seeds, "max_hop": RECALL_MAX_HOP }),
+                    status: ComponentMemoryChangeStatus::Failure { error: err.clone() },
+                });
+                memory_observations.reads.push(ComponentMemoryRead {
+                    kind: "recall_query".to_string(),
+                    input: json!({ "seeds": seeds, "max_hop": RECALL_MAX_HOP }),
+                    output: None,
+                    error: Some(err),
+                });
+            }
         }
     }
 
@@ -54,9 +93,23 @@ where
         active_nodes_ok,
     ));
     let active_concepts_and_arousal = match active_nodes_result {
-        Ok(nodes) => render_active_nodes(nodes.as_slice()),
+        Ok(nodes) => {
+            memory_observations.reads.push(ComponentMemoryRead {
+                kind: "active_nodes".to_string(),
+                input: json!({ "limit": active_state_limit }),
+                output: Some(json!(nodes)),
+                error: None,
+            });
+            render_active_nodes(nodes.as_slice())
+        }
         Err(err) => {
             errors.push(format!("active_nodes: {}", err));
+            memory_observations.reads.push(ComponentMemoryRead {
+                kind: "active_nodes".to_string(),
+                input: json!({ "limit": active_state_limit }),
+                output: None,
+                error: Some(err),
+            });
             "none".to_string()
         }
     };
@@ -65,6 +118,8 @@ where
         active_concepts_and_arousal,
         errors,
         timings,
+        memory_observations,
+        memory_changes,
     }
 }
 

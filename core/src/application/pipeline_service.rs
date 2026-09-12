@@ -7,13 +7,8 @@ use crate::input_ingress::RouterInput;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PipelineIngressOutcome {
-    Enqueued {
-        event_id: String,
-        execution_id: String,
-    },
-    RecordedOnly {
-        event_id: String,
-    },
+    Published { event_id: String },
+    RecordedOnly { event_id: String },
 }
 
 pub(crate) async fn handle_input(
@@ -45,23 +40,15 @@ pub(crate) async fn handle_input(
         }
     };
     let outcome = match persisted {
-        PersistedIngress::EligibleInput {
-            input,
-            event_id,
-            execution_id,
-        } => {
+        PersistedIngress::EligibleInput { input, event_id } => {
             println!(
-                "PERF pipeline trace={} stage=persist_ingress ok=true eligible=true ms={} input_len={} event_id={} execution_id={}",
+                "PERF pipeline trace={} stage=persist_ingress ok=true eligible=true ms={} input_len={} event_id={}",
                 trace_id,
                 persist_started.elapsed().as_millis(),
                 input.display_text().len(),
-                event_id,
-                execution_id
+                event_id
             );
-            PipelineIngressOutcome::Enqueued {
-                event_id,
-                execution_id,
-            }
+            PipelineIngressOutcome::Published { event_id }
         }
         PersistedIngress::RecordedOnly { event_id } => {
             println!(
@@ -119,16 +106,11 @@ pub(crate) async fn handle_scheduler_notice(
     )
     .await?;
     match persisted {
-        PersistedIngress::EligibleInput {
-            event_id,
-            execution_id,
-            ..
-        } => Ok(PipelineIngressOutcome::Enqueued {
-            event_id,
-            execution_id,
-        }),
+        PersistedIngress::EligibleInput { event_id, .. } => {
+            Ok(PipelineIngressOutcome::Published { event_id })
+        }
         PersistedIngress::RecordedOnly { event_id } => Err(format!(
-            "scheduler notice was recorded without durable execution: event_id={event_id}"
+            "scheduler notice was not published as eligible input: event_id={event_id}"
         )),
     }
 }

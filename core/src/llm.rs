@@ -75,7 +75,7 @@ impl LlmError {
         }
     }
 
-    fn with_provider_calls(
+    pub(crate) fn with_provider_calls(
         message: impl Into<String>,
         provider_calls: Vec<LlmProviderCall>,
     ) -> Self {
@@ -267,7 +267,7 @@ impl LlmAdapter for ResponseApiAdapter {
             .unwrap_or_default()
             .as_millis();
         let total_started = Instant::now();
-        println!(
+        eprintln!(
             "PERF llm respond_id={} stage=start model={} input_chars={} max_tool_rounds={} tools={}",
             respond_id,
             self.config.model,
@@ -291,14 +291,14 @@ impl LlmAdapter for ResponseApiAdapter {
             for round in 0..self.config.max_tool_rounds {
                 let calls = response.function_calls.clone();
                 if calls.is_empty() {
-                    println!(
+                    eprintln!(
                         "PERF llm respond_id={} stage=tool_round round={} calls=0 stop=true",
                         respond_id,
                         round + 1
                     );
                     break;
                 }
-                println!(
+                eprintln!(
                     "PERF llm respond_id={} stage=tool_round round={} calls={}",
                     respond_id,
                     round + 1,
@@ -309,7 +309,7 @@ impl LlmAdapter for ResponseApiAdapter {
                 for call in &calls {
                     let tool_started = Instant::now();
                     let (output, trace) = build_tool_output_with_trace(call, handler.as_ref());
-                    println!(
+                    eprintln!(
                         "PERF llm respond_id={} stage=tool_call round={} name={} ms={} error={}",
                         respond_id,
                         round + 1,
@@ -343,7 +343,7 @@ impl LlmAdapter for ResponseApiAdapter {
         let usage_stat_id = provider_calls
             .last()
             .and_then(|call| call.usage_stat_id.clone());
-        println!(
+        eprintln!(
             "PERF llm respond_id={} stage=end total_ms={} output_chars={} tool_calls={} llm_rounds={}",
             respond_id,
             total_started.elapsed().as_millis(),
@@ -394,7 +394,7 @@ impl ResponseApiAdapter {
                 let usage_stat_id = self
                     .record_provider_usage(&response.response_id, usage.as_ref())
                     .await;
-                println!(
+                eprintln!(
                     "PERF llm respond_id={} stage=llm_call round={} ms={} ok=true provider_response_id={}",
                     respond_id, ordinal, elapsed_ms, response.response_id
                 );
@@ -410,7 +410,7 @@ impl ResponseApiAdapter {
             }
             Err(error) => {
                 let message = error.to_string();
-                println!(
+                eprintln!(
                     "PERF llm respond_id={} stage=llm_call round={} ms={} ok=false error={}",
                     respond_id, ordinal, elapsed_ms, message
                 );
@@ -441,7 +441,7 @@ impl ResponseApiAdapter {
             "provider request budget refused before transport: {}",
             exhausted
         );
-        println!(
+        eprintln!(
             "PERF llm respond_id={} stage=llm_call round={} ms=0 ok=false transport_sent=false error={}",
             respond_id, ordinal, message
         );

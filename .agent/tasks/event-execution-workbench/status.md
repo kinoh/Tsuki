@@ -1,5 +1,59 @@
 # Event Execution Workbench Status
 
+## Final integration verification — 2026-09-12
+
+All revision worker ownership has been released to main. Main has finished the queue-free
+runtime/store/HTTP/CLI assembly and migrated both inline test suites; thought tests now live in
+thought_process_service_tests.rs. The final implementation is verified, with only serialization
+of the following commit and completion record pending. Historical blocked worker checks below
+are superseded by these combined-tree results.
+
+Verified from /home/kino/src/tsuki, using CARGO_HOME=/tmp/tsuki-event-workbench-cargo-home and
+CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target:
+
+- `cargo test --offline --manifest-path core/Cargo.toml --no-fail-fast --message-format=short --quiet`:
+  main 165/165, link_submodule_concepts 17/17, merge_toml 2/2, verify_sse_embedding 0 tests; all passed.
+  This includes strict missing-actions rejection, shipped prompt/action-shape alignment, actual
+  persisted cognition/action DTO+fixture-output comparison, all thought emission failure gates,
+  failed paid-call evidence, full failed cognition memory evidence, queue-free delivery/store
+  behavior, embedding accounting, and conversation-recall error propagation.
+- `cargo build --offline --manifest-path core/Cargo.toml --bin tsuki-core-rust --message-format=short`:
+  passed. Dead-code warnings remain; no compiler errors.
+- Actual built binary `component inspect-{decision,contributor,cognition,action-execution}` with
+  the matching checked-in input fixtures: all four returned valid standalone JSON.
+- Actual built binary `component run-{decision,contributor}` with matching input/response fixtures,
+  `--adapter fixture --fixture PATH --adapter-invocation-limit 1`, plus `run-cognition` and
+  `run-action-execution` with their input fixtures: all four completed, stdout parsed as exactly
+  JSON, no paid provider budget/calls. Cognition/action outputs matched the shared output fixtures.
+  Action diagnostic lines remained on stderr.
+- `node core/tests/web-workbench/debug_ui.test.mjs`: 12 passed, 0 failed.
+- `/tmp/tsuki-contract-validation-fkxlsM/venv/bin/python api-specs/tests/validate_contracts.py`:
+  contract_ok paths=20 schemas=86 operations=22 fixtures=8 refs=resolved. Existing RefResolver
+  deprecation warning only.
+- Scoped rustfmt checks of every changed/new Rust file and `git diff --check`: passed.
+- Delivery search: removed queue config has no production override/env/workflow dependency;
+  default image merge still carries core/config.toml. Existing CI runs cargo test and the Web/API
+  validators. No new secret or environment variable was introduced. Shipped decision instructions
+  now request full operation/motive/target/aim payloads, not the removed source-only shape.
+
+The runtime consumes the existing best-effort event broadcast sequentially; delivery lag is logged,
+not replayed from observation rows. Projection repair is separate and retained. No live provider,
+browser/server, production service, push/deploy, ignored file, or existing process stop was used.
+No main command remains running. Intent: commit all reconciled released implementation paths,
+then record the resulting hash and close the task. No staging of unrelated files.
+
+## Backend integration progress — 2026-09-12T21:35+09:00
+
+Released API/Web/docs increment committed as b8ad02d. Main subsequently corrected the stale
+deliberation_contributors field in CognitionSnapshot schema/fixtures and added actual persisted
+DTO/fixture-output regression tests. Main now owns component_experiment_service.rs (explicit p7
+release at21:31); its old queue tests are migrated to embedded fixtures and observation identities.
+Latest test compile has no main-owned file errors but remains incomplete while p7 migrates thought
+tests and caller/error types. No cargo command remains running in main after that compile.
+Main also owns llm.rs diagnostic stdout->stderr routing for machine-readable standalone JSON.
+Other active ownership remains: p7 thought/emitter/paid error tests, p5 standalone runtime tests,
+p8 fallible recall service/tests. No other work is dispatched; finish these bounded slices.
+
 ## Integration checkpoint — 2026-09-12T21:14+09:00
 
 Main verified the corrected Web wrapper (Node behavior 12/12), API validator (20 paths, 86

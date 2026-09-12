@@ -1,14 +1,11 @@
 use crate::clock::now_iso8601;
 use crate::config::DbConfig;
-use crate::conversation_recall_projection::CONVERSATION_RECALL_PROJECTION;
-use crate::conversation_recall_store::conversation_recall_text;
 use crate::event::Event;
 use crate::execution_store::{
-    CallUsageRecord, CompletionUnknownDisposition, ComponentCallOutcome, ComponentCallRecord,
-    ComponentCallStatus, EventProjectionStateRecord, EventReferenceKind, ExecutionClaim,
-    ExecutionEventReference, ExecutionMode, ExecutionRecord, ExecutionStatus,
-    ExecutionTerminalOutcome, NewComponentCall, NewExecution, NewExecutionEventReference,
-    PaidCallKind, PersistedEventExecution, ProjectionStatus, RecoverySafety, StaleRecoveryResult,
+    CallUsageRecord, ComponentCallOutcome, ComponentCallRecord, ComponentCallStatus,
+    EventProjectionStateRecord, EventReferenceKind, ExecutionEventReference, ExecutionMode,
+    ExecutionRecord, ExecutionStatus, ExecutionTerminalOutcome, NewComponentCall, NewExecution,
+    NewExecutionEventReference, PaidCallKind, ProjectionStatus,
 };
 use libsql::{params, Connection, Row};
 use serde_json::Value;
@@ -219,37 +216,16 @@ impl Db {
         execution_id TEXT PRIMARY KEY,\
         execution_kind TEXT NOT NULL,\
         mode TEXT NOT NULL CHECK (mode IN ('runtime', 'experiment')),\
-        status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'completed', 'completed_no_action', 'failed', 'budget_stopped', 'completion_unknown')),\
+        status TEXT NOT NULL CHECK (status IN ('started', 'completed', 'completed_no_action', 'failed', 'budget_stopped')),\
         input_json TEXT NOT NULL,\
         config_json TEXT NOT NULL,\
         output_json TEXT,\
         error TEXT,\
-        eligible_at_ms INTEGER NOT NULL,\
         created_at_ms INTEGER NOT NULL,\
         updated_at_ms INTEGER NOT NULL,\
-        started_at_ms INTEGER,\
-        finished_at_ms INTEGER,\
-        claim_owner TEXT,\
-        claim_token TEXT,\
-        lease_expires_at_ms INTEGER,\
-        attempt_count INTEGER NOT NULL CHECK (attempt_count >= 0),\
-        recovery_safety TEXT NOT NULL CHECK (recovery_safety IN ('retryable', 'completion_may_be_unknown')),\
-        completion_unknown_reason TEXT,\
-        operator_disposition TEXT CHECK (operator_disposition IS NULL OR operator_disposition IN ('retry', 'confirm_completed', 'confirm_completed_no_action', 'confirm_failed')),\
-        operator_disposition_reason TEXT\
+        started_at_ms INTEGER NOT NULL,\
+        finished_at_ms INTEGER\
       )",
-            params![],
-        )
-        .await?;
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_executions_claimable \
-             ON executions(status, eligible_at_ms, created_at_ms, execution_id)",
-            params![],
-        )
-        .await?;
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_executions_stale \
-             ON executions(status, lease_expires_at_ms, recovery_safety)",
             params![],
         )
         .await?;
@@ -258,7 +234,7 @@ impl Db {
         component_call_id TEXT PRIMARY KEY,\
         execution_id TEXT NOT NULL,\
         component TEXT NOT NULL,\
-        status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'budget_stopped', 'completion_unknown')),\
+        status TEXT NOT NULL CHECK (status IN ('started', 'completed', 'failed', 'budget_stopped')),\
         input_json TEXT NOT NULL,\
         rendered_prompt TEXT,\
         model TEXT,\
@@ -353,34 +329,6 @@ impl Db {
             params![],
         )
         .await?;
-        conn.execute(
-            "CREATE TRIGGER IF NOT EXISTS trg_execution_completion_unknown_calls \
-             AFTER UPDATE OF status ON executions \
-             WHEN OLD.status = 'running' AND NEW.status = 'completion_unknown' \
-             BEGIN \
-               UPDATE execution_component_calls \
-               SET status = 'completion_unknown', \
-                   error = COALESCE(error, NEW.completion_unknown_reason), \
-                   finished_at_ms = COALESCE(finished_at_ms, NEW.finished_at_ms) \
-               WHERE execution_id = NEW.execution_id AND status = 'running'; \
-             END",
-            params![],
-        )
-        .await?;
-        conn.execute(
-            "CREATE TRIGGER IF NOT EXISTS trg_execution_stale_retryable_calls \
-             AFTER UPDATE OF status ON executions \
-             WHEN OLD.status = 'running' AND NEW.status = 'pending' \
-             BEGIN \
-               UPDATE execution_component_calls \
-               SET status = 'failed', \
-                   error = COALESCE(error, 'execution lease expired before a completion-risk boundary'), \
-                   finished_at_ms = COALESCE(finished_at_ms, NEW.updated_at_ms) \
-               WHERE execution_id = NEW.execution_id AND status = 'running'; \
-             END",
-            params![],
-        )
-        .await?;
         let now = now_iso8601();
         conn.execute(
             "INSERT OR IGNORE INTO runtime_config (id, enable_notification, enable_sensory, updated_at) \
@@ -462,141 +410,6 @@ impl Db {
                 rollback_after_error(
                     &conn,
                     "insert event/pending projection state",
-                    operation_error,
-                )
-                .await
-            }
-        }
-    }
-
-    pub(crate) async fn persist_event_with_execution(
-        &self,
-        event: &Event,
-        execution: NewExecution,
-        source_reference: NewExecutionEventReference,
-    ) -> DbResult<PersistedEventExecution> {
-        validate_new_execution(&execution)?;
-        validate_event_reference(&source_reference)?;
-        if source_reference.kind != EventReferenceKind::Source {
-            return Err(invalid_data(format!(
-                "atomic event persistence requires a source reference: reference_id={}",
-                source_reference.reference_id
-            )));
-        }
-        if source_reference.component_call_id.is_some() {
-            return Err(invalid_data(format!(
-                "atomic source reference must not identify a component call: reference_id={}",
-                source_reference.reference_id
-            )));
-        }
-        if source_reference.execution_id != execution.execution_id {
-            return Err(invalid_data(format!(
-                "atomic event persistence execution mismatch: execution_id={} reference_execution_id={}",
-                execution.execution_id, source_reference.execution_id
-            )));
-        }
-        if source_reference.event_id != event.event_id {
-            return Err(invalid_data(format!(
-                "atomic event persistence event mismatch: event_id={} reference_event_id={}",
-                event.event_id, source_reference.event_id
-            )));
-        }
-
-        let event_payload_json = serde_json::to_string(&event.payload)?;
-        let event_tags_json = serde_json::to_string(&event.meta.tags)?;
-        let input_json = serde_json::to_string(&execution.input)?;
-        let config_json = serde_json::to_string(&execution.config)?;
-        let conn = self.conn.lock().await;
-        conn.execute("BEGIN IMMEDIATE", params![]).await?;
-
-        let operation = async {
-            conn.execute(
-                "INSERT INTO events (event_id, ts, source, modality, payload_json, tags_json) \
-                 VALUES (?, ?, ?, ?, ?, ?)",
-                params![
-                    event.event_id.as_str(),
-                    event.ts.as_str(),
-                    event.source.as_str(),
-                    event.modality.as_str(),
-                    event_payload_json,
-                    event_tags_json
-                ],
-            )
-            .await?;
-            conn.execute(
-                "INSERT INTO executions (\
-                   execution_id, execution_kind, mode, status, input_json, config_json,\
-                   eligible_at_ms, created_at_ms, updated_at_ms, attempt_count, recovery_safety\
-                 ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, 0, 'retryable')",
-                params![
-                    execution.execution_id.as_str(),
-                    execution.execution_kind.as_str(),
-                    execution.mode.as_str(),
-                    input_json,
-                    config_json,
-                    execution.eligible_at_ms,
-                    execution.created_at_ms,
-                    execution.created_at_ms
-                ],
-            )
-            .await?;
-            conn.execute(
-                "INSERT INTO execution_event_references (\
-                   reference_id, execution_id, component_call_id, event_id, kind, position, created_at_ms\
-                 ) VALUES (?, ?, NULL, ?, 'source', ?, ?)",
-                params![
-                    source_reference.reference_id.as_str(),
-                    source_reference.execution_id.as_str(),
-                    source_reference.event_id.as_str(),
-                    source_reference.position,
-                    source_reference.created_at_ms
-                ],
-            )
-            .await?;
-            if conversation_recall_text(event).is_some() {
-                insert_pending_projection_state(
-                    &conn,
-                    CONVERSATION_RECALL_PROJECTION,
-                    &event.event_id,
-                    source_reference.created_at_ms,
-                )
-                .await?;
-            }
-            let stored_execution = select_execution(&conn, &execution.execution_id)
-                .await?
-                .ok_or_else(|| {
-                    invalid_data(format!(
-                        "execution disappeared inside atomic persistence: execution_id={}",
-                        execution.execution_id
-                    ))
-                })?;
-            Ok::<ExecutionRecord, Box<dyn Error + Send + Sync>>(stored_execution)
-        }
-        .await;
-
-        match operation {
-            Ok(stored_execution) => match conn.execute("COMMIT", params![]).await {
-                Ok(_) => Ok(PersistedEventExecution {
-                    event_id: event.event_id.clone(),
-                    execution: stored_execution,
-                    source_reference: ExecutionEventReference {
-                        reference_id: source_reference.reference_id,
-                        execution_id: source_reference.execution_id,
-                        component_call_id: None,
-                        event_id: source_reference.event_id,
-                        kind: EventReferenceKind::Source,
-                        position: source_reference.position,
-                        created_at_ms: source_reference.created_at_ms,
-                    },
-                }),
-                Err(commit_error) => {
-                    rollback_after_error(&conn, "commit", commit_error.into()).await
-                }
-            },
-            Err(operation_error) => {
-                rollback_after_error(
-                    &conn,
-                    "insert event/execution/source reference/pending projection state",
                     operation_error,
                 )
                 .await
@@ -1288,15 +1101,15 @@ impl Db {
         conn.execute(
             "INSERT INTO executions (\
                execution_id, execution_kind, mode, status, input_json, config_json,\
-               eligible_at_ms, created_at_ms, updated_at_ms, attempt_count, recovery_safety\
-             ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, 0, 'retryable')",
+               created_at_ms, updated_at_ms, started_at_ms\
+             ) VALUES (?, ?, ?, 'started', ?, ?, ?, ?, ?)",
             params![
                 execution.execution_id.as_str(),
                 execution.execution_kind.as_str(),
                 execution.mode.as_str(),
                 input_json,
                 config_json,
-                execution.eligible_at_ms,
+                execution.created_at_ms,
                 execution.created_at_ms,
                 execution.created_at_ms
             ],
@@ -1329,10 +1142,7 @@ impl Db {
         let mut rows = conn
             .query(
                 "SELECT execution_id, execution_kind, mode, status, input_json, config_json,\
-                        output_json, error, eligible_at_ms, created_at_ms, updated_at_ms,\
-                        started_at_ms, finished_at_ms, claim_owner, claim_token, lease_expires_at_ms,\
-                        attempt_count, recovery_safety, completion_unknown_reason,\
-                        operator_disposition, operator_disposition_reason \
+                        output_json, error, created_at_ms, updated_at_ms, started_at_ms, finished_at_ms \
                  FROM executions \
                  ORDER BY created_at_ms DESC, execution_id DESC LIMIT ?",
                 params![usize_to_i64("execution list limit", limit)?],
@@ -1358,10 +1168,7 @@ impl Db {
         let mut rows = conn
             .query(
                 "SELECT e.execution_id, e.execution_kind, e.mode, e.status, e.input_json, e.config_json,\
-                        e.output_json, e.error, e.eligible_at_ms, e.created_at_ms, e.updated_at_ms,\
-                        e.started_at_ms, e.finished_at_ms, e.claim_owner, e.claim_token, e.lease_expires_at_ms,\
-                        e.attempt_count, e.recovery_safety, e.completion_unknown_reason,\
-                        e.operator_disposition, e.operator_disposition_reason \
+                        e.output_json, e.error, e.created_at_ms, e.updated_at_ms, e.started_at_ms, e.finished_at_ms \
                  FROM executions e \
                  WHERE EXISTS (\
                    SELECT 1 FROM execution_event_references r \
@@ -1378,511 +1185,54 @@ impl Db {
         Ok(executions)
     }
 
-    pub(crate) async fn claim_next_execution(
-        &self,
-        worker_id: &str,
-        claim_token: &str,
-        now_ms: i64,
-        lease_expires_at_ms: i64,
-    ) -> DbResult<Option<ExecutionClaim>> {
-        require_non_empty("worker_id", worker_id)?;
-        require_non_empty("claim_token", claim_token)?;
-        if lease_expires_at_ms <= now_ms {
-            return Err(invalid_data(format!(
-                "execution lease must expire after claim time: worker_id={worker_id} now_ms={now_ms} lease_expires_at_ms={lease_expires_at_ms}"
-            )));
-        }
-
-        let conn = self.conn.lock().await;
-        let mut rows = conn
-            .query(
-                "UPDATE executions \
-                 SET status = 'running', claim_owner = ?, claim_token = ?, lease_expires_at_ms = ?,\
-                     attempt_count = attempt_count + 1, started_at_ms = COALESCE(started_at_ms, ?),\
-                     updated_at_ms = ?, recovery_safety = 'retryable' \
-                 WHERE execution_id = (\
-                   SELECT execution_id FROM executions \
-                   WHERE status = 'pending' AND eligible_at_ms <= ? \
-                   ORDER BY eligible_at_ms ASC, created_at_ms ASC, execution_id ASC LIMIT 1\
-                 ) AND status = 'pending' \
-                 RETURNING execution_id, execution_kind, mode, status, input_json, config_json,\
-                           output_json, error, eligible_at_ms, created_at_ms, updated_at_ms,\
-                           started_at_ms, finished_at_ms, claim_owner, claim_token, lease_expires_at_ms,\
-                           attempt_count, recovery_safety, completion_unknown_reason,\
-                           operator_disposition, operator_disposition_reason",
-                params![
-                    worker_id,
-                    claim_token,
-                    lease_expires_at_ms,
-                    now_ms,
-                    now_ms,
-                    now_ms
-                ],
-            )
-            .await?;
-        match rows.next().await? {
-            Some(row) => {
-                let execution = execution_from_row(&row)?;
-                Ok(Some(ExecutionClaim {
-                    execution,
-                    claim_token: claim_token.to_string(),
-                }))
-            }
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn claim_next_execution_of_kind(
-        &self,
-        execution_kind: &str,
-        worker_id: &str,
-        claim_token: &str,
-        now_ms: i64,
-        lease_expires_at_ms: i64,
-    ) -> DbResult<Option<ExecutionClaim>> {
-        require_non_empty("execution_kind", execution_kind)?;
-        require_non_empty("worker_id", worker_id)?;
-        require_non_empty("claim_token", claim_token)?;
-        if lease_expires_at_ms <= now_ms {
-            return Err(invalid_data(format!(
-                "execution lease must expire after claim time: execution_kind={execution_kind} worker_id={worker_id} now_ms={now_ms} lease_expires_at_ms={lease_expires_at_ms}"
-            )));
-        }
-
-        let conn = self.conn.lock().await;
-        let mut rows = conn
-            .query(
-                "UPDATE executions \
-                 SET status = 'running', claim_owner = ?, claim_token = ?, lease_expires_at_ms = ?,\
-                     attempt_count = attempt_count + 1, started_at_ms = COALESCE(started_at_ms, ?),\
-                     updated_at_ms = ?, recovery_safety = 'retryable' \
-                 WHERE execution_id = (\
-                   SELECT execution_id FROM executions \
-                   WHERE execution_kind = ? AND status = 'pending' AND eligible_at_ms <= ? \
-                   ORDER BY eligible_at_ms ASC, created_at_ms ASC, execution_id ASC LIMIT 1\
-                 ) AND execution_kind = ? AND status = 'pending' \
-                 RETURNING execution_id, execution_kind, mode, status, input_json, config_json,\
-                           output_json, error, eligible_at_ms, created_at_ms, updated_at_ms,\
-                           started_at_ms, finished_at_ms, claim_owner, claim_token, lease_expires_at_ms,\
-                           attempt_count, recovery_safety, completion_unknown_reason,\
-                           operator_disposition, operator_disposition_reason",
-                params![
-                    worker_id,
-                    claim_token,
-                    lease_expires_at_ms,
-                    now_ms,
-                    now_ms,
-                    execution_kind,
-                    now_ms,
-                    execution_kind
-                ],
-            )
-            .await?;
-        match rows.next().await? {
-            Some(row) => {
-                let execution = execution_from_row(&row)?;
-                Ok(Some(ExecutionClaim {
-                    execution,
-                    claim_token: claim_token.to_string(),
-                }))
-            }
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn claim_execution_by_id(
-        &self,
-        execution_id: &str,
-        expected_execution_kind: &str,
-        worker_id: &str,
-        claim_token: &str,
-        now_ms: i64,
-        lease_expires_at_ms: i64,
-    ) -> DbResult<ExecutionClaim> {
-        require_non_empty("execution_id", execution_id)?;
-        require_non_empty("expected_execution_kind", expected_execution_kind)?;
-        require_non_empty("worker_id", worker_id)?;
-        require_non_empty("claim_token", claim_token)?;
-        if lease_expires_at_ms <= now_ms {
-            return Err(invalid_data(format!(
-                "execution lease must expire after claim time: execution_id={execution_id} worker_id={worker_id} now_ms={now_ms} lease_expires_at_ms={lease_expires_at_ms}"
-            )));
-        }
-
-        let conn = self.conn.lock().await;
-        let mut rows = conn
-            .query(
-                "UPDATE executions \
-                 SET status = 'running', claim_owner = ?, claim_token = ?, lease_expires_at_ms = ?,\
-                     attempt_count = attempt_count + 1, started_at_ms = COALESCE(started_at_ms, ?),\
-                     updated_at_ms = ?, recovery_safety = 'retryable' \
-                 WHERE execution_id = ? AND execution_kind = ? AND status = 'pending' \
-                   AND eligible_at_ms <= ? \
-                 RETURNING execution_id, execution_kind, mode, status, input_json, config_json,\
-                           output_json, error, eligible_at_ms, created_at_ms, updated_at_ms,\
-                           started_at_ms, finished_at_ms, claim_owner, claim_token, lease_expires_at_ms,\
-                           attempt_count, recovery_safety, completion_unknown_reason,\
-                           operator_disposition, operator_disposition_reason",
-                params![
-                    worker_id,
-                    claim_token,
-                    lease_expires_at_ms,
-                    now_ms,
-                    now_ms,
-                    execution_id,
-                    expected_execution_kind,
-                    now_ms
-                ],
-            )
-            .await?;
-        if let Some(row) = rows.next().await? {
-            return Ok(ExecutionClaim {
-                execution: execution_from_row(&row)?,
-                claim_token: claim_token.to_string(),
-            });
-        }
-        drop(rows);
-
-        let execution = select_execution(&conn, execution_id)
-            .await?
-            .ok_or_else(|| {
-                invalid_data(format!(
-                    "execution not found for claim: execution_id={execution_id}"
-                ))
-            })?;
-        if execution.execution_kind != expected_execution_kind {
-            return Err(invalid_data(format!(
-                "execution kind mismatch for claim: execution_id={execution_id} expected={expected_execution_kind} actual={}",
-                execution.execution_kind
-            )));
-        }
-        if execution.status != ExecutionStatus::Pending {
-            return Err(invalid_transition(
-                "claim_execution_by_id",
-                execution_id,
-                "pending execution",
-            ));
-        }
-        Err(invalid_data(format!(
-            "execution is not eligible for claim: execution_id={execution_id} eligible_at_ms={} now_ms={now_ms}",
-            execution.eligible_at_ms
-        )))
-    }
-
-    pub(crate) async fn earliest_running_execution_lease_expiry(
-        &self,
-        execution_kind: &str,
-    ) -> DbResult<Option<i64>> {
-        require_non_empty("execution_kind", execution_kind)?;
-        let conn = self.conn.lock().await;
-        let mut rows = conn
-            .query(
-                "SELECT lease_expires_at_ms FROM executions \
-                 WHERE execution_kind = ? AND status = 'running' \
-                 ORDER BY lease_expires_at_ms ASC, execution_id ASC LIMIT 1",
-                params![execution_kind],
-            )
-            .await?;
-        let Some(row) = rows.next().await? else {
-            return Ok(None);
-        };
-        let lease_expires_at_ms: Option<i64> = row.get(0)?;
-        lease_expires_at_ms.map(Some).ok_or_else(|| {
-            invalid_data(format!(
-                "running execution lacks lease expiry: execution_kind={execution_kind}"
-            ))
-        })
-    }
-
-    pub(crate) async fn renew_execution_claim(
-        &self,
-        execution_id: &str,
-        claim_token: &str,
-        now_ms: i64,
-        lease_expires_at_ms: i64,
-    ) -> DbResult<ExecutionRecord> {
-        require_non_empty("execution_id", execution_id)?;
-        require_non_empty("claim_token", claim_token)?;
-        if lease_expires_at_ms <= now_ms {
-            return Err(invalid_data(format!(
-                "renewed execution lease must expire after update time: execution_id={execution_id} now_ms={now_ms} lease_expires_at_ms={lease_expires_at_ms}"
-            )));
-        }
-        let conn = self.conn.lock().await;
-        let mut rows = conn
-            .query(
-                "UPDATE executions SET lease_expires_at_ms = ?, updated_at_ms = ? \
-                 WHERE execution_id = ? AND status = 'running' AND claim_token = ? \
-                 RETURNING execution_id, execution_kind, mode, status, input_json, config_json,\
-                           output_json, error, eligible_at_ms, created_at_ms, updated_at_ms,\
-                           started_at_ms, finished_at_ms, claim_owner, claim_token, lease_expires_at_ms,\
-                           attempt_count, recovery_safety, completion_unknown_reason,\
-                           operator_disposition, operator_disposition_reason",
-                params![lease_expires_at_ms, now_ms, execution_id, claim_token],
-            )
-            .await?;
-        rows.next()
-            .await?
-            .map(|row| execution_from_row(&row))
-            .transpose()?
-            .ok_or_else(|| {
-                invalid_transition(
-                    "renew_execution_claim",
-                    execution_id,
-                    "running execution owned by claim_token",
-                )
-            })
-    }
-
-    pub(crate) async fn set_execution_recovery_safety(
-        &self,
-        execution_id: &str,
-        claim_token: &str,
-        recovery_safety: RecoverySafety,
-        updated_at_ms: i64,
-    ) -> DbResult<ExecutionRecord> {
-        require_non_empty("execution_id", execution_id)?;
-        require_non_empty("claim_token", claim_token)?;
-        let conn = self.conn.lock().await;
-        let mut rows = conn
-            .query(
-                "UPDATE executions SET recovery_safety = ?, updated_at_ms = ? \
-                 WHERE execution_id = ? AND status = 'running' AND claim_token = ? \
-                 RETURNING execution_id, execution_kind, mode, status, input_json, config_json,\
-                           output_json, error, eligible_at_ms, created_at_ms, updated_at_ms,\
-                           started_at_ms, finished_at_ms, claim_owner, claim_token, lease_expires_at_ms,\
-                           attempt_count, recovery_safety, completion_unknown_reason,\
-                           operator_disposition, operator_disposition_reason",
-                params![
-                    recovery_safety.as_str(),
-                    updated_at_ms,
-                    execution_id,
-                    claim_token
-                ],
-            )
-            .await?;
-        rows.next()
-            .await?
-            .map(|row| execution_from_row(&row))
-            .transpose()?
-            .ok_or_else(|| {
-                invalid_transition(
-                    "set_execution_recovery_safety",
-                    execution_id,
-                    "running execution owned by claim_token",
-                )
-            })
-    }
-
+    /// Store an observed finish; this never schedules or authorizes an invocation.
     pub(crate) async fn finish_execution(
         &self,
         execution_id: &str,
-        claim_token: &str,
         outcome: ExecutionTerminalOutcome,
         finished_at_ms: i64,
     ) -> DbResult<ExecutionRecord> {
         require_non_empty("execution_id", execution_id)?;
-        require_non_empty("claim_token", claim_token)?;
         let status = outcome.status();
-        debug_assert!(status.is_terminal());
-        let (output_json, error, completion_unknown_reason) = match outcome {
+        let (output_json, error) = match outcome {
             ExecutionTerminalOutcome::Completed { output } => {
-                (Some(serde_json::to_string(&output)?), None, None)
+                (Some(serde_json::to_string(&output)?), None)
             }
             ExecutionTerminalOutcome::CompletedNoAction { output } => (
                 output.as_ref().map(serde_json::to_string).transpose()?,
-                None,
                 None,
             ),
             ExecutionTerminalOutcome::Failed { error }
             | ExecutionTerminalOutcome::BudgetStopped { error } => {
                 require_non_empty("execution terminal error", &error)?;
-                (None, Some(error), None)
-            }
-            ExecutionTerminalOutcome::CompletionUnknown { reason } => {
-                require_non_empty("completion-unknown reason", &reason)?;
-                (None, None, Some(reason))
+                (None, Some(error))
             }
         };
-
         let conn = self.conn.lock().await;
-        let mut rows = conn
-            .query(
-                "UPDATE executions \
-                 SET status = ?, output_json = ?, error = ?, completion_unknown_reason = ?,\
-                     finished_at_ms = ?, updated_at_ms = ?, lease_expires_at_ms = NULL \
-                 WHERE execution_id = ? AND status = 'running' AND claim_token = ? \
-                 RETURNING execution_id, execution_kind, mode, status, input_json, config_json,\
-                           output_json, error, eligible_at_ms, created_at_ms, updated_at_ms,\
-                           started_at_ms, finished_at_ms, claim_owner, claim_token, lease_expires_at_ms,\
-                           attempt_count, recovery_safety, completion_unknown_reason,\
-                           operator_disposition, operator_disposition_reason",
-                params![
-                    status.as_str(),
-                    output_json,
-                    error,
-                    completion_unknown_reason,
-                    finished_at_ms,
-                    finished_at_ms,
-                    execution_id,
-                    claim_token
-                ],
-            )
-            .await?;
-        rows.next()
-            .await?
-            .map(|row| execution_from_row(&row))
-            .transpose()?
-            .ok_or_else(|| {
-                invalid_transition(
-                    "finish_execution",
-                    execution_id,
-                    "running execution owned by claim_token",
-                )
-            })
-    }
-
-    pub(crate) async fn recover_stale_executions_of_kind(
-        &self,
-        execution_kind: &str,
-        now_ms: i64,
-    ) -> DbResult<StaleRecoveryResult> {
-        require_non_empty("execution_kind", execution_kind)?;
-        let conn = self.conn.lock().await;
-        let completion_unknown_execution_ids = {
-            let mut rows = conn
-                .query(
-                    "UPDATE executions \
-                     SET status = 'completion_unknown',\
-                         completion_unknown_reason = 'lease expired after a paid call or external side effect may have completed',\
-                         finished_at_ms = ?, updated_at_ms = ?, lease_expires_at_ms = NULL \
-                     WHERE execution_kind = ? AND status = 'running' \
-                       AND lease_expires_at_ms IS NOT NULL AND lease_expires_at_ms <= ? \
-                       AND recovery_safety = 'completion_may_be_unknown' \
-                     RETURNING execution_id",
-                    params![now_ms, now_ms, execution_kind, now_ms],
-                )
-                .await?;
-            let mut ids = Vec::new();
-            while let Some(row) = rows.next().await? {
-                ids.push(row.get(0)?);
-            }
-            ids
-        };
-        let requeued_execution_ids = {
-            let mut rows = conn
-                .query(
-                    "UPDATE executions \
-                     SET status = 'pending', claim_owner = NULL, claim_token = NULL,\
-                         lease_expires_at_ms = NULL, started_at_ms = NULL, finished_at_ms = NULL,\
-                         output_json = NULL, error = NULL, recovery_safety = 'retryable', updated_at_ms = ? \
-                     WHERE execution_kind = ? AND status = 'running' \
-                       AND lease_expires_at_ms IS NOT NULL AND lease_expires_at_ms <= ? \
-                       AND recovery_safety = 'retryable' \
-                     RETURNING execution_id",
-                    params![now_ms, execution_kind, now_ms],
-                )
-                .await?;
-            let mut ids = Vec::new();
-            while let Some(row) = rows.next().await? {
-                ids.push(row.get(0)?);
-            }
-            ids
-        };
-        Ok(StaleRecoveryResult {
-            requeued_execution_ids,
-            completion_unknown_execution_ids,
-        })
-    }
-
-    pub(crate) async fn resolve_completion_unknown(
-        &self,
-        execution_id: &str,
-        disposition: CompletionUnknownDisposition,
-        reason: &str,
-        output: Option<Value>,
-        resolved_at_ms: i64,
-    ) -> DbResult<ExecutionRecord> {
-        require_non_empty("execution_id", execution_id)?;
-        require_non_empty("operator disposition reason", reason)?;
-        if disposition == CompletionUnknownDisposition::ConfirmCompleted && output.is_none() {
-            return Err(invalid_data(format!(
-                "confirm_completed requires output: execution_id={execution_id}"
-            )));
+        let changed = conn.execute(
+            "UPDATE executions SET status = ?, output_json = ?, error = ?, finished_at_ms = ?, updated_at_ms = ? \
+             WHERE execution_id = ? AND status = 'started' AND started_at_ms <= ?",
+            params![status.as_str(), output_json, error, finished_at_ms, finished_at_ms, execution_id, finished_at_ms],
+        ).await?;
+        if changed != 1 {
+            return Err(invalid_transition(
+                "finish_execution",
+                execution_id,
+                "one unfinished start observation with a nondecreasing timestamp",
+            ));
         }
-        let resolved_status = disposition.resolved_status();
-        let output_json = match disposition {
-            CompletionUnknownDisposition::ConfirmCompleted
-            | CompletionUnknownDisposition::ConfirmCompletedNoAction => {
-                output.as_ref().map(serde_json::to_string).transpose()?
-            }
-            CompletionUnknownDisposition::Retry | CompletionUnknownDisposition::ConfirmFailed => {
-                None
-            }
-        };
-        let error = (disposition == CompletionUnknownDisposition::ConfirmFailed)
-            .then(|| reason.to_string());
-        let (eligible_at_ms, finished_at_ms): (Option<i64>, Option<i64>) =
-            if disposition == CompletionUnknownDisposition::Retry {
-                (Some(resolved_at_ms), None)
-            } else {
-                (None, Some(resolved_at_ms))
-            };
-
-        let conn = self.conn.lock().await;
-        let mut rows = conn
-            .query(
-                "UPDATE executions \
-                 SET status = ?, output_json = ?, error = ?,\
-                     eligible_at_ms = COALESCE(?, eligible_at_ms),\
-                     started_at_ms = CASE WHEN ? = 'retry' THEN NULL ELSE started_at_ms END,\
-                     finished_at_ms = ?, updated_at_ms = ?,\
-                     claim_owner = CASE WHEN ? = 'retry' THEN NULL ELSE claim_owner END,\
-                     claim_token = CASE WHEN ? = 'retry' THEN NULL ELSE claim_token END,\
-                     lease_expires_at_ms = NULL, recovery_safety = 'retryable',\
-                     operator_disposition = ?, operator_disposition_reason = ? \
-                 WHERE execution_id = ? AND status = 'completion_unknown' \
-                 RETURNING execution_id, execution_kind, mode, status, input_json, config_json,\
-                           output_json, error, eligible_at_ms, created_at_ms, updated_at_ms,\
-                           started_at_ms, finished_at_ms, claim_owner, claim_token, lease_expires_at_ms,\
-                           attempt_count, recovery_safety, completion_unknown_reason,\
-                           operator_disposition, operator_disposition_reason",
-                params![
-                    resolved_status.as_str(),
-                    output_json,
-                    error,
-                    eligible_at_ms,
-                    disposition.as_str(),
-                    finished_at_ms,
-                    resolved_at_ms,
-                    disposition.as_str(),
-                    disposition.as_str(),
-                    disposition.as_str(),
-                    reason,
-                    execution_id
-                ],
-            )
-            .await?;
-        rows.next()
-            .await?
-            .map(|row| execution_from_row(&row))
-            .transpose()?
-            .ok_or_else(|| {
-                invalid_transition(
-                    "resolve_completion_unknown",
-                    execution_id,
-                    "completion_unknown",
-                )
-            })
+        select_execution(&conn, execution_id).await?.ok_or_else(|| {
+            invalid_data(format!(
+                "execution disappeared after finish: {execution_id}"
+            ))
+        })
     }
 
     pub(crate) async fn start_component_call(
         &self,
         call: NewComponentCall,
-        claim_token: &str,
     ) -> DbResult<ComponentCallRecord> {
         validate_new_component_call(&call)?;
-        require_non_empty("claim_token", claim_token)?;
         let input_json = serde_json::to_string(&call.input)?;
         let settings_json = serde_json::to_string(&call.settings)?;
         let conn = self.conn.lock().await;
@@ -1892,11 +1242,7 @@ impl Db {
                    component_call_id, execution_id, component, status, input_json, rendered_prompt,\
                    model, settings_json, started_at_ms\
                  ) \
-                 SELECT ?, ?, ?, 'running', ?, ?, ?, ?, ? \
-                 WHERE EXISTS (\
-                   SELECT 1 FROM executions \
-                   WHERE execution_id = ? AND status = 'running' AND claim_token = ?\
-                 )",
+                 VALUES (?, ?, ?, 'started', ?, ?, ?, ?, ?)",
                 params![
                     call.component_call_id.as_str(),
                     call.execution_id.as_str(),
@@ -1905,9 +1251,7 @@ impl Db {
                     call.rendered_prompt,
                     call.model,
                     settings_json,
-                    call.started_at_ms,
-                    call.execution_id.as_str(),
-                    claim_token
+                    call.started_at_ms
                 ],
             )
             .await?;
@@ -1915,7 +1259,7 @@ impl Db {
             return Err(invalid_transition(
                 "start_component_call",
                 &call.execution_id,
-                "running execution owned by claim_token",
+                "existing parent execution observation",
             ));
         }
         select_component_call(&conn, &call.component_call_id)
@@ -1928,17 +1272,52 @@ impl Db {
             })
     }
 
+    /// Complete a progressively captured input and memory trace, independently of outcome.
+    pub(crate) async fn record_component_snapshot(
+        &self,
+        call: NewComponentCall,
+        memory_observations: Option<Value>,
+        memory_changes: Option<Value>,
+    ) -> DbResult<ComponentCallRecord> {
+        validate_new_component_call(&call)?;
+        let conn = self.conn.lock().await;
+        let changed = conn.execute(
+            "UPDATE execution_component_calls SET input_json = ?, rendered_prompt = ?, model = ?, settings_json = ?, \
+             memory_observations_json = ?, memory_changes_json = ? \
+             WHERE component_call_id = ? AND execution_id = ? AND component = ? AND status = 'started'",
+            params![
+                serde_json::to_string(&call.input)?, call.rendered_prompt, call.model,
+                serde_json::to_string(&call.settings)?,
+                memory_observations.as_ref().map(serde_json::to_string).transpose()?,
+                memory_changes.as_ref().map(serde_json::to_string).transpose()?,
+                call.component_call_id.as_str(), call.execution_id.as_str(), call.component.as_str(),
+            ],
+        ).await?;
+        if changed != 1 {
+            return Err(invalid_data(format!(
+                "component snapshot has no matching unfinished observation: execution_id={} component_call_id={}",
+                call.execution_id, call.component_call_id,
+            )));
+        }
+        select_component_call(&conn, &call.component_call_id)
+            .await?
+            .ok_or_else(|| {
+                invalid_data(format!(
+                    "component observation disappeared: {}",
+                    call.component_call_id
+                ))
+            })
+    }
+
     pub(crate) async fn finish_component_call(
         &self,
         execution_id: &str,
         component_call_id: &str,
-        claim_token: &str,
         outcome: ComponentCallOutcome,
         finished_at_ms: i64,
     ) -> DbResult<ComponentCallRecord> {
         require_non_empty("execution_id", execution_id)?;
         require_non_empty("component_call_id", component_call_id)?;
-        require_non_empty("claim_token", claim_token)?;
         let status = outcome.status();
         let (output_json, error, memory_observations_json, memory_changes_json) = match outcome {
             ComponentCallOutcome::Completed {
@@ -1962,22 +1341,14 @@ impl Db {
                 require_non_empty("component-call error", &error)?;
                 (None, Some(error), None, None)
             }
-            ComponentCallOutcome::CompletionUnknown { reason } => {
-                require_non_empty("component completion-unknown reason", &reason)?;
-                (None, Some(reason), None, None)
-            }
         };
         let conn = self.conn.lock().await;
         let mut rows = conn
             .query(
                 "UPDATE execution_component_calls \
-                 SET status = ?, output_json = ?, error = ?, memory_observations_json = ?,\
-                     memory_changes_json = ?, finished_at_ms = ? \
-                 WHERE component_call_id = ? AND execution_id = ? AND status = 'running' \
-                   AND EXISTS (\
-                     SELECT 1 FROM executions \
-                     WHERE execution_id = ? AND status = 'running' AND claim_token = ?\
-                   ) \
+                 SET status = ?, output_json = ?, error = ?, memory_observations_json = COALESCE(?, memory_observations_json),\
+                     memory_changes_json = COALESCE(?, memory_changes_json), finished_at_ms = ? \
+                 WHERE component_call_id = ? AND execution_id = ? AND status = 'started' AND started_at_ms <= ? \
                  RETURNING component_call_id, execution_id, component, status, input_json,\
                            rendered_prompt, model, settings_json, output_json, error,\
                            memory_observations_json, memory_changes_json, started_at_ms, finished_at_ms",
@@ -1990,8 +1361,7 @@ impl Db {
                     finished_at_ms,
                     component_call_id,
                     execution_id,
-                    execution_id,
-                    claim_token
+                    finished_at_ms
                 ],
             )
             .await?;
@@ -2001,7 +1371,7 @@ impl Db {
             .transpose()?
             .ok_or_else(|| {
                 invalid_data(format!(
-                    "invalid component-call transition: operation=finish_component_call execution_id={execution_id} component_call_id={component_call_id} expected=running call and matching running execution claim"
+                    "invalid component-call transition: operation=finish_component_call execution_id={execution_id} component_call_id={component_call_id} expected=one unfinished component observation with a nondecreasing timestamp"
                 ))
             })
     }
@@ -2438,10 +1808,7 @@ async fn select_execution(
     let mut rows = conn
         .query(
             "SELECT execution_id, execution_kind, mode, status, input_json, config_json,\
-                    output_json, error, eligible_at_ms, created_at_ms, updated_at_ms,\
-                    started_at_ms, finished_at_ms, claim_owner, claim_token, lease_expires_at_ms,\
-                    attempt_count, recovery_safety, completion_unknown_reason,\
-                    operator_disposition, operator_disposition_reason \
+                    output_json, error, created_at_ms, updated_at_ms, started_at_ms, finished_at_ms \
              FROM executions WHERE execution_id = ? LIMIT 1",
             params![execution_id],
         )
@@ -2458,8 +1825,6 @@ fn execution_from_row(row: &Row) -> DbResult<ExecutionRecord> {
     let input_json: String = row.get(4)?;
     let config_json: String = row.get(5)?;
     let output_json: Option<String> = row.get(6)?;
-    let recovery_safety: String = row.get(17)?;
-    let operator_disposition: Option<String> = row.get(19)?;
     Ok(ExecutionRecord {
         execution_id: row.get(0)?,
         execution_kind: row.get(1)?,
@@ -2469,23 +1834,10 @@ fn execution_from_row(row: &Row) -> DbResult<ExecutionRecord> {
         config: serde_json::from_str(&config_json)?,
         output: parse_optional_json(output_json)?,
         error: row.get(7)?,
-        eligible_at_ms: row.get(8)?,
-        created_at_ms: row.get(9)?,
-        updated_at_ms: row.get(10)?,
-        started_at_ms: row.get(11)?,
-        finished_at_ms: row.get(12)?,
-        claim_owner: row.get(13)?,
-        claim_token: row.get(14)?,
-        lease_expires_at_ms: row.get(15)?,
-        attempt_count: row.get(16)?,
-        recovery_safety: RecoverySafety::parse(&recovery_safety).map_err(invalid_data)?,
-        completion_unknown_reason: row.get(18)?,
-        operator_disposition: operator_disposition
-            .as_deref()
-            .map(CompletionUnknownDisposition::parse)
-            .transpose()
-            .map_err(invalid_data)?,
-        operator_disposition_reason: row.get(20)?,
+        created_at_ms: row.get(8)?,
+        updated_at_ms: row.get(9)?,
+        started_at_ms: row.get(10)?,
+        finished_at_ms: row.get(11)?,
     })
 }
 

@@ -325,6 +325,10 @@ def validate_contract(document: dict[str, Any]) -> tuple[int, int, int]:
         "cognition input must include event history and captured snapshot",
     )
     require(
+        "deliberation_contributors" not in schemas["CognitionSnapshot"]["properties"],
+        "active contributors are orchestration configuration, not cognition input",
+    )
+    require(
         set(schemas["ActionComponentInput"].get("required", []))
         == {"origin", "available_actions", "selected_actions", "action_context", "fixture_effects"},
         "action input must include typed selection and effect fixtures",

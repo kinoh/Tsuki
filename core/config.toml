@@ -2,9 +2,6 @@
 port = 2953
 admin_cookie_secure = false
 
-[execution]
-claim_lease_ms = 60000
-
 [llm]
 model = "gpt-5.4-mini"
 router_model = "gpt-5-nano"
@@ -90,13 +87,16 @@ Recent events:
 {{recent_event_history}}
 Execution reason: {{execution_reason}}"""
 
-decision_action_planning_instructions = """The actions array is an ordered action plan.
+decision_action_planning_instructions = """Return one JSON object with exactly actions and reason; reason explains the selected plan, including an empty plan.
+The actions array is an ordered action plan.
 Decision is responsible for listing every action needed to realize the selected intent.
 External work and user-visible speech are separate actions.
 perform_task carries out external work and does not substitute for user_reply.
 When perform_task handles a user request, include a later user_reply unless the request is explicitly internal or system-only.
 If the selected intent requires the user to receive an answer, completion notice, failure notice, or result summary, include a user_reply action in the ordered plan even when perform_task is also present.
-A later user_reply may use the results of earlier actions; keep its payload as {"source":"..."} and choose exactly one deliberation candidate by source."""
+A later user_reply may use the results of earlier actions.
+Each user_reply payload must contain the full pragmatic intent: operation, motive, target, and aim. target and aim must be nonempty.
+Deliberation contributions are source/text observations, not identifiers to place in an action payload. Do not return intent scores or a source-only payload."""
 
 router_symbolizer_instructions = """You are a router symbolizer. Describe the provided input literally and concisely in plain text.
 Include what you observe factually and the sensory impression it conveys.

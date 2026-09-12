@@ -27,7 +27,7 @@ WebSocket input and scheduler notice input use the same event-delivery contract.
 module owns production of `scheduler.notice`; application orchestration consumes it as a runtime
 source event. The event is tagged `scheduler.notice`, `input`, and `type:scheduler_notice`.
 `scheduler.fired` remains a separate scheduler audit fact. A broadcast subscriber must not create a
-second scheduler input or control whether the notice is processed.
+second scheduler input; the runtime consumer handles the original notice just like other inputs.
 
 When runtime observes an eligible primary input, it serially invokes the thought process and
 records an execution start observation. The execution record preserves source, consumed, and
@@ -40,9 +40,11 @@ Execution observation statuses are:
 
 - `started`: a start was observed without a terminal observation; it is not worker liveness or
   permission to retry;
-- `completed`: one or more selected actions completed;
+- `completed`: the thought process returned with selected actions; inspect each action result for
+  its individual success or failure;
 - `completed_no_action`: Decision intentionally selected no action;
-- `failed`: execution failed with a known non-completion result;
+- `failed`: execution reported a concrete error; this does not imply that earlier external effects
+  were absent or rolled back;
 - `budget_stopped`: an explicit provider-request allowance prevented another request.
 
 Component observations use `started`, `completed`, `failed`, and `budget_stopped`. A recorded start
@@ -183,6 +185,14 @@ and contributor `--fixture PATH` CLI option reads a response file and embeds its
 payload before execution; no path is sent to HTTP or persisted in the experiment configuration.
 All checked-in files under `core/tests/fixtures/component-experiments/` are synthetic, contain no
 credentials or production event references, and use no live provider or external effect.
+
+Standalone commands write one JSON result to standard output and diagnostics to standard error,
+so a captured result can be inspected or imported without stripping runtime log lines. A failed
+experiment still prints its failure envelope and exits nonzero.
+
+Memory capability or canonical event-persistence failures are propagated before starting dependent
+thought stages. Completed observations and concrete failure evidence remain inspectable; failures
+are not substituted with empty recall, zero usage, or a successful memory mutation.
 
 All four experiment POST routes return the existing wrapper:
 

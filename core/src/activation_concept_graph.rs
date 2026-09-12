@@ -187,7 +187,7 @@ struct VectorCandidate {
     semantic: f64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct ActiveGraphNode {
     pub(crate) label: String,
     pub(crate) arousal: f64,

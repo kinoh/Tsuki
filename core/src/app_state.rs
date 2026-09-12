@@ -1,8 +1,7 @@
 use crate::activation_concept_graph::ConceptGraphStore;
 use crate::application::module_bootstrap::Modules;
 use crate::config::{
-    ConversationRecallConfig, ExecutionConfig, InternalPromptConfig, LimitsConfig, RouterConfig,
-    TtsConfig,
+    ConversationRecallConfig, InternalPromptConfig, LimitsConfig, RouterConfig, TtsConfig,
 };
 use crate::conversation_recall_store::ConversationRecallStore;
 use crate::db::Db;
@@ -53,7 +52,6 @@ pub(crate) struct AuthState {
 
 #[derive(Clone)]
 pub(crate) struct AppConfigState {
-    pub(crate) execution: ExecutionConfig,
     pub(crate) limits: LimitsConfig,
     pub(crate) router: RouterConfig,
     pub(crate) conversation_recall: ConversationRecallConfig,
