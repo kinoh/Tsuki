@@ -101,3 +101,9 @@ Fix persistence and isolation correctness first; deliver a complete Decision sav
 ## Open Requirement Questions
 
 None blocking implementation. Monetary pricing is deliberately not presumed: report observed tokens/calls and explicit budget units truthfully. Live paid/provider verification and production rollout are outside this authorization.
+
+## Continuation
+
+The user explicitly said "continue" after the initial persistence/component implementation. The full assignment and authorization remain in force. Director inspection found the Sol orchestrator idle with a prior Codex usage-limit error; retry the same role/model and reconcile existing worker sessions and pending test results from durable records. Do not silently substitute a different orchestrator model or assume unfinished work is complete.
+
+The orchestrator resumed successfully on the same Sol model. Its read-only Herdr discovery then encountered automatic-review timeouts. Director-side approved read-only discovery succeeded: persistence worker `tsuki-event-store` (`w4:p5`, Sol) and accounting worker `tsuki-component-lab` (`w4:p7`, Terra) were both idle after the same prior usage-limit interruption. The director is relaying the user's continuation to those existing workers on their unchanged assignments and reporting the recovered lifecycle information to the orchestrator; ownership and work scope do not change.

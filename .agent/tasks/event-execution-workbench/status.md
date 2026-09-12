@@ -1,7 +1,7 @@
 # Event Execution Workbench Status
 
-Updated: 2026-09-12T15:57:22+09:00
-State: standalone component milestone committed; persistence active; LLM call-accounting continuation ready.
+Updated: 2026-09-12T16:20:00+09:00
+State: standalone component milestone and durable persistence substrate complete; LLM call accounting active; runtime integration pending.
 Owner: `tsuki-event-orch`, independent `gpt-5.6-sol` orchestrator in Herdr `w4:p6`.
 Brief: [brief.md](brief.md).
 Repository: `/home/kino/src/tsuki`, branch `main`, initial HEAD `dbae0ea`.
@@ -11,8 +11,8 @@ Initial uncommitted changes: none.
 
 - Director: Herdr `w4:p2`, user-facing Astra session.
 - Orchestrator: created sibling pane `w4:p6`; starting `tsuki-event-orch` with model `gpt-5.6-sol`, `--approve-for-me --no-alt-screen`.
-- Persistence worker: `tsuki-event-store`, independent `gpt-5.6-sol` in Herdr `w4:p5`, active on [execution-persistence](work/execution-persistence.md). Work-record ownership transferred when prompted.
-- Component worker: `tsuki-component-lab`, independent `gpt-5.6-terra` in Herdr `w4:p7`, active on [component-workbench](work/component-workbench.md). Work-record ownership transferred when prompted.
+- Persistence worker: `tsuki-event-store`, independent `gpt-5.6-sol` in Herdr `w4:p5`; [execution-persistence](work/execution-persistence.md) is complete and commit-ready.
+- Component worker: `tsuki-component-lab`, independent `gpt-5.6-terra` in Herdr `w4:p7`; the initial [component-workbench](work/component-workbench.md) slice is committed and the related [llm-call-accounting](work/llm-call-accounting.md) continuation is active.
 
 ## Work Items
 
@@ -35,16 +35,15 @@ Initial uncommitted changes: none.
 - `0f920f4 fix: gate event publication on persistence` makes canonical append the gate before broadcast and conversation-recall projection, returns typed persistence/projection outcomes, logs correlated failures, and adds focused failure-order tests.
 - `98ac320 fix: propagate canonical event failures` separates ingress persistence from reasoning disposition and propagates canonical failures through WebSocket pipeline, trigger/admin endpoints, scheduler, and self-improvement processing instead of continuing dependent behavior.
 - `06becd7 feat: add standalone component workbench` implements typed Decision/contributor inputs and origins, shared runtime/standalone executors, strict fixtures, explicit finite paid-call budgets, no-action success, and standalone inspect/run CLI. Scoped static checks passed; Cargo verification remains pending integrated persistence compilation.
+- The resumed orchestrator reconciled both workers after their usage-limit interruptions without substituting roles or models. The director's continuation amendment remains part of the authoritative brief and is included in the next serialized commit.
+- Durable persistence now provides typed execution, claim/recovery, component-call, explicit event-reference, nullable per-call usage, and projection-state records. Atomic eligible ingress persistence commits the canonical event, pending execution, and source reference together or rolls all three back.
+- Final post-change persistence verification used `CARGO_HOME=/tmp/tsuki-event-workbench-cargo-home CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target cargo test execution_store::tests --no-fail-fast` from `core/`: 11 passed, 0 failed, 93 filtered out. Scoped rustfmt and diff checks also pass. No provider or production service was invoked.
 - `rustfmt --edition 2021 --check core/src/application/event_service.rs` and formatting of the other changed Rust files succeeded; `git diff --check` succeeded before both implementation commits.
 - Initial focused Rust test preparation found the pinned `rmcp` Git dependency absent from the local Cargo cache. The director clarified that pinned dependency downloads are authorized while offline verification still forbids live provider/production-service calls. `env CARGO_HOME=/tmp/tsuki-event-workbench-cargo-home CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target cargo fetch --locked` then completed successfully with escalation. Focused/full compilation waits for the two active workers to reach coherent checkpoints so their shared-worktree partial edits are not mistaken for integration failures.
 
-## Pending Operations and Next Actions
-
-- Inspect and implement the orchestrator-owned canonical persistence/publication failure boundary without overlapping worker paths.
-- Implement persistence/isolation correctness first, then the complete standalone Decision milestone and the remaining execution-management, component, observability, UI, documentation, and verification scope.
-
 ## Pending Operations
 
-- `tsuki-event-store` is implementing the durable persistence substrate in the shared worktree. Inspect with `herdr agent get/read tsuki-event-store`; do not rerun or reassign until its work record and actual files are reconciled.
-- `tsuki-component-lab` is implementing typed standalone Decision/contributor execution in the shared worktree. Inspect with `herdr agent get/read tsuki-component-lab`; do not rerun or reassign until its work record and actual files are reconciled.
-- Both workers were instructed not to stage or commit. The orchestrator owns serialized staging/commits after each reported coherent checkpoint.
+- Commit the reconciled durable persistence files, shared module declaration, status, and director-only brief continuation as one serialized increment without staging the active LLM-accounting paths.
+- Complete per-provider-call LLM accounting and its offline tool-loop tests.
+- Wire atomic ingress to durable runtime claims, restart recovery, explicit terminal outcomes, component inspection records, source/consumed/produced references, and projection repair state.
+- Complete persisted execution/component APIs, Web UI save/import/run/compare flows, experiment capability isolation, embedding accounting, API/design/ADR documentation, and full offline verification. The initial component milestone is not the terminal state.

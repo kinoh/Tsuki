@@ -10,6 +10,7 @@ mod db;
 mod debug_api;
 mod event;
 mod event_store;
+mod execution_store;
 mod input_ingress;
 mod llm;
 mod mcp;
