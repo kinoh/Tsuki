@@ -20,7 +20,8 @@ Initial uncommitted changes: none.
 - [component-workbench](work/component-workbench.md): complete in `06becd7`; reusable typed Decision/contributor execution, standalone CLI, strict fixtures, internal adapter-invocation budgets, and focused offline tests.
 - [llm-call-accounting](work/llm-call-accounting.md): complete in `80e50dd`; every tool-loop provider call, unknown-aware aggregation, per-call errors/usage, and component-envelope mapping.
 - [runtime-execution](work/runtime-execution.md): atomic ingress enqueue, durable claim processing, restart recovery, execution/component/event-reference persistence, and experiment isolation. Related `gpt-5.6-sol` continuation in `w4:p5` after the persistence substrate commit.
-- [provider-request-budget](work/provider-request-budget.md): complete and reclaimed for serialized commit; concurrency-safe finite allowance is enforced before every actual LLM or paid embedding provider request and is wired into both main and standalone crate roots.
+- [provider-request-budget](work/provider-request-budget.md): complete in `45c0590`; concurrency-safe finite allowance is enforced before every actual LLM or paid embedding provider request and is wired into both main and standalone crate roots.
+- [component-experiments](work/component-experiments.md): planned related Terra continuation for persisted, provider-budgeted Decision and individual-contributor experiments shared by CLI and HTTP assembly.
 - Orchestrator-owned integration: ingress/event publication correctness, pipeline execution management, AppState/server/API/UI wiring, architectural docs/ADR, full verification, and serialized commits.
 
 ## Checks and Evidence
@@ -50,6 +51,6 @@ Initial uncommitted changes: none.
 ## Pending Operations
 
 - Durable persistence was serialized as `fbebd54 feat: add durable execution persistence`, including the director-only continuation amendment and final 11/11 focused-test evidence.
-- Serialize the verified provider-request-budget increment without staging runtime/API work in progress.
+- Provider request budgeting was serialized as `45c0590 feat: enforce provider request budgets` without staging runtime/API work in progress.
 - Wire atomic ingress to durable runtime claims, restart recovery, explicit terminal outcomes, component inspection records, source/consumed/produced references, and projection repair state.
 - Complete persisted execution/component APIs, Web UI save/import/run/compare flows, experiment capability isolation, embedding accounting, API/design/ADR documentation, and full offline verification. The initial component milestone is not the terminal state.
