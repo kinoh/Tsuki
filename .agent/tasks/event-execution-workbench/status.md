@@ -1,7 +1,7 @@
 # Event Execution Workbench Status
 
-Updated: 2026-09-12T18:25:00+09:00
-State: standalone component milestone, durable persistence, inspection API, provider-call accounting, and paid-provider-request budget complete; durable runtime execution passed integrated unit verification and is ready for serialization.
+Updated: 2026-09-12T18:30:00+09:00
+State: durable runtime execution is committed; component experiments and projection repair are assigned in parallel while orchestrator integrates server lifecycle and embedding accounting.
 Owner: `tsuki-event-orch`, independent `gpt-5.6-sol` orchestrator in Herdr `w4:p6`.
 Brief: [brief.md](brief.md).
 Repository: `/home/kino/src/tsuki`, branch `main`, initial HEAD `dbae0ea`.
@@ -19,10 +19,10 @@ Initial uncommitted changes: none.
 - [execution-persistence](work/execution-persistence.md): complete in `fbebd54`; durable records, claim/recovery transitions, causality references, usage persistence, and focused DB tests.
 - [component-workbench](work/component-workbench.md): complete in `06becd7`; reusable typed Decision/contributor execution, standalone CLI, strict fixtures, internal adapter-invocation budgets, and focused offline tests.
 - [llm-call-accounting](work/llm-call-accounting.md): complete in `80e50dd`; every tool-loop provider call, unknown-aware aggregation, per-call errors/usage, and component-envelope mapping.
-- [runtime-execution](work/runtime-execution.md): atomic ingress enqueue, durable claim processing, restart recovery, execution/component/event-reference persistence, and experiment isolation. Related `gpt-5.6-sol` continuation in `w4:p5` after the persistence substrate commit.
+- [runtime-execution](work/runtime-execution.md): complete in `41ccce9`; atomic ingress enqueue, durable claim processing, restart recovery, execution/component/event-reference persistence, and experiment isolation.
 - [provider-request-budget](work/provider-request-budget.md): complete in `45c0590`; concurrency-safe finite allowance is enforced before every actual LLM or paid embedding provider request and is wired into both main and standalone crate roots.
-- [component-experiments](work/component-experiments.md): planned related Terra continuation for persisted, provider-budgeted Decision and individual-contributor experiments shared by CLI and HTTP assembly.
-- [projection-repair](work/projection-repair.md): planned after runtime path serialization; durable conversation-recall lag/failure state and explicit canonical-event replay without history rewrite.
+- [component-experiments](work/component-experiments.md): resuming in `w4:p7` after runtime handoff; persisted, provider-budgeted Decision and individual-contributor experiments shared by CLI and HTTP assembly.
+- [projection-repair](work/projection-repair.md): assigned to `tsuki-event-store` in `w4:p5` after runtime serialization; durable conversation-recall lag/failure state and explicit canonical-event replay without history rewrite.
 - Orchestrator-owned integration: ingress/event publication correctness, pipeline execution management, AppState/server/API/UI wiring, architectural docs/ADR, full verification, and serialized commits.
 
 ## Checks and Evidence
@@ -56,6 +56,6 @@ Initial uncommitted changes: none.
 
 - Durable persistence was serialized as `fbebd54 feat: add durable execution persistence`, including the director-only continuation amendment and final 11/11 focused-test evidence.
 - Provider request budgeting was serialized as `45c0590 feat: enforce provider request budgets` without staging runtime/API work in progress.
-- Review and serialize the commit-ready runtime execution increment without the unrelated component-experiment record or static UI drafts.
+- Durable runtime execution was serialized as `41ccce9 feat: process events through durable executions` without the unrelated component-experiment record or static UI drafts.
 - Wire atomic ingress to durable runtime claims, restart recovery, explicit terminal outcomes, component inspection records, source/consumed/produced references, and projection repair state.
 - Complete persisted execution/component APIs, Web UI save/import/run/compare flows, experiment capability isolation, embedding accounting, API/design/ADR documentation, and full offline verification. The initial component milestone is not the terminal state.

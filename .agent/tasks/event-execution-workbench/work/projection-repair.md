@@ -1,8 +1,10 @@
 # Conversation Recall Projection Repair Work Item
 
-Updated: 2026-09-12T18:28:00+09:00
-State: planned; runtime-owned event/DB paths must be serialized before ownership transfers.
-Owner: `tsuki-event-orch`, independent `gpt-5.6-sol` orchestrator in Herdr `w4:p6`.
+Updated: 2026-09-12T18:30:00+09:00
+State: assigned; runtime paths were serialized in `41ccce9` and source implementation may begin.
+Owner: `tsuki-event-store`, independent `gpt-5.6-sol` worker in Herdr `w4:p5` (ownership transfers with the assignment prompt).
+Role/model: related continuation for the existing persistence/runtime worker; projection transaction and canonical-history safety reuse its DB/event-store context and require advanced consistency reasoning.
+Reporting destination: orchestrator `tsuki-event-orch` in Herdr `w4:p6`.
 Repository: `/home/kino/src/tsuki`, branch `main`, shared working tree.
 Parent brief: [../brief.md](../brief.md).
 
@@ -17,14 +19,14 @@ Make canonical conversation history and its Memgraph search projection visibly a
 - Add authenticated admin list/detail/retry APIs, matching OpenAPI, and a repair action in the execution/event inspection UI. Inspection and list calls must not contact the projection provider/store beyond database reads; retry is the only explicit state-changing operation.
 - Add offline DB and service tests for atomic pending-state creation/rollback, successful attempt, failed attempt, retry success/failure, ineligible events, and proof that canonical event identity/content/count are unchanged.
 
-## Expected Ownership After Runtime Handoff
+## File Ownership
 
 - New focused projection application/store modules under `core/src/application/` or `core/src/`.
-- `core/src/db.rs`, `core/src/event_store.rs`, and `core/src/application/event_service.rs` after `runtime-execution` is serialized.
+- `core/src/db.rs`, `core/src/event_store.rs`, and `core/src/application/event_service.rs`; runtime ownership was released by `41ccce9`.
 - `core/src/debug_api.rs` only after `component-experiments` is serialized or explicitly coordinated.
 - This work record.
 
-Orchestrator retains shared roots, `core/src/server_app.rs`, static UI, OpenAPI, docs, overall status, staging, and commits. Do not begin source edits while `tsuki-event-store` owns the overlapping runtime paths.
+Orchestrator retains shared roots, `core/src/server_app.rs`, static UI, OpenAPI, docs, overall status, staging, and commits. Report an exact shared-root need instead of editing it, and do not edit `core/src/debug_api.rs` while the component worker owns it.
 
 ## Constraints and Evidence
 
@@ -32,4 +34,3 @@ Orchestrator retains shared roots, `core/src/server_app.rs`, static UI, OpenAPI,
 - Use test doubles and task-specific `/tmp` Cargo roots. Do not run repository integration scenarios that restore snapshots.
 - Preserve fail-fast behavior and correlated logs. Do not infer projection success from absence of an error record, and never represent unknown state as success.
 - Record the exact transaction/repair contract and verification results before handoff.
-
