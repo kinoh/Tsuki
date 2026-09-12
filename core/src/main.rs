@@ -5,6 +5,7 @@ mod cli;
 mod clock;
 mod commands;
 mod config;
+mod conversation_recall_projection;
 mod conversation_recall_store;
 mod db;
 mod debug_api;

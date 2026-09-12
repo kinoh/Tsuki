@@ -1,5 +1,7 @@
 use crate::clock::now_iso8601;
 use crate::config::DbConfig;
+use crate::conversation_recall_projection::CONVERSATION_RECALL_PROJECTION;
+use crate::conversation_recall_store::conversation_recall_text;
 use crate::event::Event;
 use crate::execution_store::{
     CallUsageRecord, CompletionUnknownDisposition, ComponentCallOutcome, ComponentCallRecord,
@@ -407,6 +409,64 @@ impl Db {
         Ok(())
     }
 
+    pub(crate) async fn insert_event_with_projection_state(
+        &self,
+        event: &Event,
+        projection_name: &str,
+        projection_created_at_ms: i64,
+    ) -> DbResult<()> {
+        require_non_empty("projection_name", projection_name)?;
+        let payload_json = serde_json::to_string(&event.payload)?;
+        let tags_json = serde_json::to_string(&event.meta.tags)?;
+        let conn = self.conn.lock().await;
+        conn.execute("BEGIN IMMEDIATE", params![]).await?;
+        let operation = async {
+            conn.execute(
+                "INSERT INTO events (event_id, ts, source, modality, payload_json, tags_json) \
+                 VALUES (?, ?, ?, ?, ?, ?)",
+                params![
+                    event.event_id.as_str(),
+                    event.ts.as_str(),
+                    event.source.as_str(),
+                    event.modality.as_str(),
+                    payload_json,
+                    tags_json
+                ],
+            )
+            .await?;
+            insert_pending_projection_state(
+                &conn,
+                projection_name,
+                &event.event_id,
+                projection_created_at_ms,
+            )
+            .await
+        }
+        .await;
+
+        match operation {
+            Ok(()) => match conn.execute("COMMIT", params![]).await {
+                Ok(_) => Ok(()),
+                Err(commit_error) => {
+                    rollback_after_error(
+                        &conn,
+                        "event/projection-state commit",
+                        commit_error.into(),
+                    )
+                    .await
+                }
+            },
+            Err(operation_error) => {
+                rollback_after_error(
+                    &conn,
+                    "insert event/pending projection state",
+                    operation_error,
+                )
+                .await
+            }
+        }
+    }
+
     pub(crate) async fn persist_event_with_execution(
         &self,
         event: &Event,
@@ -491,6 +551,15 @@ impl Db {
                 ],
             )
             .await?;
+            if conversation_recall_text(event).is_some() {
+                insert_pending_projection_state(
+                    &conn,
+                    CONVERSATION_RECALL_PROJECTION,
+                    &event.event_id,
+                    source_reference.created_at_ms,
+                )
+                .await?;
+            }
             let stored_execution = select_execution(&conn, &execution.execution_id)
                 .await?
                 .ok_or_else(|| {
@@ -525,7 +594,7 @@ impl Db {
             Err(operation_error) => {
                 rollback_after_error(
                     &conn,
-                    "insert event/execution/source reference",
+                    "insert event/execution/source reference/pending projection state",
                     operation_error,
                 )
                 .await
@@ -1498,6 +1567,31 @@ impl Db {
         )))
     }
 
+    pub(crate) async fn earliest_running_execution_lease_expiry(
+        &self,
+        execution_kind: &str,
+    ) -> DbResult<Option<i64>> {
+        require_non_empty("execution_kind", execution_kind)?;
+        let conn = self.conn.lock().await;
+        let mut rows = conn
+            .query(
+                "SELECT lease_expires_at_ms FROM executions \
+                 WHERE execution_kind = ? AND status = 'running' \
+                 ORDER BY lease_expires_at_ms ASC, execution_id ASC LIMIT 1",
+                params![execution_kind],
+            )
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(None);
+        };
+        let lease_expires_at_ms: Option<i64> = row.get(0)?;
+        lease_expires_at_ms.map(Some).ok_or_else(|| {
+            invalid_data(format!(
+                "running execution lacks lease expiry: execution_kind={execution_kind}"
+            ))
+        })
+    }
+
     pub(crate) async fn renew_execution_claim(
         &self,
         execution_id: &str,
@@ -1646,10 +1740,12 @@ impl Db {
             })
     }
 
-    pub(crate) async fn recover_stale_executions(
+    pub(crate) async fn recover_stale_executions_of_kind(
         &self,
+        execution_kind: &str,
         now_ms: i64,
     ) -> DbResult<StaleRecoveryResult> {
+        require_non_empty("execution_kind", execution_kind)?;
         let conn = self.conn.lock().await;
         let completion_unknown_execution_ids = {
             let mut rows = conn
@@ -1658,10 +1754,11 @@ impl Db {
                      SET status = 'completion_unknown',\
                          completion_unknown_reason = 'lease expired after a paid call or external side effect may have completed',\
                          finished_at_ms = ?, updated_at_ms = ?, lease_expires_at_ms = NULL \
-                     WHERE status = 'running' AND lease_expires_at_ms IS NOT NULL \
-                       AND lease_expires_at_ms <= ? AND recovery_safety = 'completion_may_be_unknown' \
+                     WHERE execution_kind = ? AND status = 'running' \
+                       AND lease_expires_at_ms IS NOT NULL AND lease_expires_at_ms <= ? \
+                       AND recovery_safety = 'completion_may_be_unknown' \
                      RETURNING execution_id",
-                    params![now_ms, now_ms, now_ms],
+                    params![now_ms, now_ms, execution_kind, now_ms],
                 )
                 .await?;
             let mut ids = Vec::new();
@@ -1677,10 +1774,11 @@ impl Db {
                      SET status = 'pending', claim_owner = NULL, claim_token = NULL,\
                          lease_expires_at_ms = NULL, started_at_ms = NULL, finished_at_ms = NULL,\
                          output_json = NULL, error = NULL, recovery_safety = 'retryable', updated_at_ms = ? \
-                     WHERE status = 'running' AND lease_expires_at_ms IS NOT NULL \
-                       AND lease_expires_at_ms <= ? AND recovery_safety = 'retryable' \
+                     WHERE execution_kind = ? AND status = 'running' \
+                       AND lease_expires_at_ms IS NOT NULL AND lease_expires_at_ms <= ? \
+                       AND recovery_safety = 'retryable' \
                      RETURNING execution_id",
-                    params![now_ms, now_ms],
+                    params![now_ms, execution_kind, now_ms],
                 )
                 .await?;
             let mut ids = Vec::new();
@@ -2075,13 +2173,7 @@ impl Db {
         require_non_empty("projection_name", projection_name)?;
         require_non_empty("event_id", event_id)?;
         let conn = self.conn.lock().await;
-        conn.execute(
-            "INSERT INTO event_projection_states (\
-               projection_name, event_id, status, attempt_count, updated_at_ms\
-             ) VALUES (?, ?, 'pending', 0, ?)",
-            params![projection_name, event_id, created_at_ms],
-        )
-        .await?;
+        insert_pending_projection_state(&conn, projection_name, event_id, created_at_ms).await?;
         select_projection_state(&conn, projection_name, event_id)
             .await?
             .ok_or_else(|| {
@@ -2099,6 +2191,7 @@ impl Db {
     ) -> DbResult<EventProjectionStateRecord> {
         require_non_empty("projection_name", projection_name)?;
         require_non_empty("event_id", event_id)?;
+        require_non_negative("projected_at_ms", projected_at_ms)?;
         let conn = self.conn.lock().await;
         let mut rows = conn
             .query(
@@ -2138,6 +2231,7 @@ impl Db {
         require_non_empty("projection_name", projection_name)?;
         require_non_empty("event_id", event_id)?;
         require_non_empty("projection error", error)?;
+        require_non_negative("attempted_at_ms", attempted_at_ms)?;
         let conn = self.conn.lock().await;
         let mut rows = conn
             .query(
@@ -2175,6 +2269,7 @@ impl Db {
     ) -> DbResult<EventProjectionStateRecord> {
         require_non_empty("projection_name", projection_name)?;
         require_non_empty("event_id", event_id)?;
+        require_non_negative("updated_at_ms", updated_at_ms)?;
         let conn = self.conn.lock().await;
         let mut rows = conn
             .query(
@@ -2209,6 +2304,49 @@ impl Db {
                         last_attempt_at_ms, projected_at_ms, updated_at_ms \
                  FROM event_projection_states WHERE event_id = ? ORDER BY projection_name ASC",
                 params![event_id],
+            )
+            .await?;
+        let mut states = Vec::new();
+        while let Some(row) = rows.next().await? {
+            states.push(projection_state_from_row(&row)?);
+        }
+        Ok(states)
+    }
+
+    pub(crate) async fn get_event_projection_state(
+        &self,
+        projection_name: &str,
+        event_id: &str,
+    ) -> DbResult<Option<EventProjectionStateRecord>> {
+        require_non_empty("projection_name", projection_name)?;
+        require_non_empty("event_id", event_id)?;
+        let conn = self.conn.lock().await;
+        select_projection_state(&conn, projection_name, event_id).await
+    }
+
+    pub(crate) async fn list_repairable_event_projection_states(
+        &self,
+        projection_name: &str,
+        limit: usize,
+    ) -> DbResult<Vec<EventProjectionStateRecord>> {
+        require_non_empty("projection_name", projection_name)?;
+        if limit == 0 {
+            return Err(invalid_data(
+                "projection repair list limit must be greater than zero",
+            ));
+        }
+        let conn = self.conn.lock().await;
+        let mut rows = conn
+            .query(
+                "SELECT projection_name, event_id, status, attempt_count, last_error,\
+                        last_attempt_at_ms, projected_at_ms, updated_at_ms \
+                 FROM event_projection_states \
+                 WHERE projection_name = ? AND status IN ('pending', 'failed') \
+                 ORDER BY updated_at_ms ASC, event_id ASC LIMIT ?",
+                params![
+                    projection_name,
+                    usize_to_i64("projection repair list limit", limit)?
+                ],
             )
             .await?;
         let mut states = Vec::new();
@@ -2440,6 +2578,25 @@ async fn select_projection_state(
         .transpose()
 }
 
+async fn insert_pending_projection_state(
+    conn: &Connection,
+    projection_name: &str,
+    event_id: &str,
+    created_at_ms: i64,
+) -> DbResult<()> {
+    require_non_empty("projection_name", projection_name)?;
+    require_non_empty("event_id", event_id)?;
+    require_non_negative("projection state created_at_ms", created_at_ms)?;
+    conn.execute(
+        "INSERT INTO event_projection_states (\
+           projection_name, event_id, status, attempt_count, updated_at_ms\
+         ) VALUES (?, ?, 'pending', 0, ?)",
+        params![projection_name, event_id, created_at_ms],
+    )
+    .await?;
+    Ok(())
+}
+
 fn projection_state_from_row(row: &Row) -> DbResult<EventProjectionStateRecord> {
     let status: String = row.get(2)?;
     Ok(EventProjectionStateRecord {
@@ -2509,6 +2666,15 @@ fn validate_call_usage(usage: &CallUsageRecord) -> DbResult<()> {
 fn require_non_empty(field: &str, value: &str) -> DbResult<()> {
     if value.trim().is_empty() {
         return Err(invalid_data(format!("{field} must not be empty")));
+    }
+    Ok(())
+}
+
+fn require_non_negative(field: &str, value: i64) -> DbResult<()> {
+    if value < 0 {
+        return Err(invalid_data(format!(
+            "{field} must not be negative: value={value}"
+        )));
     }
     Ok(())
 }

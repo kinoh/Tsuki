@@ -2,6 +2,8 @@
 mod llm;
 #[path = "../src/mcp_trigger_concepts.rs"]
 mod mcp_trigger_concepts;
+#[path = "../src/provider_request_budget.rs"]
+mod provider_request_budget;
 
 use llm::{build_response_api_llm, LlmAdapter, LlmRequest, ResponseApiConfig};
 use mcp_trigger_concepts::{

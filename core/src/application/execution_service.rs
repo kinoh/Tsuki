@@ -305,7 +305,7 @@ pub(crate) async fn recover_stale_runtime_executions(
     now_ms: i64,
 ) -> Result<StaleRecoveryResult, String> {
     ExecutionStore::new(state.services.db.clone())
-        .recover_stale(now_ms)
+        .recover_stale_of_kind(RUNTIME_EXECUTION_KIND, now_ms)
         .await
         .map_err(|err| err.to_string())
 }
@@ -1093,6 +1093,7 @@ mod tests {
     use crate::db::Db;
     use crate::event::rehydrate_event;
     use crate::execution_store::ExecutionStatus;
+    use tokio::sync::Notify;
 
     struct TestDatabase {
         db: Arc<Db>,
@@ -1148,6 +1149,47 @@ mod tests {
         calls: Arc<AtomicUsize>,
         no_action: bool,
         expected_mode: ExecutionMode,
+    }
+
+    struct BlockingPaidEffectRunner {
+        db: Arc<Db>,
+        entered_effect: Arc<Notify>,
+        release_effect: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl RuntimeExecutionRunner for BlockingPaidEffectRunner {
+        async fn prepare(
+            &self,
+            _execution: &ExecutionRecord,
+        ) -> Result<PreparedRuntimeExecution, RuntimeExecutionFailure> {
+            let source = self
+                .db
+                .get_event_by_id("source-event")
+                .await
+                .unwrap()
+                .unwrap();
+            Ok(PreparedRuntimeExecution {
+                consumed_events: vec![source],
+                config: test_config(),
+            })
+        }
+
+        async fn execute(
+            &self,
+            _claim: &ExecutionClaim,
+            _prepared: &PreparedRuntimeExecution,
+        ) -> Result<RuntimeExecutionReport, RuntimeExecutionFailure> {
+            self.entered_effect.notify_one();
+            self.release_effect.notified().await;
+            Ok(RuntimeExecutionReport {
+                terminal: ExecutionTerminalOutcome::CompletedNoAction {
+                    output: Some(json!({"actions": []})),
+                },
+                components: Vec::new(),
+                produced_events: Vec::new(),
+            })
+        }
     }
 
     #[async_trait]
@@ -1741,12 +1783,83 @@ mod tests {
             .await
             .unwrap();
 
-        let recovered = test_db.store.recover_stale(10).await.unwrap();
+        let recovered = test_db
+            .store
+            .recover_stale_of_kind(RUNTIME_EXECUTION_KIND, 10)
+            .await
+            .unwrap();
 
         assert_eq!(recovered.requeued_execution_ids, vec!["retryable"]);
         assert_eq!(
             recovered.completion_unknown_execution_ids,
             vec!["uncertain"]
+        );
+    }
+
+    #[tokio::test]
+    async fn lease_expiry_during_a_paid_effect_never_makes_the_execution_claimable_again() {
+        let test_db = TestDatabase::new("lease-expiry-paid-effect").await;
+        enqueue(&test_db, "execution-1", ExecutionMode::Runtime).await;
+        let entered_effect = Arc::new(Notify::new());
+        let release_effect = Arc::new(Notify::new());
+        let runner = Arc::new(BlockingPaidEffectRunner {
+            db: test_db.db.clone(),
+            entered_effect: entered_effect.clone(),
+            release_effect: release_effect.clone(),
+        });
+        let process_store = ExecutionStore::new(test_db.db.clone());
+        let process_runner = runner.clone();
+        let processing = tokio::spawn(async move {
+            process_next_with_runner(
+                &process_store,
+                process_runner.as_ref(),
+                RuntimeExecutionClaimRequest {
+                    worker_id: "original-worker".to_string(),
+                    claim_token: "original-token".to_string(),
+                    claimed_at_ms: 10,
+                    lease_expires_at_ms: 20,
+                },
+                &FixedClock(30),
+            )
+            .await
+        });
+
+        entered_effect.notified().await;
+        let recovered = test_db
+            .store
+            .recover_stale_of_kind(RUNTIME_EXECUTION_KIND, 21)
+            .await
+            .unwrap();
+
+        assert!(recovered.requeued_execution_ids.is_empty());
+        assert_eq!(
+            recovered.completion_unknown_execution_ids,
+            vec!["execution-1"]
+        );
+        assert!(test_db
+            .store
+            .claim_next_of_kind(
+                RUNTIME_EXECUTION_KIND,
+                "replacement-worker",
+                "replacement-token",
+                21,
+                40,
+            )
+            .await
+            .unwrap()
+            .is_none());
+
+        release_effect.notify_one();
+        assert!(processing.await.unwrap().is_err());
+        assert_eq!(
+            test_db
+                .store
+                .get_execution("execution-1")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            ExecutionStatus::CompletionUnknown
         );
     }
 

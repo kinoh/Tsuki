@@ -590,6 +590,21 @@ impl ExecutionStore {
         )
     }
 
+    pub(crate) async fn earliest_running_lease_expiry(
+        &self,
+        execution_kind: &str,
+    ) -> DbResult<Option<i64>> {
+        log_result(
+            self.db
+                .earliest_running_execution_lease_expiry(execution_kind)
+                .await,
+            "earliest_running_execution_lease_expiry",
+            None,
+            None,
+            None,
+        )
+    }
+
     pub(crate) async fn renew_claim(
         &self,
         execution_id: &str,
@@ -649,10 +664,16 @@ impl ExecutionStore {
         )
     }
 
-    pub(crate) async fn recover_stale(&self, now_ms: i64) -> DbResult<StaleRecoveryResult> {
+    pub(crate) async fn recover_stale_of_kind(
+        &self,
+        execution_kind: &str,
+        now_ms: i64,
+    ) -> DbResult<StaleRecoveryResult> {
         log_result(
-            self.db.recover_stale_executions(now_ms).await,
-            "recover_stale_executions",
+            self.db
+                .recover_stale_executions_of_kind(execution_kind, now_ms)
+                .await,
+            "recover_stale_executions_of_kind",
             None,
             None,
             None,
@@ -972,6 +993,17 @@ mod tests {
         )
     }
 
+    fn eligible_event(event_id: &str) -> Event {
+        rehydrate_event(
+            event_id.to_string(),
+            "2026-09-12T00:00:00Z".to_string(),
+            "user".to_string(),
+            "text".to_string(),
+            json!({"text": "hello"}),
+            vec!["input".to_string()],
+        )
+    }
+
     fn source_reference(
         reference_id: &str,
         execution_id: &str,
@@ -1018,6 +1050,68 @@ mod tests {
                 .expect("load source reference"),
             vec![result.source_reference]
         );
+    }
+
+    #[tokio::test]
+    async fn atomic_event_execution_persistence_adds_pending_state_for_eligible_event() {
+        let test_db = TestDatabase::new("atomic-projection-success").await;
+        test_db
+            .store
+            .persist_event_with_execution(
+                &eligible_event("event-1"),
+                execution("execution-1", 10),
+                source_reference("reference-1", "execution-1", "event-1"),
+            )
+            .await
+            .expect("persist eligible event with durable execution and projection state");
+
+        assert_eq!(
+            test_db
+                .db
+                .get_event_projection_state("conversation-recall", "event-1")
+                .await
+                .expect("load pending projection state")
+                .expect("eligible event must have projection state")
+                .status,
+            ProjectionStatus::Pending
+        );
+    }
+
+    #[tokio::test]
+    async fn projection_state_failure_rolls_back_atomic_event_execution_and_reference() {
+        let test_db = TestDatabase::new("atomic-projection-rollback").await;
+        let mut reference = source_reference("reference-1", "execution-1", "event-1");
+        reference.created_at_ms = -1;
+
+        let error = test_db
+            .store
+            .persist_event_with_execution(
+                &eligible_event("event-1"),
+                execution("execution-1", 10),
+                reference,
+            )
+            .await
+            .expect_err("invalid projection state must roll back the whole transaction");
+
+        assert!(error.to_string().contains("must not be negative"));
+        assert!(test_db
+            .db
+            .get_event_by_id("event-1")
+            .await
+            .expect("query rolled-back event")
+            .is_none());
+        assert!(test_db
+            .store
+            .get_execution("execution-1")
+            .await
+            .expect("query rolled-back execution")
+            .is_none());
+        assert!(test_db
+            .store
+            .list_event_references("execution-1")
+            .await
+            .expect("query rolled-back source reference")
+            .is_empty());
     }
 
     #[tokio::test]
@@ -1308,6 +1402,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn earliest_running_lease_expiry_filters_kind_and_returns_none_without_matches() {
+        let test_db = TestDatabase::new("earliest-runtime-lease").await;
+        for execution_id in ["runtime-later", "runtime-earlier"] {
+            test_db
+                .store
+                .create_execution(execution(execution_id, 1))
+                .await
+                .unwrap();
+        }
+        let mut foreign = execution("foreign-earliest", 1);
+        foreign.execution_kind = "component_experiment".to_string();
+        test_db.store.create_execution(foreign).await.unwrap();
+
+        test_db
+            .store
+            .claim_execution_by_id(
+                "runtime-later",
+                "event_processing",
+                "runtime-worker",
+                "runtime-later-token",
+                1,
+                80,
+            )
+            .await
+            .unwrap();
+        test_db
+            .store
+            .claim_execution_by_id(
+                "runtime-earlier",
+                "event_processing",
+                "runtime-worker",
+                "runtime-earlier-token",
+                1,
+                50,
+            )
+            .await
+            .unwrap();
+        test_db
+            .store
+            .claim_execution_by_id(
+                "foreign-earliest",
+                "component_experiment",
+                "component-worker",
+                "foreign-token",
+                1,
+                10,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            test_db
+                .store
+                .earliest_running_lease_expiry("event_processing")
+                .await
+                .unwrap(),
+            Some(50)
+        );
+        assert_eq!(
+            test_db
+                .store
+                .earliest_running_lease_expiry("unknown_kind")
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            test_db
+                .store
+                .get_execution("foreign-earliest")
+                .await
+                .unwrap()
+                .unwrap()
+                .lease_expires_at_ms,
+            Some(10)
+        );
+    }
+
+    #[tokio::test]
     async fn stale_recovery_requeues_only_retryable_work_and_requires_disposition_for_unknown() {
         let test_db = TestDatabase::new("stale-recovery").await;
         test_db
@@ -1343,7 +1516,11 @@ mod tests {
             .await
             .unwrap();
 
-        let recovery = test_db.store.recover_stale(10).await.unwrap();
+        let recovery = test_db
+            .store
+            .recover_stale_of_kind("event_processing", 10)
+            .await
+            .unwrap();
         assert_eq!(recovery.requeued_execution_ids, vec!["retryable"]);
         assert_eq!(recovery.completion_unknown_execution_ids, vec!["uncertain"]);
         assert_eq!(
@@ -1386,6 +1563,94 @@ mod tests {
             disposed.operator_disposition,
             Some(CompletionUnknownDisposition::Retry)
         );
+    }
+
+    #[tokio::test]
+    async fn kind_filtered_stale_recovery_leaves_expired_foreign_work_running() {
+        let test_db = TestDatabase::new("stale-recovery-kind-filter").await;
+        for execution_id in ["runtime-retryable", "runtime-unknown"] {
+            test_db
+                .store
+                .create_execution(execution(execution_id, 1))
+                .await
+                .unwrap();
+        }
+        for execution_id in ["foreign-retryable", "foreign-unknown"] {
+            let mut foreign = execution(execution_id, 1);
+            foreign.execution_kind = "component_experiment".to_string();
+            test_db.store.create_execution(foreign).await.unwrap();
+        }
+
+        for (execution_id, kind, token) in [
+            (
+                "runtime-retryable",
+                "event_processing",
+                "runtime-retry-token",
+            ),
+            (
+                "runtime-unknown",
+                "event_processing",
+                "runtime-unknown-token",
+            ),
+            (
+                "foreign-retryable",
+                "component_experiment",
+                "foreign-retry-token",
+            ),
+            (
+                "foreign-unknown",
+                "component_experiment",
+                "foreign-unknown-token",
+            ),
+        ] {
+            test_db
+                .store
+                .claim_execution_by_id(execution_id, kind, "worker", token, 1, 5)
+                .await
+                .unwrap();
+        }
+        test_db
+            .store
+            .set_recovery_safety(
+                "runtime-unknown",
+                "runtime-unknown-token",
+                RecoverySafety::CompletionMayBeUnknown,
+                2,
+            )
+            .await
+            .unwrap();
+        test_db
+            .store
+            .set_recovery_safety(
+                "foreign-unknown",
+                "foreign-unknown-token",
+                RecoverySafety::CompletionMayBeUnknown,
+                2,
+            )
+            .await
+            .unwrap();
+
+        let recovered = test_db
+            .store
+            .recover_stale_of_kind("event_processing", 10)
+            .await
+            .unwrap();
+
+        assert_eq!(recovered.requeued_execution_ids, vec!["runtime-retryable"]);
+        assert_eq!(
+            recovered.completion_unknown_execution_ids,
+            vec!["runtime-unknown"]
+        );
+        for execution_id in ["foreign-retryable", "foreign-unknown"] {
+            let foreign = test_db
+                .store
+                .get_execution(execution_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(foreign.status, ExecutionStatus::Running);
+            assert_eq!(foreign.lease_expires_at_ms, Some(5));
+        }
     }
 
     #[tokio::test]

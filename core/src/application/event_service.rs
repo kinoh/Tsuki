@@ -1,14 +1,20 @@
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
 use crate::app_state::AppState;
-use crate::conversation_recall_store::ConversationRecallStore;
+use crate::conversation_recall_projection::{
+    apply_persisted_conversation_recall_projection, ConversationRecallProjectionStateStore,
+    ProjectionApplicationOutcome,
+};
+use crate::conversation_recall_store::{conversation_recall_text, ConversationRecallStore};
 use crate::{db::DbResult, event::Event, event_store::EventStore};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EventProjectionStatus {
+    NotApplicable,
     Synchronized,
     PendingRepair { error: String },
 }
@@ -39,7 +45,7 @@ impl std::fmt::Display for EventRecordError {
 impl std::error::Error for EventRecordError {}
 
 #[async_trait]
-trait EventAppender: Send + Sync {
+trait EventAppender: ConversationRecallProjectionStateStore {
     async fn append(&self, event: &Event) -> DbResult<()>;
 }
 
@@ -92,6 +98,7 @@ pub(crate) async fn publish_and_project_persisted_event(
     event: Event,
 ) -> EventRecordOutcome {
     publish_and_project(
+        state.services.event_store.as_ref(),
         &state.services.tx,
         state.services.conversation_recall_store.as_ref(),
         event,
@@ -99,12 +106,15 @@ pub(crate) async fn publish_and_project_persisted_event(
     .await
 }
 
-async fn persist_publish_and_project(
-    event_store: &dyn EventAppender,
+async fn persist_publish_and_project<S>(
+    event_store: &S,
     tx: &broadcast::Sender<Event>,
     conversation_recall_store: &dyn ConversationRecallStore,
     event: Event,
-) -> Result<EventRecordOutcome, EventRecordError> {
+) -> Result<EventRecordOutcome, EventRecordError>
+where
+    S: EventAppender + ?Sized,
+{
     if let Err(err) = event_store.append(&event).await {
         let failure = EventRecordError {
             event_id: event.event_id.clone(),
@@ -115,27 +125,65 @@ async fn persist_publish_and_project(
         return Err(failure);
     }
 
-    Ok(publish_and_project(tx, conversation_recall_store, event).await)
+    Ok(publish_and_project(event_store, tx, conversation_recall_store, event).await)
 }
 
-async fn publish_and_project(
+async fn publish_and_project<S>(
+    state_store: &S,
     tx: &broadcast::Sender<Event>,
     conversation_recall_store: &dyn ConversationRecallStore,
     event: Event,
-) -> EventRecordOutcome {
+) -> EventRecordOutcome
+where
+    S: ConversationRecallProjectionStateStore + ?Sized,
+{
     let _ = tx.send(event.clone());
     log_event(&event);
-    let projection = match conversation_recall_store
-        .upsert_event_projection(&event)
-        .await
-    {
-        Ok(()) => EventProjectionStatus::Synchronized,
-        Err(error) => {
-            eprintln!(
-                "CONVERSATION_RECALL_PROJECTION_PENDING event_id={} error={}",
-                event.event_id, error
-            );
-            EventProjectionStatus::PendingRepair { error }
+    let projection = if conversation_recall_text(&event).is_none() {
+        EventProjectionStatus::NotApplicable
+    } else {
+        match system_epoch_milliseconds() {
+            Ok(attempted_at_ms) => match apply_persisted_conversation_recall_projection(
+                state_store,
+                conversation_recall_store,
+                &event,
+                attempted_at_ms,
+            )
+            .await
+            {
+                Ok(ProjectionApplicationOutcome::NotApplicable) => {
+                    EventProjectionStatus::NotApplicable
+                }
+                Ok(ProjectionApplicationOutcome::Projected { .. }) => {
+                    EventProjectionStatus::Synchronized
+                }
+                Ok(ProjectionApplicationOutcome::Failed { error, .. }) => {
+                    EventProjectionStatus::PendingRepair { error }
+                }
+                Ok(ProjectionApplicationOutcome::StateUpdateFailed {
+                    provider_error,
+                    state_error,
+                }) => EventProjectionStatus::PendingRepair {
+                    error: format!(
+                        "projection state update failed after provider_error={}: {state_error}",
+                        provider_error.as_deref().unwrap_or("none")
+                    ),
+                },
+                Err(error) => {
+                    eprintln!(
+                        "CONVERSATION_RECALL_PROJECTION_PENDING event_id={} error={}",
+                        event.event_id, error
+                    );
+                    EventProjectionStatus::PendingRepair { error }
+                }
+            },
+            Err(error) => {
+                eprintln!(
+                    "CONVERSATION_RECALL_PROJECTION_PENDING event_id={} error={}",
+                    event.event_id, error
+                );
+                EventProjectionStatus::PendingRepair { error }
+            }
         }
     };
 
@@ -143,6 +191,14 @@ async fn publish_and_project(
         event_id: event.event_id,
         projection,
     }
+}
+
+fn system_epoch_milliseconds() -> Result<i64, String> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("system clock precedes Unix epoch: {error}"))?;
+    i64::try_from(elapsed.as_millis())
+        .map_err(|_| "system time exceeds the supported projection timestamp range".to_string())
 }
 
 fn truncate(value: &str, max: usize) -> String {
@@ -185,9 +241,11 @@ mod tests {
         EventRecordError,
     };
     use crate::{
+        conversation_recall_projection::ConversationRecallProjectionStateStore,
         conversation_recall_store::{ConversationRecallCandidate, ConversationRecallStore},
         db::DbResult,
-        event::{contracts::input_text, Event},
+        event::{contracts::input_text, rehydrate_event, Event},
+        execution_store::{EventProjectionStateRecord, ProjectionStatus},
     };
 
     struct StubAppender {
@@ -203,6 +261,91 @@ mod tests {
                 Some(error) => Err(std::io::Error::other(error.clone()).into()),
                 None => Ok(()),
             }
+        }
+    }
+
+    #[async_trait]
+    impl ConversationRecallProjectionStateStore for StubAppender {
+        async fn get_canonical_event(&self, _event_id: &str) -> Result<Option<Event>, String> {
+            panic!("canonical event lookup must not run during initial projection")
+        }
+
+        async fn get_projection_state(
+            &self,
+            projection_name: &str,
+            event_id: &str,
+        ) -> Result<Option<EventProjectionStateRecord>, String> {
+            Ok(Some(projection_state(
+                projection_name,
+                event_id,
+                ProjectionStatus::Pending,
+                0,
+                None,
+            )))
+        }
+
+        async fn list_repairable_projection_states(
+            &self,
+            _projection_name: &str,
+            _limit: usize,
+        ) -> Result<Vec<EventProjectionStateRecord>, String> {
+            panic!("projection list must not run while recording an event")
+        }
+
+        async fn mark_projection_projected(
+            &self,
+            projection_name: &str,
+            event_id: &str,
+            attempted_at_ms: i64,
+        ) -> Result<EventProjectionStateRecord, String> {
+            Ok(projection_state(
+                projection_name,
+                event_id,
+                ProjectionStatus::Projected,
+                1,
+                Some(attempted_at_ms),
+            ))
+        }
+
+        async fn mark_projection_failed(
+            &self,
+            projection_name: &str,
+            event_id: &str,
+            error: &str,
+            attempted_at_ms: i64,
+        ) -> Result<EventProjectionStateRecord, String> {
+            let mut state = projection_state(
+                projection_name,
+                event_id,
+                ProjectionStatus::Failed,
+                1,
+                Some(attempted_at_ms),
+            );
+            state.last_error = Some(error.to_string());
+            Ok(state)
+        }
+    }
+
+    fn projection_state(
+        projection_name: &str,
+        event_id: &str,
+        status: ProjectionStatus,
+        attempt_count: i64,
+        attempted_at_ms: Option<i64>,
+    ) -> EventProjectionStateRecord {
+        EventProjectionStateRecord {
+            projection_name: projection_name.to_string(),
+            event_id: event_id.to_string(),
+            status,
+            attempt_count,
+            last_error: None,
+            last_attempt_at_ms: attempted_at_ms,
+            projected_at_ms: if status == ProjectionStatus::Projected {
+                attempted_at_ms
+            } else {
+                None
+            },
+            updated_at_ms: attempted_at_ms.unwrap_or(1),
         }
     }
 
@@ -303,7 +446,11 @@ mod tests {
         let event = input_text("user", "message", "hello");
         let event_id = event.event_id.clone();
 
-        let outcome = publish_and_project(&tx, &projection, event).await;
+        let appender = StubAppender {
+            error: None,
+            calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let outcome = publish_and_project(&appender, &tx, &projection, event).await;
 
         assert_eq!(outcome.event_id, event_id);
         assert_eq!(outcome.projection, EventProjectionStatus::Synchronized);
@@ -311,6 +458,37 @@ mod tests {
         assert_eq!(
             rx.try_recv().expect("event must be published").event_id,
             event_id
+        );
+    }
+
+    #[tokio::test]
+    async fn ineligible_event_is_published_without_projection_attempt() {
+        let projection_calls = Arc::new(AtomicUsize::new(0));
+        let projection = StubProjection {
+            error: None,
+            calls: projection_calls.clone(),
+        };
+        let appender = StubAppender {
+            error: None,
+            calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let (tx, mut rx) = tokio::sync::broadcast::channel(2);
+        let event = rehydrate_event(
+            "internal-event".to_string(),
+            "2026-09-12T00:00:00Z".to_string(),
+            "decision".to_string(),
+            "text".to_string(),
+            serde_json::json!({"text": "internal"}),
+            vec!["decision".to_string()],
+        );
+
+        let outcome = publish_and_project(&appender, &tx, &projection, event).await;
+
+        assert_eq!(outcome.projection, EventProjectionStatus::NotApplicable);
+        assert_eq!(projection_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            rx.try_recv().expect("event must be published").event_id,
+            "internal-event"
         );
     }
 }
