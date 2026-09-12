@@ -1,0 +1,17 @@
+{
+  "context": {
+    "context": "<recent_event_history>\n2026-09-12T00:00:00Z | user | hello\n</recent_event_history>\n\n<time_context>\ncurrent_time=2026-09-12 09:00:00\n</time_context>\n\n<latest_input>\nhello\n</latest_input>\n\n<symbolized_input>\na greeting\n</symbolized_input>\n\n<concept_candidates source=\"captured\">\ngreeting\n</concept_candidates>\n\n<active_concepts_and_arousal>\ngreeting: 0.7\n</active_concepts_and_arousal>\n\n<recalled_history>\nnone\n</recalled_history>\n\n<deliberation_contributors>\ncuriosity\n</deliberation_contributors>",
+    "available_actions": [
+      {
+        "name": "user_reply",
+        "description": "Realize a conversational response.",
+        "payload_description": "{operation,motive,target,aim}"
+      }
+    ],
+    "action_context": {
+      "recent_event_history": "2026-09-12T00:00:00Z | user | hello",
+      "recalled_history": "none",
+      "latest_input": "hello"
+    }
+  }
+}

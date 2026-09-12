@@ -1,5 +1,35 @@
 # Event Execution Workbench Status
 
+## Integration checkpoint — 2026-09-12T21:14+09:00
+
+Main verified the corrected Web wrapper (Node behavior 12/12), API validator (20 paths, 86
+schemas, 22 operations, 8 fixtures, refs resolved), and scoped diff checks. Intent: commit the
+released API/docs/fixtures/Web contract increment and task coordination records, excluding all
+active Rust/component/runtime-test/recall worker paths. This is not full Rust integration completion.
+Web Terra p8 is now assigned only [fallible conversation recall](work/revision-recall-errors.md);
+component Terra p7 owns the fallible thought emitter/caller migration; main owns runtime emitter.
+
+HEAD 5a14349 preserves prior released work and authorizes the queue-free correction. Main has
+removed runtime claims/leases/recovery/config/operator routes, replaced the drainer with an
+in-process event consumer, and wired all four typed experiment HTTP routes plus CLI fixture
+embedding and cognition/action commands. Observation-store and collector assembly are uncommitted.
+Current combined production `cargo check --offline --manifest-path core/Cargo.toml --bin
+tsuki-core-rust` passes using the established /tmp Cargo roots (dead-code warnings only).
+No live provider, server, deployment, ignored file, existing process stop or push occurred.
+
+- tsuki-components-v2 / Terra / w4:p7 owns component/CLI/memory files and is migrating obsolete
+  inline tests; not released. Main collector errors reported earlier are now corrected.
+- tsuki-contracts-v2 / Luna / w4:p5 released API/docs/eight fixtures and validator. Worker evidence:
+  contract_ok paths=20 schemas=86 operations=22 fixtures=8 refs=resolved. Reassigned to bounded
+  [runtime regression tests](work/revision-runtime-tests.md), separate test file only.
+- tsuki-web-v2 / Terra / w4:p8 released initial static changes (12 Node cases passed); integration
+  found response-wrapper mismatch and returned only that correction/test update to the worker.
+  monitor_ui.html remains unchanged. Do not commit the initial Web handoff as fully integrated.
+
+Main next: settle actual full cognition snapshot/memory facts without rewriting the typed envelope,
+verify storage/lifecycle/HTTP/CLI tests, integrate worker test migrations, and commit coherent changes.
+Historical results below are not evidence for this revised tree.
+
 ## Current authorized revision — 2026-09-12T20:20+09:00
 
 The user authorized implementation of the queue-free architecture correction. The top revision

@@ -223,43 +223,46 @@
             <input id="importExperiment" type="file" accept="application/json,.json" />
             <label for="syntheticInput">Typed Input JSON</label>
             <textarea id="syntheticInput" placeholder="Optional saved, imported, edited, or synthetic component input envelope."></textarea>
-            <div class="grid">
-              <div>
-                <label for="experimentAdapter">Adapter</label>
-                <select id="experimentAdapter">
-                  <option value="fixture">fixture (no provider request)</option>
-                  <option value="response_api">response_api (paid)</option>
-                </select>
-              </div>
-              <div>
-                <label for="adapterInvocationLimit">Adapter Invocation Limit</label>
-                <input id="adapterInvocationLimit" type="number" min="1" step="1" placeholder="Required" />
-              </div>
-            </div>
-            <div id="fixtureConfiguration">
-              <label for="fixturePath">Fixture JSON Path</label>
-              <input id="fixturePath" placeholder="Required server-local fixture path" />
-            </div>
-            <div id="responseApiConfiguration" hidden>
-              <label for="experimentModel">Model</label>
-              <input id="experimentModel" placeholder="Required model name" />
-              <label for="experimentInstructions">Instructions</label>
-              <textarea id="experimentInstructions" placeholder="Required adapter instructions"></textarea>
+            <div class="muted" id="inputOrigin">No typed input loaded.</div>
+            <div id="llmExperimentConfiguration">
               <div class="grid">
                 <div>
-                  <label for="experimentTemperature">Temperature</label>
-                  <input id="experimentTemperature" type="number" step="0.1" placeholder="null" />
+                  <label for="experimentAdapter">Adapter</label>
+                  <select id="experimentAdapter">
+                    <option value="fixture">fixture (no provider request)</option>
+                    <option value="response_api">response_api (paid)</option>
+                  </select>
                 </div>
                 <div>
-                  <label for="experimentMaxOutputTokens">Max Output Tokens</label>
-                  <input id="experimentMaxOutputTokens" type="number" min="1" step="1" placeholder="null" />
+                  <label for="adapterInvocationLimit">Adapter Invocation Limit</label>
+                  <input id="adapterInvocationLimit" type="number" min="1" step="1" placeholder="Required" />
                 </div>
               </div>
-              <label for="providerRequestBudget">Paid Provider Request Budget</label>
-              <input id="providerRequestBudget" type="number" min="0" step="1" placeholder="Required finite limit" />
+              <div id="fixtureConfiguration">
+                <label for="fixtureResponse">Embedded Fixture Response JSON</label>
+                <textarea id="fixtureResponse" placeholder='Required embedded response, e.g. {"text":"...","usage":null}'></textarea>
+              </div>
+              <div id="responseApiConfiguration" hidden>
+                <label for="experimentModel">Model</label>
+                <input id="experimentModel" placeholder="Required model name" />
+                <label for="experimentInstructions">Instructions</label>
+                <textarea id="experimentInstructions" placeholder="Required adapter instructions"></textarea>
+                <div class="grid">
+                  <div>
+                    <label for="experimentTemperature">Temperature</label>
+                    <input id="experimentTemperature" type="number" step="0.1" placeholder="null" />
+                  </div>
+                  <div>
+                    <label for="experimentMaxOutputTokens">Max Output Tokens</label>
+                    <input id="experimentMaxOutputTokens" type="number" min="1" step="1" placeholder="null" />
+                  </div>
+                </div>
+                <label for="providerRequestBudget">Paid Provider Request Budget</label>
+                <input id="providerRequestBudget" type="number" min="0" step="1" placeholder="Required finite limit" />
+              </div>
             </div>
-            <div class="muted" id="experimentEffects">Fixture mode: writes only experiment inspection records; no provider, production conversation, memory, tools, messages, or canonical events.</div>
-            <div class="muted">Decision and the selected contributor run directly from this typed input; no upstream component is rerun.</div>
+            <div class="muted" id="experimentEffects">Select a component to see its isolated execution boundary.</div>
+            <div class="muted">Each component runs directly from the typed input; no upstream component is rerun.</div>
             <div class="status" id="componentStatus"></div>
           </div>
 
@@ -276,18 +279,6 @@
             <select id="executionComponentCall" size="5" aria-label="Persisted component calls"></select>
             <div class="row run-actions">
               <button class="secondary" id="loadComponentInput">Load Component Input</button>
-            </div>
-            <label for="unknownDisposition">Completion-unknown Disposition</label>
-            <select id="unknownDisposition">
-              <option value="retry">retry</option>
-              <option value="confirm_completed">confirm_completed</option>
-              <option value="confirm_completed_no_action">confirm_completed_no_action</option>
-              <option value="confirm_failed">confirm_failed</option>
-            </select>
-            <label for="unknownReason">Operator Reason</label>
-            <input id="unknownReason" placeholder="Required audit reason" />
-            <div class="row run-actions">
-              <button class="secondary" id="resolveUnknown">Apply Disposition</button>
             </div>
             <label for="executionDetail">Execution Detail</label>
             <pre id="executionDetail">{}</pre>
@@ -353,6 +344,7 @@
         selectedExecution: null,
         selectedComponentOriginal: null,
         projectionRepairs: [],
+        inputSource: "No typed input loaded.",
       };
 
       const $ = (id) => document.getElementById(id);
@@ -395,13 +387,18 @@
           $("experimentAdapter").value = saved.experimentAdapter;
         }
         $("adapterInvocationLimit").value = saved.adapterInvocationLimit || "";
-        $("fixturePath").value = saved.fixturePath || "";
+        $("fixtureResponse").value = saved.fixtureResponse || "";
         $("experimentModel").value = saved.experimentModel || "";
         $("experimentInstructions").value = saved.experimentInstructions || "";
         $("experimentTemperature").value = saved.experimentTemperature || "";
         $("experimentMaxOutputTokens").value = saved.experimentMaxOutputTokens || "";
         $("providerRequestBudget").value = saved.providerRequestBudget || "";
         $("executionEventId").value = saved.executionEventId || "";
+        state.inputSource = typeof saved.inputSource === "string"
+          ? saved.inputSource
+          : saved.syntheticInput
+            ? "Restored browser input; original source unavailable."
+            : "No typed input loaded.";
         state.eventHistoryPreview = Array.isArray(saved.eventHistoryPreview)
           ? saved.eventHistoryPreview
           : [];
@@ -421,13 +418,14 @@
           syntheticInput: $("syntheticInput").value,
           experimentAdapter: $("experimentAdapter").value,
           adapterInvocationLimit: $("adapterInvocationLimit").value,
-          fixturePath: $("fixturePath").value,
+          fixtureResponse: $("fixtureResponse").value,
           experimentModel: $("experimentModel").value,
           experimentInstructions: $("experimentInstructions").value,
           experimentTemperature: $("experimentTemperature").value,
           experimentMaxOutputTokens: $("experimentMaxOutputTokens").value,
           providerRequestBudget: $("providerRequestBudget").value,
           executionEventId: $("executionEventId").value,
+          inputSource: state.inputSource,
           inspecting: state.inspecting,
           eventHistoryPreview: state.eventHistoryPreview,
         };
@@ -437,6 +435,11 @@
           console.warn("Failed to persist Thought Process admin session", err);
           status("previewStatus", "Failed to persist browser session.", true);
         }
+      }
+
+      function setInputSource(value) {
+        state.inputSource = value;
+        $("inputOrigin").textContent = value;
       }
 
       async function requestJson(url, options = {}) {
@@ -450,8 +453,12 @@
       }
 
       function executionLabel(execution) {
-        const started = execution.started_at_ms == null ? "not-started" : `attempt ${execution.attempt_count}`;
-        return `${execution.status} | ${execution.execution_kind} | ${started} | ${execution.execution_id}`;
+        const observed = execution.finished_at_ms == null
+          ? execution.started_at_ms == null
+            ? "start observation unavailable"
+            : `started ${execution.started_at_ms}; finish not observed`
+          : `finished ${execution.finished_at_ms}`;
+        return `${execution.status} | ${execution.execution_kind} | ${observed} | ${execution.execution_id}`;
       }
 
       function renderExecutionList() {
@@ -482,10 +489,6 @@
           select.appendChild(option);
         }
         if (!select.value && select.options.length > 0) select.selectedIndex = 0;
-        const completionUnknown = state.selectedExecution?.execution?.status === "completion_unknown";
-        $("unknownDisposition").disabled = !completionUnknown;
-        $("unknownReason").disabled = !completionUnknown;
-        $("resolveUnknown").disabled = !completionUnknown;
         $("loadComponentInput").disabled = select.options.length === 0;
       }
 
@@ -589,6 +592,7 @@
         }
         state.selectedComponentOriginal = call;
         $("syntheticInput").value = JSON.stringify(call.input, null, 2);
+        setInputSource(`Saved observation: ${call.component_call_id} (${call.component}).`);
         if (call.component.startsWith("deliberation:")) {
           const name = call.component.slice("deliberation:".length);
           setInspecting({ kind: "contributor", name, component: null });
@@ -603,36 +607,6 @@
         renderInspection();
         saveSession();
         status("executionStatus", `Loaded ${call.component} input without running upstream components.`);
-      }
-
-      async function resolveCompletionUnknown() {
-        const executionId = state.selectedExecution?.execution?.execution_id;
-        if (!executionId) return;
-        const reason = $("unknownReason").value.trim();
-        if (!reason) {
-          status("executionStatus", "Operator reason is required.", true);
-          return;
-        }
-        status("executionStatus", "Applying disposition...");
-        try {
-          state.selectedExecution = await requestJson(
-            `/admin/executions/${encodeURIComponent(executionId)}/completion-unknown`,
-            {
-              method: "POST",
-              body: JSON.stringify({
-                disposition: $("unknownDisposition").value,
-                reason,
-              }),
-            },
-          );
-          const index = state.executions.findIndex((item) => item.execution_id === executionId);
-          if (index >= 0) state.executions[index] = state.selectedExecution.execution;
-          renderExecutionList();
-          renderExecutionDetail();
-          status("executionStatus", "Disposition recorded.");
-        } catch (err) {
-          status("executionStatus", err.message, true);
-        }
       }
 
       function eventHistoryPreviewPayload() {
@@ -652,10 +626,22 @@
         return null;
       }
 
+      function componentUsesLlmConfiguration(component) {
+        return component === "decision" || component === "deliberation";
+      }
+
+      function supportedComponent(component) {
+        return component === "cognition"
+          || component === "decision"
+          || component === "deliberation"
+          || component === "action_execution";
+      }
+
       function setInspecting(next) {
         state.inspecting = next;
         renderDag();
         renderInspection();
+        updateExperimentAdapterUi();
         saveSession();
       }
 
@@ -771,7 +757,7 @@
         $("inspectTitle").textContent = `Inspecting: ${inspecting.name}`;
         const hasSyntheticInput = $("syntheticInput").value.trim().length > 0;
         const selectedComponent = componentForInspection();
-        const experimentSupported = selectedComponent === "decision" || selectedComponent === "deliberation";
+        const experimentSupported = supportedComponent(selectedComponent);
         $("runComponent").disabled = !experimentSupported || !hasSyntheticInput;
         status("promptStatus", "");
 
@@ -801,7 +787,7 @@
           inspectionPrompt(call, "Cognition builds DecisionContext from event history using runtime code.", false);
         }
         show(call?.output ?? {
-          message: "Load a persisted component call to inspect its output, or enter a complete typed input to run an isolated Decision or contributor experiment.",
+          message: "Load a persisted component call to inspect its output, or enter a complete typed input to run this isolated component experiment.",
         });
       }
 
@@ -868,9 +854,18 @@
         );
         let adapter;
         if ($("experimentAdapter").value === "fixture") {
-          const fixturePath = $("fixturePath").value.trim();
-          if (!fixturePath) throw new Error("Fixture JSON path is required.");
-          adapter = { kind: "fixture", fixture_path: fixturePath };
+          const rawResponse = $("fixtureResponse").value.trim();
+          if (!rawResponse) throw new Error("Embedded fixture response JSON is required.");
+          let response;
+          try {
+            response = JSON.parse(rawResponse);
+          } catch (err) {
+            throw new Error(`Embedded fixture response must be valid JSON: ${err.message}`);
+          }
+          if (!response || typeof response !== "object" || Array.isArray(response)) {
+            throw new Error("Embedded fixture response must be a JSON object.");
+          }
+          adapter = { kind: "fixture", response };
         } else {
           const model = $("experimentModel").value.trim();
           const instructions = $("experimentInstructions").value.trim();
@@ -896,10 +891,17 @@
       }
 
       function updateExperimentAdapterUi() {
+        const component = componentForInspection();
+        const needsLlmConfiguration = componentUsesLlmConfiguration(component);
         const paid = $("experimentAdapter").value === "response_api";
-        $("fixtureConfiguration").hidden = paid;
-        $("responseApiConfiguration").hidden = !paid;
-        $("experimentEffects").textContent = paid
+        $("llmExperimentConfiguration").hidden = !needsLlmConfiguration;
+        $("fixtureConfiguration").hidden = !needsLlmConfiguration || paid;
+        $("responseApiConfiguration").hidden = !needsLlmConfiguration || !paid;
+        $("experimentEffects").textContent = component === "cognition"
+          ? "Cognition replays only the supplied state snapshot. It has no adapter, model, or paid-provider budget and does not read production state."
+          : component === "action_execution"
+            ? "Action execution uses the supplied effect fixtures at external boundaries. It has no adapter, model, or paid-provider budget and does not invoke production tools or state."
+          : paid
           ? "Response API mode: each actual provider request reserves from the finite paid-provider-request budget. Writes are limited to experiment inspection records; no production conversation, memory, tools, messages, or canonical events."
           : "Fixture mode: writes only experiment inspection records; no provider, production conversation, memory, tools, messages, or canonical events.";
       }
@@ -913,15 +915,18 @@
       function exportComponentExperiment() {
         try {
           const component = componentForInspection();
-          if (component !== "decision" && component !== "deliberation") {
+          if (!supportedComponent(component)) {
             throw new Error("Select an isolated component with an available experiment contract.");
           }
+          const configuration = componentUsesLlmConfiguration(component)
+            ? componentExperimentConfiguration()
+            : null;
           const payload = {
             schema: "tsuki.component_experiment.v1",
             mode: "experiment",
             component: exportedComponentName(component),
             input: componentExperimentInput(component),
-            configuration: componentExperimentConfiguration(),
+            ...(configuration ? { configuration } : {}),
           };
           const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], {
             type: "application/json",
@@ -932,7 +937,9 @@
           link.download = `tsuki-${payload.component.replace(/[^a-z0-9_-]+/gi, "-")}-experiment.json`;
           link.click();
           URL.revokeObjectURL(url);
-          status("componentStatus", "Experiment input and configuration exported.");
+          status("componentStatus", configuration
+            ? "Experiment input and configuration exported."
+            : "Experiment input exported without LLM configuration.");
         } catch (err) {
           status("componentStatus", err.message, true);
         }
@@ -953,7 +960,10 @@
         $("adapterInvocationLimit").value = String(invocationLimit);
         $("experimentAdapter").value = adapter.kind;
         if (adapter.kind === "fixture") {
-          $("fixturePath").value = adapter.fixture_path || "";
+          if (!adapter.response || typeof adapter.response !== "object" || Array.isArray(adapter.response)) {
+            throw new Error("Imported fixture response must be a JSON object.");
+          }
+          $("fixtureResponse").value = JSON.stringify(adapter.response, null, 2);
         } else {
           $("experimentModel").value = adapter.model || "";
           $("experimentInstructions").value = adapter.instructions || "";
@@ -974,18 +984,32 @@
           if (!imported.input || typeof imported.input !== "object") {
             throw new Error("Imported typed input is required.");
           }
-          if (imported.component === "decision") {
+          let component;
+          if (imported.component === "cognition") {
+            component = "cognition";
+            setInspecting({ kind: "component", name: "Cognition", component });
+          } else if (imported.component === "decision") {
+            component = "decision";
             setInspecting({ kind: "component", name: "Decision", component: "decision" });
           } else if (typeof imported.component === "string" && imported.component.startsWith("deliberation:")) {
             const name = imported.component.slice("deliberation:".length);
             if (!name) throw new Error("Imported contributor name must not be empty.");
+            component = "deliberation";
             setInspecting({ kind: "contributor", name, component: null });
+          } else if (imported.component === "action_execution") {
+            component = "action_execution";
+            setInspecting({ kind: "component", name: "Action Execution", component });
           } else {
             throw new Error("Imported component is not supported by the current isolated runner.");
           }
           state.selectedComponentOriginal = null;
           $("syntheticInput").value = JSON.stringify(imported.input, null, 2);
-          applyImportedExperimentConfiguration(imported.configuration);
+          setInputSource(`Imported ${imported.component} typed input.`);
+          if (componentUsesLlmConfiguration(component)) {
+            applyImportedExperimentConfiguration(imported.configuration);
+          } else if (Object.hasOwn(imported, "configuration")) {
+            throw new Error(`${imported.component} does not accept LLM configuration.`);
+          }
           renderInspection();
           saveSession();
           status("componentStatus", `Imported ${imported.component} without executing it.`);
@@ -999,42 +1023,69 @@
       async function runComponent(component) {
         status("componentStatus", "Running...");
         try {
-          if (component !== "decision" && component !== "deliberation") {
-            throw new Error(`Isolated ${component} experiment support is required; the legacy side-effecting route is disabled.`);
+          if (!supportedComponent(component)) {
+            throw new Error(`Isolated ${component} experiment has no contract.`);
           }
-          const endpoint = component === "decision"
-            ? "/admin/thought-process/experiments/decision"
-            : "/admin/thought-process/experiments/contributor";
-          const configuration = componentExperimentConfiguration();
-          const result = await requestJson(endpoint, {
+          const endpoint = {
+            cognition: "/admin/thought-process/experiments/cognition",
+            decision: "/admin/thought-process/experiments/decision",
+            deliberation: "/admin/thought-process/experiments/contributor",
+            action_execution: "/admin/thought-process/experiments/action-execution",
+          }[component];
+          const configuration = componentUsesLlmConfiguration(component)
+            ? componentExperimentConfiguration()
+            : null;
+          const input = componentExperimentInput(component);
+          const response = await requestJson(endpoint, {
             method: "POST",
             body: JSON.stringify({
-              input: componentExperimentInput(component),
-              configuration,
+              input,
+              ...(configuration ? { configuration } : {}),
             }),
           });
+          if (!response || typeof response !== "object" || !response.execution || typeof response.execution !== "object") {
+            throw new Error("Experiment response is missing the saved execution observation.");
+          }
+          if (typeof response.execution.execution_id !== "string" || !response.execution.execution_id) {
+            throw new Error("Experiment response has an invalid execution observation ID.");
+          }
+          const result = response.result;
+          if (!result || typeof result !== "object" || !["completed", "failed", "budget_stopped"].includes(result.state)) {
+            throw new Error("Experiment response is missing a valid observation state.");
+          }
+          if (!Object.hasOwn(result, "adapter_invocations") || !Object.hasOwn(result, "provider_request_budget")) {
+            throw new Error("Experiment result is missing provider observation fields.");
+          }
           const original = state.selectedComponentOriginal;
           if (original && (original.component === component || (component === "deliberation" && original.component.startsWith("deliberation:")))) {
             show({
               original: {
+                execution: state.selectedExecution?.execution || null,
                 component_call: original,
                 call_usage: (state.selectedExecution?.call_usage || []).filter(
                   (usage) => usage.component_call_id === original.component_call_id,
                 ),
               },
-              rerun: result,
+              rerun: response,
             });
           } else {
-            show(result);
+            show(response);
           }
           saveSession();
-          const budget = result.result?.provider_request_budget;
-          const budgetSummary = budget
-            ? ` Provider requests: ${budget.consumed}/${budget.limit}, ${budget.remaining} remaining.`
-            : configuration.adapter.kind === "fixture"
-              ? " Fixture run made no provider requests."
-              : " Provider request accounting unavailable; consumption is unknown.";
-          status("componentStatus", `Persisted ${result.execution.status}.${budgetSummary}`);
+          const boundarySummary = result.state === "budget_stopped"
+            ? " Paid-provider budget stopped the experiment; usage remains unknown unless reported in calls."
+            : configuration?.adapter.kind === "fixture"
+              ? " Embedded fixture response made no provider request."
+              : configuration
+                ? " Provider usage is shown only in calls; absent usage remains null."
+                : component === "cognition"
+                  ? " State snapshot replay used no LLM configuration."
+                  : " Effect fixture replay used no LLM configuration.";
+          const providerObservationSummary = component === "cognition" || component === "action_execution"
+            ? " No provider calls were recorded for this state/effect replay."
+            : ` Adapter invocations: ${JSON.stringify(result.adapter_invocations)}. Provider request budget: ${JSON.stringify(result.provider_request_budget)}.`;
+          const errorSummary = result.error == null ? "" : ` Error: ${typeof result.error === "string" ? result.error : JSON.stringify(result.error)}`;
+          status("componentStatus", `Experiment ${result.state}.${boundarySummary}${providerObservationSummary}${errorSummary}`, result.state === "failed");
           await refreshExecutions();
         } catch (err) {
           status("componentStatus", err.message, true);
@@ -1133,7 +1184,6 @@
       $("executionList").addEventListener("change", () => loadExecution($("executionList").value));
       $("executionComponentCall").addEventListener("change", renderExecutionDetail);
       $("loadComponentInput").addEventListener("click", loadPersistedComponentInput);
-      $("resolveUnknown").addEventListener("click", resolveCompletionUnknown);
       $("refreshProjectionRepairs").addEventListener("click", refreshProjectionRepairs);
       $("retryProjection").addEventListener("click", retrySelectedProjection);
       $("executionEventId").addEventListener("input", saveSession);
@@ -1154,7 +1204,7 @@
       });
       [
         "adapterInvocationLimit",
-        "fixturePath",
+        "fixtureResponse",
         "experimentModel",
         "experimentInstructions",
         "experimentTemperature",
@@ -1166,11 +1216,16 @@
       });
       $("syntheticInput").addEventListener("input", () => {
         state.selectedComponentOriginal = null;
+        setInputSource("Edited in browser (synthetic experiment input; supplied input.origin is unchanged).");
         saveSession();
         renderInspection();
       });
-      $("syntheticInput").addEventListener("change", saveSession);
+      $("syntheticInput").addEventListener("change", () => {
+        setInputSource("Edited in browser (synthetic experiment input; supplied input.origin is unchanged).");
+        saveSession();
+      });
       restoreSession();
+      setInputSource(state.inputSource);
       updateExperimentAdapterUi();
       const eventIdFromUrl = new URLSearchParams(window.location.search).get("event_id");
       if (eventIdFromUrl) $("executionEventId").value = eventIdFromUrl;

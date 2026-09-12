@@ -1,0 +1,38 @@
+{
+  "origin": {
+    "kind": "synthetic",
+    "description": "checked-in offline action-execution effect example"
+  },
+  "available_actions": [
+    {
+      "name": "user_reply",
+      "description": "Realize a conversational response.",
+      "payload_description": "{operation,motive,target,aim}"
+    }
+  ],
+  "selected_actions": [
+    {
+      "name": "user_reply",
+      "payload": {
+        "operation": "add",
+        "motive": "epistemic",
+        "target": "component contract",
+        "aim": "state the boundary clearly"
+      }
+    }
+  ],
+  "action_context": {
+    "recent_event_history": "2026-09-12T00:00:00Z | user | hello",
+    "recalled_history": "none",
+    "latest_input": "hello"
+  },
+  "fixture_effects": [
+    {
+      "action_index": 0,
+      "action_name": "user_reply",
+      "expected_rendered_input": "component contract",
+      "output": "fixture realization",
+      "error": null
+    }
+  ]
+}

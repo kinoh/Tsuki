@@ -1,0 +1,10 @@
+{
+  "action_results": [
+    {
+      "name": "user_reply",
+      "ok": true,
+      "output": "fixture realization",
+      "error": null
+    }
+  ]
+}

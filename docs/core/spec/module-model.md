@@ -17,8 +17,9 @@ between autonomous modules happens through the shared event stream.
 
 Components inside one application-owned thought-process execution are not autonomous modules.
 They exchange explicit typed inputs and outputs under the orchestration contract described in
-`thought-process-model.md`. Durable execution state is likewise a control-plane contract, not an
-event-stream ordering guarantee.
+`thought-process-model.md`. Durable execution observations record what runtime delivery observed;
+they are not a work queue, worker claim, lease, retry permission, or event-stream ordering
+guarantee.
 
 This means:
 - Adding or removing a module does not require changing other modules.
@@ -41,27 +42,29 @@ intentionally avoided to preserve liveliness.
 
 ### Submodules
 
-Each submodule reads the current event context through its own motivational lens and emits a
-suggestion event. The three built-in motives are:
+Retained motive analyses run as active typed deliberation contributors inside the thought process;
+they produce one source/text contribution directly for orchestration. They do not emit a separate
+suggestion event for every internal edge. The three built-in motives are:
 - `curiosity` — maximize learning and feedback opportunities.
 - `self_preservation` — prioritize stable operation and risk reduction.
 - `social_approval` — improve perceived helpfulness and rapport.
 
-Role in event terms: **context → motive suggestion**.
+Role in thought-process terms: **decision context → source/text contribution**.
 
-Submodules do not communicate with each other. A submodule does not know whether its suggestion
-will be used.
+Contributors do not communicate with each other. A contributor does not know whether its
+contribution will be used. A future router may select contributors, but the current model runs all
+active contributors predictably.
 
 ### Decision
 
-Reads recent event history — including activation state and any motive suggestions present — and
-emits a response event. Owns the respond/ignore choice and tool usage.
+Consumes cognition's typed decision context and the aggregate source/text contributions, then
+selects typed actions and a reason. It does not execute external effects or emit final surface
+text; action execution owns effect realization and resulting output events.
 
-Role in event terms: **event history → response**.
+Role in thought-process terms: **decision context + contributions → typed actions**.
 
-Decision does not re-derive activation; it consumes what is already in the event stream.
-Memory (the `## Memory` prompt section) belongs to Decision only, because it is the sole
-integration point for long-term user-facing behavior.
+Decision does not re-derive activation; cognition owns event-history interpretation and memory
+access needed to construct its context.
 
 ## Extension Guidance
 

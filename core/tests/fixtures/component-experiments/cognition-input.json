@@ -1,0 +1,38 @@
+{
+  "origin": {
+    "kind": "synthetic",
+    "description": "checked-in offline cognition snapshot example"
+  },
+  "event_history": [
+    {
+      "event_id": "evt-cognition-1",
+      "ts": "2026-09-12T00:00:00Z",
+      "source": "user",
+      "modality": "text",
+      "payload": {
+        "text": "hello"
+      },
+      "meta": {
+        "tags": ["input"]
+      }
+    }
+  ],
+  "snapshot": {
+    "fixed_time_context": "<time_context>\ncurrent_time=2026-09-12 09:00:00\n</time_context>",
+    "recent_event_history": "2026-09-12T00:00:00Z | user | hello",
+    "latest_input": "hello",
+    "symbolized_input": "a greeting",
+    "concept_candidate_source": "captured",
+    "concept_candidates": ["greeting"],
+    "active_concepts_and_arousal": "greeting: 0.7",
+    "recalled_history": "none",
+    "deliberation_contributors": ["curiosity"],
+    "available_actions": [
+      {
+        "name": "user_reply",
+        "description": "Realize a conversational response.",
+        "payload_description": "{operation,motive,target,aim}"
+      }
+    ]
+  }
+}

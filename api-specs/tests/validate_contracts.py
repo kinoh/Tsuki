@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the checked-in OpenAPI and isolated component examples offline.
+"""Validate the checked-in API contracts and isolated component examples offline.
 
 This intentionally uses only the repository contract and fixture files. It does not start Tsuki,
 contact a provider, or require runtime state.
@@ -24,6 +24,7 @@ except ImportError as error:  # pragma: no cover - exercised by the command envi
 
 ROOT = Path(__file__).resolve().parents[2]
 OPENAPI_PATH = ROOT / "api-specs" / "openapi.yaml"
+ASYNCAPI_PATH = ROOT / "api-specs" / "asyncapi.yaml"
 FIXTURE_DIR = ROOT / "core" / "tests" / "fixtures" / "component-experiments"
 
 
@@ -129,9 +130,9 @@ def validate_schema(
 
 def validate_fixture_response(fixture: Any, fixture_name: str) -> None:
     require(isinstance(fixture, dict), f"{fixture_name} must be an object")
-    require(set(fixture) <= {"text", "usage"}, f"{fixture_name} has unknown fields")
+    require(set(fixture) == {"text", "usage"}, f"{fixture_name} must contain exactly text and usage")
     require(isinstance(fixture.get("text"), str), f"{fixture_name}.text must be a string")
-    if "usage" not in fixture or fixture["usage"] is None:
+    if fixture["usage"] is None:
         return
     usage = fixture["usage"]
     usage_fields = {
@@ -142,7 +143,7 @@ def validate_fixture_response(fixture: Any, fixture_name: str) -> None:
         "cached_input_tokens",
     }
     require(isinstance(usage, dict), f"{fixture_name}.usage must be an object or null")
-    require(set(usage) <= usage_fields, f"{fixture_name}.usage has unknown fields")
+    require(set(usage) == usage_fields, f"{fixture_name}.usage must expose every usage field")
     for field, value in usage.items():
         require(
             value is None or (isinstance(value, int) and not isinstance(value, bool) and value >= 0),
@@ -192,6 +193,7 @@ def validate_contract(document: dict[str, Any]) -> tuple[int, int, int]:
         "/admin/thought-process/run",
         "/admin/thought-process/dry-run-events/commit",
         "/admin/thought-process/components/{component}/run",
+        "/admin/executions/{execution_id}/completion-unknown",
     }
     require(removed_paths.isdisjoint(paths), "removed legacy thought-process paths remain in OpenAPI")
     removed_schemas = {
@@ -203,8 +205,36 @@ def validate_contract(document: dict[str, Any]) -> tuple[int, int, int]:
         "ThoughtProcessInspection",
         "ThoughtProcessComponentRunRequest",
         "ThoughtProcessComponentRunResponse",
+        "CompletionUnknownResolutionRequest",
+        "IntentCandidate",
+        "IntentScore",
+        "DecisionAction",
+        "UserReplySelection",
+        "DeliberationContributions",
+        "ComponentTrace",
     }
     require(removed_schemas.isdisjoint(schemas), "removed legacy thought-process schemas remain")
+
+    execution_record = schemas["ExecutionRecord"]
+    forbidden_execution_fields = {
+        "eligible_at_ms",
+        "claim_owner",
+        "claim_token",
+        "lease_expires_at_ms",
+        "attempt_count",
+        "recovery_safety",
+        "completion_unknown_reason",
+        "operator_disposition",
+        "operator_disposition_reason",
+    }
+    require(
+        forbidden_execution_fields.isdisjoint(execution_record.get("properties", {})),
+        "execution record still exposes queue-control fields",
+    )
+    require(
+        forbidden_execution_fields.isdisjoint(execution_record.get("required", [])),
+        "execution record still requires queue-control fields",
+    )
 
     event_history = paths["/admin/thought-process/event-history"]["post"]
     require(event_history.get("security") == [{"AdminSessionAuth": []}], "event-history must use admin session auth")
@@ -225,6 +255,8 @@ def validate_contract(document: dict[str, Any]) -> tuple[int, int, int]:
         "/admin/thought-process/event-history",
         "/admin/thought-process/experiments/decision",
         "/admin/thought-process/experiments/contributor",
+        "/admin/thought-process/experiments/cognition",
+        "/admin/thought-process/experiments/action-execution",
         "/admin/executions",
         "/admin/projections/conversation-recall/repairs",
         "/admin/projections/{projection_name}/events/{event_id}",
@@ -234,10 +266,98 @@ def validate_contract(document: dict[str, Any]) -> tuple[int, int, int]:
 
     execution_statuses = schemas["ExecutionStatus"].get("enum")
     require(
-        execution_statuses
-        == ["pending", "running", "completed", "completed_no_action", "failed", "budget_stopped", "completion_unknown"],
-        "execution terminal statuses are incomplete or reordered",
+        execution_statuses == ["started", "completed", "completed_no_action", "failed", "budget_stopped"],
+        "execution observation statuses are incomplete or reordered",
     )
+    component_statuses = schemas["ExecutionComponentCall"]["properties"]["status"].get("enum")
+    require(
+        component_statuses == ["started", "completed", "failed", "budget_stopped"],
+        "component observation statuses are incomplete or reordered",
+    )
+    component_forbidden_fields = {
+        "claim_token",
+        "claim_owner",
+        "lease_expires_at_ms",
+        "attempt_count",
+        "recovery_safety",
+        "completion_unknown_reason",
+        "operator_disposition",
+        "operator_disposition_reason",
+    }
+    require(
+        component_forbidden_fields.isdisjoint(schemas["ExecutionComponentCall"].get("properties", {})),
+        "component call still exposes queue-control fields",
+    )
+    require(
+        set(schemas["FixtureExperimentAdapterConfig"].get("required", [])) == {"kind", "response"},
+        "fixture adapter must embed its response payload",
+    )
+    require(
+        "fixture_path" not in schemas["FixtureExperimentAdapterConfig"].get("properties", {}),
+        "fixture adapter must not expose a server-local path",
+    )
+    require(
+        set(schemas["DecisionOutput"].get("required", [])) == {"actions", "reason"},
+        "Decision output must contain typed actions and reason",
+    )
+    require(
+        schemas["DecisionOutput"]["properties"]["actions"]["items"]["$ref"]
+        == "#/components/schemas/Action",
+        "Decision output actions must use the typed Action contract",
+    )
+    require(
+        set(schemas["DecisionContext"].get("required", []))
+        == {"context", "available_actions", "action_context"},
+        "Decision context must remain limited to cognition-owned context and actions",
+    )
+    require(
+        set(schemas["DeliberationOutput"].get("required", [])) == {"contributions"},
+        "deliberation output must contain source/text contributions",
+    )
+    require(
+        set(schemas["FocusPragmaticIntent"].get("required", []))
+        == {"operation", "motive", "target", "aim"},
+        "user-reply actions must carry a complete focus-pragmatic intent",
+    )
+    require(
+        set(schemas["CognitionComponentInput"].get("required", []))
+        == {"origin", "event_history", "snapshot"},
+        "cognition input must include event history and captured snapshot",
+    )
+    require(
+        set(schemas["ActionComponentInput"].get("required", []))
+        == {"origin", "available_actions", "selected_actions", "action_context", "fixture_effects"},
+        "action input must include typed selection and effect fixtures",
+    )
+    for envelope_name in (
+        "CognitionExperimentEnvelope",
+        "ActionExecutionExperimentEnvelope",
+    ):
+        properties = schemas[envelope_name].get("properties", {})
+        require("configuration" not in properties, f"{envelope_name} must not require LLM configuration")
+        require("rendered_prompt" not in properties, f"{envelope_name} must not require a prompt")
+        require(
+            set(schemas[envelope_name].get("required", []))
+            >= {
+                "component",
+                "input",
+                "state",
+                "duration_ms",
+                "adapter_invocations",
+                "provider_request_budget",
+                "calls",
+                "output",
+                "error",
+                "memory_observations",
+                "memory_changes",
+            },
+            f"{envelope_name} lost observation fields",
+        )
+    for request_name in ("CognitionExperimentRunRequest", "ActionExecutionExperimentRunRequest"):
+        require(
+            set(schemas[request_name].get("properties", {})) == {"input"},
+            f"{request_name} must remain input-only",
+        )
     budget_unit = schemas["ProviderRequestBudgetSnapshot"]["properties"]["unit"].get("enum")
     require(budget_unit == ["paid_provider_request"], "provider budget must use paid_provider_request units")
     usage_schema = schemas["ExperimentLlmUsage"]
@@ -267,12 +387,32 @@ def validate_contract(document: dict[str, Any]) -> tuple[int, int, int]:
     return len(paths), len(schemas), len(operation_ids)
 
 
+def validate_asyncapi(document: dict[str, Any]) -> None:
+    require(document.get("asyncapi") == "3.0.0", "AsyncAPI must use version 3.0.0")
+    channels = document.get("channels")
+    require(isinstance(channels, dict) and "/ws" in channels, "AsyncAPI must define /ws")
+    ws = channels["/ws"]
+    require(isinstance(ws, dict), "AsyncAPI /ws channel must be a mapping")
+    require("subscribe" in ws and "publish" in ws, "AsyncAPI /ws must define both directions")
+    require(
+        "replay" in ws.get("description", "") and "observation" in ws.get("description", ""),
+        "AsyncAPI /ws must document observation-only reconnect behavior",
+    )
+    for value in walk(document):
+        if isinstance(value, dict) and "$ref" in value:
+            local_pointer(document, value["$ref"])
+
+
 def validate_fixtures(document: dict[str, Any]) -> int:
     fixture_names = {
         "decision-input.json": "DecisionComponentInput",
         "decision-response.json": None,
         "contributor-input.json": "ContributorComponentInput",
         "contributor-response.json": None,
+        "cognition-input.json": "CognitionComponentInput",
+        "cognition-output.json": "CognitionComponentOutput",
+        "action-execution-input.json": "ActionComponentInput",
+        "action-execution-output.json": "ActionComponentOutput",
     }
     for filename, schema_name in fixture_names.items():
         path = FIXTURE_DIR / filename
@@ -280,21 +420,56 @@ def validate_fixtures(document: dict[str, Any]) -> int:
         fixture = load_json(path)
         if schema_name:
             validate_schema(document, schema_name, fixture, filename)
-            require(fixture["origin"]["kind"] == "synthetic", f"{filename} must be explicitly synthetic")
-            require(fixture["origin"]["description"].strip(), f"{filename} synthetic description is empty")
+            if filename.endswith("-input.json"):
+                require(fixture["origin"]["kind"] == "synthetic", f"{filename} must be explicitly synthetic")
+                require(fixture["origin"]["description"].strip(), f"{filename} synthetic description is empty")
         else:
             validate_fixture_response(fixture, filename)
 
+    actual_files = {path.name for path in FIXTURE_DIR.glob("*.json")}
+    require(actual_files == set(fixture_names), "fixture directory contains an unvalidated JSON fixture")
+
     decision_fixture = load_json(FIXTURE_DIR / "decision-response.json")
     decision_output = json.loads(decision_fixture["text"])
-    require(decision_output == {"actions": [], "intent_scores": []}, "Decision fixture must be a no-action output")
+    validate_schema(document, "DecisionOutput", decision_output, "decision-response.json text")
+    require(
+        decision_output == {"actions": [], "reason": "The fixture intentionally selects no action."},
+        "Decision fixture must be a typed no-action output",
+    )
     contributor_fixture = load_json(FIXTURE_DIR / "contributor-response.json")
-    require(contributor_fixture["text"] == "", "Contributor fixture must be an empty, no-action response")
+    require(contributor_fixture["text"].strip(), "Contributor fixture must contain a source/text contribution")
+    action_input = load_json(FIXTURE_DIR / "action-execution-input.json")
+    selected_actions = action_input["selected_actions"]
+    fixture_effects = action_input["fixture_effects"]
+    require(
+        len({effect["action_index"] for effect in fixture_effects}) == len(fixture_effects),
+        "action fixture action_index values must be unique",
+    )
+    require(
+        len(fixture_effects) == len(selected_actions),
+        "action fixture must provide one effect per selected action",
+    )
+    for index, action in enumerate(selected_actions):
+        effect = next(
+            (candidate for candidate in fixture_effects if candidate["action_index"] == index),
+            None,
+        )
+        require(effect is not None, f"action fixture is missing action_index={index}")
+        require(
+            effect["action_name"] == action["name"],
+            f"action fixture name mismatch at action_index={index}",
+        )
+        require(
+            (effect["output"] is None) != (effect["error"] is None),
+            f"action fixture must specify exactly one output or error at action_index={index}",
+        )
     return len(fixture_names)
 
 
 def main() -> int:
     document = load_yaml(OPENAPI_PATH)
+    asyncapi = load_yaml(ASYNCAPI_PATH)
+    validate_asyncapi(asyncapi)
     path_count, schema_count, operation_count = validate_contract(document)
     fixture_count = validate_fixtures(document)
     print(

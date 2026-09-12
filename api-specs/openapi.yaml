@@ -440,6 +440,67 @@ paths:
         '500':
           $ref: '#/components/responses/ErrorText'
 
+  /admin/thought-process/experiments/cognition:
+    post:
+      tags: [Admin]
+      summary: Run and persist an isolated cognition experiment
+      description: |
+        Runs cognition from a complete captured or synthetic snapshot. Cognition has no LLM
+        adapter configuration; its input contains the state captured before any paid embedding
+        request and the response records memory observations and changes.
+      operationId: adminRunCognitionExperiment
+      security:
+        - AdminSessionAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CognitionExperimentRunRequest'
+      responses:
+        '200':
+          description: Persisted terminal cognition experiment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CognitionExperimentRunResponse'
+        '400':
+          $ref: '#/components/responses/ErrorText'
+        '401':
+          $ref: '#/components/responses/ErrorText'
+        '500':
+          $ref: '#/components/responses/ErrorText'
+
+  /admin/thought-process/experiments/action-execution:
+    post:
+      tags: [Admin]
+      summary: Run and persist an isolated action-execution experiment
+      description: |
+        Runs selected typed actions through the shared action dispatcher. Fixture effects replace
+        only external effect boundaries; they do not replace action selection or sequencing.
+      operationId: adminRunActionExecutionExperiment
+      security:
+        - AdminSessionAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActionExecutionExperimentRunRequest'
+      responses:
+        '200':
+          description: Persisted terminal action-execution experiment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionExecutionExperimentRunResponse'
+        '400':
+          $ref: '#/components/responses/ErrorText'
+        '401':
+          $ref: '#/components/responses/ErrorText'
+        '500':
+          $ref: '#/components/responses/ErrorText'
+
   /admin/executions:
     get:
       tags: [Admin]
@@ -496,41 +557,6 @@ paths:
         '401':
           $ref: '#/components/responses/ErrorText'
         '404':
-          $ref: '#/components/responses/ErrorText'
-        '500':
-          $ref: '#/components/responses/ErrorText'
-
-  /admin/executions/{execution_id}/completion-unknown:
-    post:
-      tags: [Admin]
-      summary: Resolve an execution whose external completion is unknown
-      operationId: adminResolveCompletionUnknown
-      parameters:
-        - name: execution_id
-          in: path
-          required: true
-          schema:
-            type: string
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CompletionUnknownResolutionRequest'
-      responses:
-        '200':
-          description: Updated execution detail.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ExecutionDetailResponse'
-        '400':
-          $ref: '#/components/responses/ErrorText'
-        '401':
-          $ref: '#/components/responses/ErrorText'
-        '404':
-          $ref: '#/components/responses/ErrorText'
-        '409':
           $ref: '#/components/responses/ErrorText'
         '500':
           $ref: '#/components/responses/ErrorText'
@@ -662,7 +688,10 @@ components:
   schemas:
     ExecutionStatus:
       type: string
-      enum: [pending, running, completed, completed_no_action, failed, budget_stopped, completion_unknown]
+      description: |
+        Observation status. `started` means a start was observed without a terminal observation;
+        it is not a worker-claim or retry permission.
+      enum: [started, completed, completed_no_action, failed, budget_stopped]
 
     ExecutionMode:
       type: string
@@ -678,11 +707,8 @@ components:
         - status
         - input
         - config
-        - eligible_at_ms
         - created_at_ms
         - updated_at_ms
-        - attempt_count
-        - recovery_safety
       properties:
         execution_id: { type: string }
         execution_kind: { type: string }
@@ -692,24 +718,10 @@ components:
         config: { description: Captured execution configuration }
         output: { nullable: true }
         error: { type: string, nullable: true }
-        eligible_at_ms: { type: integer, format: int64 }
         created_at_ms: { type: integer, format: int64 }
         updated_at_ms: { type: integer, format: int64 }
         started_at_ms: { type: integer, format: int64, nullable: true }
         finished_at_ms: { type: integer, format: int64, nullable: true }
-        claim_owner: { type: string, nullable: true }
-        claim_token: { type: string, nullable: true }
-        lease_expires_at_ms: { type: integer, format: int64, nullable: true }
-        attempt_count: { type: integer, format: int64, minimum: 0 }
-        recovery_safety:
-          type: string
-          enum: [retryable, completion_may_be_unknown]
-        completion_unknown_reason: { type: string, nullable: true }
-        operator_disposition:
-          type: string
-          enum: [retry, confirm_completed, confirm_completed_no_action, confirm_failed]
-          nullable: true
-        operator_disposition_reason: { type: string, nullable: true }
 
     ExecutionComponentCall:
       type: object
@@ -721,7 +733,8 @@ components:
         component: { type: string }
         status:
           type: string
-          enum: [running, completed, failed, budget_stopped, completion_unknown]
+          description: Observation status for this component call; `started` is non-terminal.
+          enum: [started, completed, failed, budget_stopped]
         input: { description: Typed component input }
         rendered_prompt: { type: string, nullable: true }
         model: { type: string, nullable: true }
@@ -910,21 +923,124 @@ components:
         recalled_history: { type: string }
         latest_input: { type: string }
 
+    CognitionSnapshot:
+      type: object
+      additionalProperties: false
+      required:
+        - fixed_time_context
+        - recent_event_history
+        - latest_input
+        - symbolized_input
+        - concept_candidate_source
+        - concept_candidates
+        - active_concepts_and_arousal
+        - recalled_history
+        - deliberation_contributors
+        - available_actions
+      properties:
+        fixed_time_context: { type: string }
+        recent_event_history: { type: string }
+        latest_input: { type: string }
+        symbolized_input: { type: string }
+        concept_candidate_source: { type: string }
+        concept_candidates:
+          type: array
+          items: { type: string }
+        active_concepts_and_arousal: { type: string }
+        recalled_history: { type: string }
+        deliberation_contributors:
+          type: array
+          items: { type: string }
+        available_actions:
+          type: array
+          items: { $ref: '#/components/schemas/AvailableAction' }
+
+    CognitionComponentInput:
+      type: object
+      additionalProperties: false
+      required: [origin, event_history, snapshot]
+      properties:
+        origin: { $ref: '#/components/schemas/ComponentInputOrigin' }
+        event_history:
+          type: array
+          items: { $ref: '#/components/schemas/Event' }
+        snapshot: { $ref: '#/components/schemas/CognitionSnapshot' }
+
+    CognitionComponentOutput:
+      type: object
+      additionalProperties: false
+      required: [context]
+      properties:
+        context: { $ref: '#/components/schemas/DecisionContext' }
+
+    ActionEffectFixture:
+      type: object
+      additionalProperties: false
+      required: [action_index, action_name, output, error]
+      properties:
+        action_index:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        action_name: { type: string }
+        expected_rendered_input:
+          type: string
+          nullable: true
+        output:
+          type: string
+          nullable: true
+        error:
+          type: string
+          nullable: true
+
+    ActionComponentInput:
+      type: object
+      additionalProperties: false
+      required: [origin, available_actions, selected_actions, action_context, fixture_effects]
+      properties:
+        origin: { $ref: '#/components/schemas/ComponentInputOrigin' }
+        available_actions:
+          type: array
+          items: { $ref: '#/components/schemas/AvailableAction' }
+        selected_actions:
+          type: array
+          items: { $ref: '#/components/schemas/Action' }
+        action_context: { $ref: '#/components/schemas/ActionExecutionContext' }
+        fixture_effects:
+          type: array
+          items: { $ref: '#/components/schemas/ActionEffectFixture' }
+
+    ActionResult:
+      type: object
+      additionalProperties: false
+      required: [name, ok, output, error]
+      properties:
+        name: { type: string }
+        ok: { type: boolean }
+        output: { type: string }
+        error: { type: string, nullable: true }
+
+    ActionComponentOutput:
+      type: object
+      additionalProperties: false
+      required: [action_results]
+      properties:
+        action_results:
+          type: array
+          items: { $ref: '#/components/schemas/ActionResult' }
+
     DecisionContext:
       type: object
       additionalProperties: false
-      required: [context, available_actions, deliberation_contributors, action_context]
+      required: [context, available_actions, action_context]
       properties:
         context: { type: string }
         available_actions:
           type: array
           items: { $ref: '#/components/schemas/AvailableAction' }
-        deliberation_contributors:
-          type: array
-          items: { type: string }
         action_context: { $ref: '#/components/schemas/ActionExecutionContext' }
 
-    IntentCandidate:
+    DeliberationContribution:
       type: object
       additionalProperties: false
       required: [source, text]
@@ -932,18 +1048,14 @@ components:
         source: { type: string }
         text: { type: string }
 
-    DeliberationContributions:
+    DeliberationOutput:
       type: object
       additionalProperties: false
+      required: [contributions]
       properties:
-        intent_candidates:
+        contributions:
           type: array
-          default: []
-          items: { $ref: '#/components/schemas/IntentCandidate' }
-        constraints:
-          type: array
-          default: []
-          items: { type: string }
+          items: { $ref: '#/components/schemas/DeliberationContribution' }
 
     DecisionComponentInput:
       type: object
@@ -952,7 +1064,7 @@ components:
       properties:
         origin: { $ref: '#/components/schemas/ComponentInputOrigin' }
         context: { $ref: '#/components/schemas/DecisionContext' }
-        contributions: { $ref: '#/components/schemas/DeliberationContributions' }
+        contributions: { $ref: '#/components/schemas/DeliberationOutput' }
 
     ContributorComponentInput:
       type: object
@@ -964,7 +1076,7 @@ components:
         context: { $ref: '#/components/schemas/DecisionContext' }
         context_template: { type: string }
 
-    DecisionAction:
+    Action:
       type: object
       additionalProperties: false
       required: [name, payload]
@@ -972,15 +1084,22 @@ components:
         name: { type: string }
         payload:
           oneOf:
-            - $ref: '#/components/schemas/UserReplySelection'
+            - $ref: '#/components/schemas/FocusPragmaticIntent'
             - $ref: '#/components/schemas/PerformTaskPayload'
 
-    UserReplySelection:
+    FocusPragmaticIntent:
       type: object
       additionalProperties: false
-      required: [source]
+      required: [operation, motive, target, aim]
       properties:
-        source: { type: string }
+        operation:
+          type: string
+          enum: [paraphrase, switch, add, topic_shift]
+        motive:
+          type: string
+          enum: [affiliation, self_interest, play, epistemic, meta]
+        target: { type: string, minLength: 1 }
+        aim: { type: string, minLength: 1 }
 
     PerformTaskPayload:
       type: object
@@ -989,48 +1108,105 @@ components:
       properties:
         task: { type: string }
 
-    IntentScore:
-      type: object
-      additionalProperties: false
-      required: [source, relevance, specificity, conversational_fit, grounding]
-      properties:
-        source: { type: string }
-        relevance: { type: integer, minimum: 0, maximum: 255 }
-        specificity: { type: integer, minimum: 0, maximum: 255 }
-        conversational_fit: { type: integer, minimum: 0, maximum: 255 }
-        grounding: { type: integer, minimum: 0, maximum: 255 }
-
     DecisionOutput:
       type: object
       additionalProperties: false
-      required: [actions, intent_scores]
+      required: [actions, reason]
       properties:
         actions:
           type: array
-          items: { $ref: '#/components/schemas/DecisionAction' }
-        intent_scores:
-          type: array
-          items: { $ref: '#/components/schemas/IntentScore' }
-
-    ComponentTrace:
-      type: object
-      additionalProperties: false
-      required: [source, payload]
-      properties:
-        source: { type: string }
-        payload:
-          description: Contributor-specific trace payload.
+          items: { $ref: '#/components/schemas/Action' }
+        reason: { type: string }
 
     ContributorComponentOutput:
       type: object
       additionalProperties: false
-      required: [contributions, trace]
+      required: [source, text]
       properties:
-        contributions: { $ref: '#/components/schemas/DeliberationContributions' }
-        trace:
+        source: { type: string }
+        text: { type: string }
+
+    MemoryReadObservation:
+      type: object
+      additionalProperties: false
+      required: [kind, input, output, error]
+      properties:
+        kind:
+          type: string
+          enum: [concept_search, concept_search_multimodal, active_nodes, conversation_recall]
+        input:
+          description: Exact capability request payload.
+        output:
           nullable: true
-          allOf:
-            - $ref: '#/components/schemas/ComponentTrace'
+          description: Exact capability result payload; null when the read failed.
+        error: { type: string, nullable: true }
+
+    MemoryObservations:
+      type: object
+      additionalProperties: false
+      required: [reads]
+      properties:
+        reads:
+          type: array
+          items: { $ref: '#/components/schemas/MemoryReadObservation' }
+
+    IntendedMemoryChangeStatus:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [intended] }
+
+    AppliedMemoryChangeStatus:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [applied] }
+
+    FailedMemoryChangeStatus:
+      type: object
+      additionalProperties: false
+      required: [kind, error]
+      properties:
+        kind: { type: string, enum: [failure] }
+        error: { type: string, minLength: 1 }
+
+    UnknownMemoryChangeStatus:
+      type: object
+      additionalProperties: false
+      required: [kind, reason]
+      properties:
+        kind: { type: string, enum: [unknown] }
+        reason: { type: string, minLength: 1 }
+
+    MemoryChangeStatus:
+      oneOf:
+        - $ref: '#/components/schemas/IntendedMemoryChangeStatus'
+        - $ref: '#/components/schemas/AppliedMemoryChangeStatus'
+        - $ref: '#/components/schemas/FailedMemoryChangeStatus'
+        - $ref: '#/components/schemas/UnknownMemoryChangeStatus'
+      discriminator:
+        propertyName: kind
+
+    MemoryChangeObservation:
+      type: object
+      additionalProperties: false
+      required: [kind, input, status]
+      properties:
+        kind: { type: string }
+        input:
+          description: Exact capability request or intended mutation payload.
+        status: { $ref: '#/components/schemas/MemoryChangeStatus' }
+
+    MemoryChanges:
+      type: object
+      additionalProperties: false
+      required: [changes]
+      properties:
+        changes:
+          type: array
+          items: { $ref: '#/components/schemas/MemoryChangeObservation' }
 
     AdapterInvocationLimit:
       type: object
@@ -1064,12 +1240,23 @@ components:
     FixtureExperimentAdapterConfig:
       type: object
       additionalProperties: false
-      required: [kind, fixture_path]
+      required: [kind, response]
       properties:
         kind: { type: string, enum: [fixture] }
-        fixture_path:
-          type: string
-          description: Explicit offline fixture path read by the isolated adapter.
+        response:
+          $ref: '#/components/schemas/ComponentFixtureResponse'
+
+    ComponentFixtureResponse:
+      type: object
+      additionalProperties: false
+      required: [text, usage]
+      properties:
+        text: { type: string }
+        usage:
+          description: Provider usage captured by the fixture; null means unknown.
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ExperimentLlmUsage'
 
     ResponseApiExperimentAdapterConfig:
       type: object
@@ -1083,7 +1270,7 @@ components:
         max_output_tokens: { type: integer, minimum: 0, maximum: 4294967295, nullable: true }
         paid_provider_request_limit:
           type: integer
-          minimum: 0
+          minimum: 1
           description: Finite limit reserved before each actual chargeable provider request.
 
     ComponentExperimentConfig:
@@ -1181,6 +1368,8 @@ components:
         - calls
         - output
         - error
+        - memory_observations
+        - memory_changes
       properties:
         component: { type: string }
         input: { $ref: '#/components/schemas/DecisionComponentInput' }
@@ -1207,6 +1396,8 @@ components:
           nullable: true
           allOf:
             - $ref: '#/components/schemas/ComponentExperimentFailure'
+        memory_observations: { $ref: '#/components/schemas/MemoryObservations' }
+        memory_changes: { $ref: '#/components/schemas/MemoryChanges' }
 
     ContributorExperimentEnvelope:
       type: object
@@ -1223,6 +1414,8 @@ components:
         - calls
         - output
         - error
+        - memory_observations
+        - memory_changes
       properties:
         component: { type: string }
         input: { $ref: '#/components/schemas/ContributorComponentInput' }
@@ -1249,6 +1442,92 @@ components:
           nullable: true
           allOf:
             - $ref: '#/components/schemas/ComponentExperimentFailure'
+        memory_observations: { $ref: '#/components/schemas/MemoryObservations' }
+        memory_changes: { $ref: '#/components/schemas/MemoryChanges' }
+
+    CognitionExperimentEnvelope:
+      type: object
+      additionalProperties: false
+      required:
+        - component
+        - input
+        - state
+        - duration_ms
+        - adapter_invocations
+        - provider_request_budget
+        - calls
+        - output
+        - error
+        - memory_observations
+        - memory_changes
+      properties:
+        component: { type: string, enum: [cognition] }
+        input: { $ref: '#/components/schemas/CognitionComponentInput' }
+        state:
+          type: string
+          enum: [completed, failed, budget_stopped]
+        duration_ms: { type: integer, minimum: 0 }
+        adapter_invocations: { $ref: '#/components/schemas/AdapterInvocationAccounting' }
+        provider_request_budget:
+          description: Actual paid-request budget snapshot; null when this component has no provider adapter.
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ProviderRequestBudgetSnapshot'
+        calls:
+          type: array
+          items: { $ref: '#/components/schemas/ComponentExperimentCall' }
+        output:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/CognitionComponentOutput'
+        error:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ComponentExperimentFailure'
+        memory_observations: { $ref: '#/components/schemas/MemoryObservations' }
+        memory_changes: { $ref: '#/components/schemas/MemoryChanges' }
+
+    ActionExecutionExperimentEnvelope:
+      type: object
+      additionalProperties: false
+      required:
+        - component
+        - input
+        - state
+        - duration_ms
+        - adapter_invocations
+        - provider_request_budget
+        - calls
+        - output
+        - error
+        - memory_observations
+        - memory_changes
+      properties:
+        component: { type: string, enum: [action_execution] }
+        input: { $ref: '#/components/schemas/ActionComponentInput' }
+        state:
+          type: string
+          enum: [completed, failed, budget_stopped]
+        duration_ms: { type: integer, minimum: 0 }
+        adapter_invocations: { $ref: '#/components/schemas/AdapterInvocationAccounting' }
+        provider_request_budget:
+          description: Actual paid-request budget snapshot; null when this component has no provider adapter.
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ProviderRequestBudgetSnapshot'
+        calls:
+          type: array
+          items: { $ref: '#/components/schemas/ComponentExperimentCall' }
+        output:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ActionComponentOutput'
+        error:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ComponentExperimentFailure'
+        memory_observations: { $ref: '#/components/schemas/MemoryObservations' }
+        memory_changes: { $ref: '#/components/schemas/MemoryChanges' }
 
     DecisionExperimentRunRequest:
       type: object
@@ -1266,6 +1545,20 @@ components:
         input: { $ref: '#/components/schemas/ContributorComponentInput' }
         configuration: { $ref: '#/components/schemas/ComponentExperimentConfig' }
 
+    CognitionExperimentRunRequest:
+      type: object
+      additionalProperties: false
+      required: [input]
+      properties:
+        input: { $ref: '#/components/schemas/CognitionComponentInput' }
+
+    ActionExecutionExperimentRunRequest:
+      type: object
+      additionalProperties: false
+      required: [input]
+      properties:
+        input: { $ref: '#/components/schemas/ActionComponentInput' }
+
     DecisionExperimentRunResponse:
       type: object
       additionalProperties: false
@@ -1281,6 +1574,22 @@ components:
       properties:
         execution: { $ref: '#/components/schemas/ExecutionRecord' }
         result: { $ref: '#/components/schemas/ContributorExperimentEnvelope' }
+
+    CognitionExperimentRunResponse:
+      type: object
+      additionalProperties: false
+      required: [execution, result]
+      properties:
+        execution: { $ref: '#/components/schemas/ExecutionRecord' }
+        result: { $ref: '#/components/schemas/CognitionExperimentEnvelope' }
+
+    ActionExecutionExperimentRunResponse:
+      type: object
+      additionalProperties: false
+      required: [execution, result]
+      properties:
+        execution: { $ref: '#/components/schemas/ExecutionRecord' }
+        result: { $ref: '#/components/schemas/ActionExecutionExperimentEnvelope' }
 
     ExecutionListResponse:
       type: object
@@ -1317,18 +1626,6 @@ components:
               states:
                 type: array
                 items: { $ref: '#/components/schemas/EventProjectionState' }
-
-    CompletionUnknownResolutionRequest:
-      type: object
-      additionalProperties: false
-      required: [disposition, reason]
-      properties:
-        disposition:
-          type: string
-          enum: [retry, confirm_completed, confirm_completed_no_action, confirm_failed]
-        reason: { type: string, minLength: 1 }
-        output:
-          nullable: true
 
     Event:
       type: object

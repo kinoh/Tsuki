@@ -1,22 +1,22 @@
 # Core — Overview
 
-The core is the backend runtime. It receives input, activates memory, runs reasoning modules, and
-emits events. All internal coordination happens through the event stream; modules do not
-communicate directly with each other.
+The core is the backend runtime. It receives input, activates memory, runs a typed thought process,
+and emits events. Autonomous modules coordinate through the event stream; components within one
+application-owned thought process exchange typed values directly.
 
 ## Functional Areas
 
 **Event stream** — append-only log of domain facts. Every module reads from and writes to the
 stream. The stream is an observability channel, not a control bus. See `module-model.md`.
 
-**Module pipeline** — three reasoning modules operating on the event stream:
-- Router: pre-conscious activation filter (input → active concept snapshot)
-- Submodules: motive-based suggestion generators (curiosity, self-preservation, social approval)
-- Decision: integrates all context and produces the final response
+**Thought process** — one application-owned typed execution:
+- Cognition: builds decision context and available actions from event history.
+- Active deliberation contributors: produce source/text contributions.
+- Decision: selects typed actions and explains its choice.
+- Action execution: realizes selected effects and records results.
 
-No sequential contract exists between modules. See `module-model.md`, `router-activation-model.md`.
-A proposed redesign that reframes a turn as a thought process of cognition, decision, and action
-execution is described in `thought-process-model.md`.
+Autonomous event modules remain independent of this internal component sequence. See
+`module-model.md` and `thought-process-model.md`.
 
 **Concept graph** — Memgraph-backed semantic memory. Stores concepts, episodes, skills, and
 relations with arousal state. Router queries it for activation; conversation recall uses a derived
@@ -30,7 +30,8 @@ events. Apply is deterministic and non-LLM. See `self-improvement-model.md`.
 
 ## Key Constraints
 
-- Event stream is the single source of truth for history and coordination.
+- Event stream is the source of truth for history and domain facts; runtime delivery invokes eligible
+  thought processes without treating observation records as a queue.
 - Modules are autonomous; adding or removing one must not require changing others.
 - Configuration boundary: secrets in env vars, non-secrets in `config.toml`, no fallbacks.
 - All prompt text comes from `prompts.md`; startup fails fast if any required section is missing.

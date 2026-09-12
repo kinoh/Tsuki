@@ -2,9 +2,10 @@
 
 ## Responsibility Boundaries
 
-An event execution is owned by application orchestration. It records why work exists, which event
-facts it consumed or produced, its claim/recovery state, and the component calls that occurred.
-The generic event stream does not own work delivery.
+An event execution is owned by application orchestration. It records why work was observed, which
+event facts it consumed or produced, and the component calls that occurred. It is an observation
+record, not a queue item, worker claim, lease, or replay permission. Runtime event delivery owns
+invocation; the generic event stream does not promise delivery ordering or restart replay.
 
 A component call is owned by that thought-process component. Its inspection envelope contains the
 typed input, input origin, rendered prompt, model/settings, output, elapsed time, nested provider
@@ -17,55 +18,42 @@ request, including completed rounds before a later tool-loop error. Missing prov
 
 ## Runtime Lifecycle
 
-Eligible ingress performs one atomic transaction:
+Eligible ingress persists the canonical event and its source identity through the existing event
+delivery boundary. Canonical persistence remains the gate: failure is explicit and prevents
+publication or dependent recall projection. Projection failure does not roll back canonical
+history; it produces visible repair state.
 
-```
-canonical event + pending runtime execution + source event reference
-```
+WebSocket input and scheduler notice input use the same event-delivery contract. The Scheduler
+module owns production of `scheduler.notice`; application orchestration consumes it as a runtime
+source event. The event is tagged `scheduler.notice`, `input`, and `type:scheduler_notice`.
+`scheduler.fired` remains a separate scheduler audit fact. A broadcast subscriber must not create a
+second scheduler input or control whether the notice is processed.
 
-After commit, the event may be broadcast and projected. Failure before commit publishes nothing.
-Projection failure does not roll back canonical history; it produces visible repair state.
+When runtime observes an eligible primary input, it serially invokes the thought process and
+records an execution start observation. The execution record preserves source, consumed, and
+produced event identities and the exact component observations. Delivery lag or invocation errors
+are logged with the concrete execution/component identity. No polling of the execution table,
+deadline timer, database worklist, worker claim, lease, restart replay, or automatic retry is part
+of the contract.
 
-WebSocket input and scheduler notice input use this same ingress transaction. The Scheduler module
-owns production of `scheduler.notice`; application orchestration consumes it as a runtime source
-event. The event is tagged `scheduler.notice`, `input`, and `type:scheduler_notice`, and the pending
-execution points directly to that canonical event. `scheduler.fired` remains a separate scheduler
-audit fact. A broadcast subscriber must not create a second scheduler input or control whether the
-notice is processed.
+Execution observation statuses are:
 
-A processor claims pending work, records consumed history references in their exact order, and
-executes the shared component contracts. Terminal states are:
-
+- `started`: a start was observed without a terminal observation; it is not worker liveness or
+  permission to retry;
 - `completed`: one or more selected actions completed;
 - `completed_no_action`: Decision intentionally selected no action;
 - `failed`: execution failed with a known non-completion result;
-- `budget_stopped`: an explicit provider-request allowance prevented another request;
-- `completion_unknown`: an interrupted external or paid effect may have completed.
+- `budget_stopped`: an explicit provider-request allowance prevented another request.
 
-Only stale `retryable` claims return to `pending`. An operator must resolve
-`completion_unknown` as retry, confirmed completion, confirmed no-action, or confirmed failure and
-provide a reason.
-
-`execution.claim_lease_ms` is a required crash-recovery contract, not a provider latency timeout or
-measurement-backed tuning value. The checked-in runtime policy is 60,000 ms: the operational goal
-is to make work abandoned by a lost process visible for recovery one minute after its recorded
-claim, replacing the previously unbounded stuck-running outcome. No provider-duration observation
-supports using that number to cancel or retry a live request, so the single runtime drainer does
-neither. It waits on ingress notification or the earliest persisted running-claim deadline rather
-than polling.
-
-Before entering the paid/provider or external-effect portion, the processor durably changes the
-claim from `retryable` to `completion_may_be_unknown`. Therefore recovery at a lease deadline can
-requeue preparation-only work, but an expired request that may still finish becomes
-`completion_unknown` and is not claimable by another worker. A late result from the original claim
-cannot overwrite that terminal recovery decision because terminal writes are claim-token and state
-guarded.
+Component observations use `started`, `completed`, `failed`, and `budget_stopped`. A recorded start
+without a finish remains unfinished observation. An interrupted paid call or external effect is
+not automatically replayed because its completion may be unknown; the observation record keeps
+the known error or unknown usage without inventing a recovery disposition.
 
 Runtime cognition receives an explicit execution/component-scoped capability from application
 execution and passes it through concept retrieval and graph access into Gemini. Provider attempts
-are recorded with nullable token usage, timing, and error observations; if observation persistence
-fails, the execution becomes `completion_unknown`. Snapshot cognition and action paths intentionally
-have no embedding transport.
+are recorded with nullable token usage, timing, and error observations. Snapshot cognition and
+action paths intentionally have no embedding transport.
 
 ## Component Input Origins
 
@@ -80,6 +68,12 @@ Every standalone Decision or contributor input declares one origin:
 Origin labels describe provenance, not trust. Invalid or incomplete inputs fail before a provider
 request. A Decision input is sufficient to run Decision directly; upstream cognition and
 contributors are not prerequisites. A contributor input names exactly one contributor.
+
+Cognition observations preserve the complete reusable input, including ordered `event_history` and
+the captured snapshot. Every component envelope includes `memory_observations.reads` with the
+capability kind, exact input, result (or null), and concrete error, plus `memory_changes.changes`
+with the exact input and one of `intended`, `applied`, `failure` (with error), or `unknown` (with
+reason). A successful memory mutation is never manufactured from an intention.
 
 ## Experiment Capabilities and Cost
 
@@ -130,11 +124,12 @@ exhausted limits fail explicitly.
 A Response API run instead requires all live settings and both independently named limits:
 `--model`, `--instructions`, `--provider-request-budget`, and
 `--adapter-invocation-limit`. The provider-request limit counts each actual initial or tool-loop
-follow-up transport; it is not the adapter-invocation count.
+follow-up transport; it is not the adapter-invocation count. The HTTP request carries the fixture
+response itself as `configuration.adapter.response`; it never carries a server-local fixture path.
 
 Contributor inspection and fixture execution use the same standalone contract. The contributor
-input names exactly one contributor and this checked-in fixture response is empty, so the run
-completes without producing an intent candidate:
+input names exactly one contributor and this checked-in fixture response provides one source/text
+contribution:
 
 ```bash
 cd core
@@ -150,24 +145,65 @@ cargo run --offline --bin tsuki-core-rust -- \
   --adapter-invocation-limit 1
 ```
 
-The four checked-in files under `core/tests/fixtures/component-experiments/` are synthetic input
-and fixture-adapter data only. They contain no production events, credentials, provider settings,
-or external action results.
+### Standalone cognition and action execution
 
-## Required Lease Configuration and Delivery
+Cognition accepts a complete `CognitionComponentInput`: an explicit origin, ordered event history,
+and a snapshot containing fixed time context, recent/latest input, symbolization, concept candidates,
+activation/recalled context, active contributor names, and available actions. It has no adapter or
+provider configuration because it runs only from those captured values:
 
-Runtime execution recovery requires `[execution].claim_lease_ms` in `core/config.toml`. It must be
-positive and fit the signed 64-bit timestamp representation; startup rejects an invalid value.
-The checked-in value is `60000` milliseconds. This is a recovery visibility contract, not a
-provider timeout or a measured latency claim.
+```bash
+cd core
+cargo run --offline --bin tsuki-core-rust -- \
+  component inspect-cognition \
+  --input tests/fixtures/component-experiments/cognition-input.json
 
-The container build copies both `core/config.toml` and `core/config.prod.toml`, merges the production
-overlay over the base, and copies the merged output to `/app/config.toml`. The production overlay
-does not replace `[execution]`, so the required base value is retained in the image. Compose passes
-secrets and service settings through environment variables; the lease is non-secret file
-configuration and is not an environment variable. The deployment workflow invokes the existing
-Taskfile Docker build path, so no additional secret or CI variable mapping is required for this
-setting.
+cargo run --offline --bin tsuki-core-rust -- \
+  component run-cognition \
+  --input tests/fixtures/component-experiments/cognition-input.json
+```
+
+Action execution accepts typed selected actions and their action context. Its
+`fixture_effects` replace only the external LLM/tool/message boundary; action validation, dispatch,
+ordering, and prior-result sequencing still run through the shared executor:
+
+```bash
+cd core
+cargo run --offline --bin tsuki-core-rust -- \
+  component inspect-action-execution \
+  --input tests/fixtures/component-experiments/action-execution-input.json
+
+cargo run --offline --bin tsuki-core-rust -- \
+  component run-action-execution \
+  --input tests/fixtures/component-experiments/action-execution-input.json
+```
+
+The cognition and action files are state/effect fixtures, not fake LLM configuration. The Decision
+and contributor `--fixture PATH` CLI option reads a response file and embeds its `{text, usage}`
+payload before execution; no path is sent to HTTP or persisted in the experiment configuration.
+All checked-in files under `core/tests/fixtures/component-experiments/` are synthetic, contain no
+credentials or production event references, and use no live provider or external effect.
+
+All four experiment POST routes return the existing wrapper:
+
+```
+{ execution: ExecutionRecord, result: ComponentExperimentEnvelope }
+```
+
+Decision and contributor requests contain `input` and LLM `configuration`; cognition and
+action-execution requests contain only `input`. Every result envelope retains separate
+`adapter_invocations` and nullable `provider_request_budget` accounting, including cognition and
+action execution (which have no LLM configuration or rendered prompt).
+
+## Delivery and Configuration
+
+Runtime execution is driven by observed primary event delivery. There is no execution queue
+configuration, claim lease, recovery deadline, worker ownership setting, or new environment
+variable. Runtime settings remain in `config.toml`, while secrets remain environment variables.
+
+Canonical event persistence and projection repair retain their separate guarantees: the canonical
+event must be durable before publication or dependent recall work, while projection state is
+repairable and does not rewrite canonical history.
 
 The checked-in contract validator and Web behavior tests run independently of Rust/provider state.
 Prepare the validator in an isolated environment, without installing into system Python:
@@ -192,10 +228,10 @@ than inferred to mean a free fixture run.
 The admin API previews event history through `POST /admin/thought-process/event-history` using only
 `input`, `history_limit`, `history_cutoff_ts`, and `exclude_event_ids`; unknown fields are rejected.
 It lists executions globally or through an explicit event reference and returns detail with
-component calls, event references, per-call usage, and projection state. Resolving a
-`completion_unknown` execution is an explicit state-changing operator action. Rerunning one saved
-component creates an experiment; it does not silently rerun upstream components. The removed
-legacy full-run, dry-run commit, and direct component-run paths are not API contracts.
+component calls, event references, per-call usage, and projection state. Execution inspection is
+read-only; there is no completion-unknown disposition endpoint. Rerunning one saved component
+creates an experiment; it does not silently rerun upstream components. The removed legacy full-run,
+dry-run commit, and direct component-run paths are not API contracts.
 
 ## Compatibility Impact
 

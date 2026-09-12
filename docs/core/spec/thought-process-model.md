@@ -36,8 +36,10 @@ Events are the durable record of what happened. Ordered event history is the onl
 a thought process. There is no separate "current external input" concept; an external input is
 simply an event in the history being considered.
 
-An eligible input also creates a durable orchestration execution. The execution record, rather
-than live event broadcast delivery, controls whether and how that thought process is processed.
+Runtime event delivery invokes the thought process for an eligible input. A durable orchestration
+execution records the observed start, component observations, event references, and terminal
+outcome; it does not control delivery, claim work, grant retry permission, or trigger restart
+replay.
 
 Within a thought process, components may exchange typed data directly. Events are not required for
 every internal edge.
@@ -357,6 +359,8 @@ payload:
   elapsed_ms
   metrics              # optional component-owned sub-metrics such as sub-step timings
   usage                # optional LLM usage copied from the component response
+  memory_observations  # optional component-owned memory reads and their results/errors
+  memory_changes       # optional intended/applied/failure/unknown changes
   error                # present only on failure
 ```
 

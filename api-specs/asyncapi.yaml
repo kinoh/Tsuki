@@ -2,7 +2,7 @@ asyncapi: 3.0.0
 info:
   title: Tsuki WebSocket API
   version: 1.0.0
-  description: Messaging over WebSocket (client input + server event stream)
+  description: Messaging over WebSocket (client input + best-effort server event observation stream)
 
 servers:
   prod:
@@ -12,7 +12,9 @@ servers:
 
 channels:
   /ws:
-    description: WebSocket endpoint
+    description: |
+      WebSocket endpoint. Server publication is an observation channel; delivery, ordering, and
+      reconnection do not authorize runtime execution replay.
     subscribe:  # client -> server
       message:
         $ref: '#/components/messages/ClientMessage'

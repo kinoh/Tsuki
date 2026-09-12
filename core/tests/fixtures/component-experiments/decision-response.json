@@ -1,5 +1,5 @@
 {
-  "text": "{\"actions\":[],\"intent_scores\":[]}",
+  "text": "{\"actions\":[],\"reason\":\"The fixture intentionally selects no action.\"}",
   "usage": {
     "input_tokens": 13,
     "output_tokens": 4,
