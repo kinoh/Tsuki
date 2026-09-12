@@ -1,6 +1,6 @@
 # Event Execution Workbench Status
 
-Updated: 2026-09-12T15:46:25+09:00
+Updated: 2026-09-12T15:48:56+09:00
 State: persistence and component workers active; orchestrator implementing integration boundaries.
 Owner: `tsuki-event-orch`, independent `gpt-5.6-sol` orchestrator in Herdr `w4:p6`.
 Brief: [brief.md](brief.md).
@@ -34,7 +34,7 @@ Initial uncommitted changes: none.
 - `0f920f4 fix: gate event publication on persistence` makes canonical append the gate before broadcast and conversation-recall projection, returns typed persistence/projection outcomes, logs correlated failures, and adds focused failure-order tests.
 - `98ac320 fix: propagate canonical event failures` separates ingress persistence from reasoning disposition and propagates canonical failures through WebSocket pipeline, trigger/admin endpoints, scheduler, and self-improvement processing instead of continuing dependent behavior.
 - `rustfmt --edition 2021 --check core/src/application/event_service.rs` and formatting of the other changed Rust files succeeded; `git diff --check` succeeded before both implementation commits.
-- Focused Rust tests are currently unverified: `CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target CARGO_NET_OFFLINE=true cargo test --locked application::event_service::tests` fails before compilation because the pinned `rmcp` Git dependency is absent from the local Cargo cache and offline mode forbids checkout. No repository ignored target/cache was read, and no network fallback was attempted.
+- Initial focused Rust test preparation found the pinned `rmcp` Git dependency absent from the local Cargo cache. The director clarified that pinned dependency downloads are authorized while offline verification still forbids live provider/production-service calls. `env CARGO_HOME=/tmp/tsuki-event-workbench-cargo-home CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target cargo fetch --locked` then completed successfully with escalation. Focused/full compilation waits for the two active workers to reach coherent checkpoints so their shared-worktree partial edits are not mistaken for integration failures.
 
 ## Pending Operations and Next Actions
 

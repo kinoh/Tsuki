@@ -14,6 +14,8 @@ After discussing concrete implementation, the user explicitly authorized it: "„Å
 
 Code changes, focused tests, repository documentation, and incremental commits are authorized. Use normal local Git commits; do not push, publish, deploy, change production state, send external messages, or run paid/live-provider experiments against user data. Offline tests and explicit test doubles should establish behavior. Any verification requiring new live spending or production access must be reported separately, not silently performed.
 
+Clarification after the first test preparation check: fetching the repository's pinned Rust/npm build dependencies is normal authorized test preparation. Request the tool's network/filesystem escalation when required and use task-specific `/tmp` caches/output to avoid ignored repository files. "Offline verification" means tests must use test doubles rather than live providers or production services; it does not prohibit downloading pinned build dependencies before those tests. Do not treat a missing local dependency cache as a terminal test blocker before attempting this preparation.
+
 ## Agreed Implementation Scope
 
 ### Event-driven execution
