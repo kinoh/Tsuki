@@ -1,5 +1,15 @@
 # Event Execution Workbench Status
 
+## Complete — queue-free authorized revision
+
+Implementation committed as 83115b1; earlier API/Web contract increment is b8ad02d. Final combined
+verification is recorded immediately below (Rust main 165, auxiliary 19; Web 12; API eight
+fixtures; all four CLI inspect/run pairs). No implementation or verification operation remains
+pending. All Terra/Luna work is released; main led implementation and integration directly under
+the user's override of the coordination skill's Sol hierarchy. No Sol or built-in subagents were
+used in this revision. Worktree was clean after the implementation commit, before this closeout.
+This completion supersedes historical active/blocked/recovery instructions in this record.
+
 ## Final integration verification — 2026-09-12
 
 All revision worker ownership has been released to main. Main has finished the queue-free
