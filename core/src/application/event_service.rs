@@ -87,6 +87,18 @@ pub(crate) async fn record_event(
     .await
 }
 
+pub(crate) async fn publish_and_project_persisted_event(
+    state: &AppState,
+    event: Event,
+) -> EventRecordOutcome {
+    publish_and_project(
+        &state.services.tx,
+        state.services.conversation_recall_store.as_ref(),
+        event,
+    )
+    .await
+}
+
 async fn persist_publish_and_project(
     event_store: &dyn EventAppender,
     tx: &broadcast::Sender<Event>,
@@ -103,6 +115,14 @@ async fn persist_publish_and_project(
         return Err(failure);
     }
 
+    Ok(publish_and_project(tx, conversation_recall_store, event).await)
+}
+
+async fn publish_and_project(
+    tx: &broadcast::Sender<Event>,
+    conversation_recall_store: &dyn ConversationRecallStore,
+    event: Event,
+) -> EventRecordOutcome {
     let _ = tx.send(event.clone());
     log_event(&event);
     let projection = match conversation_recall_store
@@ -119,10 +139,10 @@ async fn persist_publish_and_project(
         }
     };
 
-    Ok(EventRecordOutcome {
+    EventRecordOutcome {
         event_id: event.event_id,
         projection,
-    })
+    }
 }
 
 fn truncate(value: &str, max: usize) -> String {
@@ -161,7 +181,8 @@ mod tests {
     use tokio::sync::broadcast::error::TryRecvError;
 
     use super::{
-        persist_publish_and_project, EventAppender, EventProjectionStatus, EventRecordError,
+        persist_publish_and_project, publish_and_project, EventAppender, EventProjectionStatus,
+        EventRecordError,
     };
     use crate::{
         conversation_recall_store::{ConversationRecallCandidate, ConversationRecallStore},
@@ -265,6 +286,28 @@ mod tests {
                 error: "graph unavailable".to_string(),
             }
         );
+        assert_eq!(
+            rx.try_recv().expect("event must be published").event_id,
+            event_id
+        );
+    }
+
+    #[tokio::test]
+    async fn already_persisted_event_is_published_and_projected_without_an_append_boundary() {
+        let projection_calls = Arc::new(AtomicUsize::new(0));
+        let projection = StubProjection {
+            error: None,
+            calls: projection_calls.clone(),
+        };
+        let (tx, mut rx) = tokio::sync::broadcast::channel(2);
+        let event = input_text("user", "message", "hello");
+        let event_id = event.event_id.clone();
+
+        let outcome = publish_and_project(&tx, &projection, event).await;
+
+        assert_eq!(outcome.event_id, event_id);
+        assert_eq!(outcome.projection, EventProjectionStatus::Synchronized);
+        assert_eq!(projection_calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             rx.try_recv().expect("event must be published").event_id,
             event_id

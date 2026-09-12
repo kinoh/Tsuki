@@ -2,10 +2,15 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::app_state::AppState;
-use crate::application::event_service::record_event;
+use crate::application::event_service::{publish_and_project_persisted_event, record_event};
+use crate::application::execution_service::{
+    capture_runtime_execution_config, persist_runtime_input, wake_runtime_execution_worker,
+    RuntimeExecutionEnqueueRequest,
+};
 use crate::event::contracts::{
     input_sensory as emit_input_sensory, input_text as emit_input_text, named_trigger, parse_error,
 };
+use crate::execution_store::ExecutionStore;
 use crate::input_ingress::{MediaAttachment, RouterInput};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -13,6 +18,7 @@ pub(crate) enum PersistedIngress {
     EligibleInput {
         input: RouterInput,
         event_id: String,
+        execution_id: String,
     },
     RecordedOnly {
         event_id: String,
@@ -78,11 +84,24 @@ pub(crate) async fn persist_ingress(
                 emit_input_text(source, input.kind.as_str(), display_text.as_str())
             };
             let event_id = input_event.event_id.clone();
-            record_event(state, input_event)
-                .await
-                .map_err(|err| err.to_string())?;
+            let config = capture_runtime_execution_config(state).await?;
+            let enqueue_request = RuntimeExecutionEnqueueRequest::new_now()?;
+            let persisted = persist_runtime_input(
+                &ExecutionStore::new(state.services.db.clone()),
+                &input_event,
+                &input,
+                &config,
+                enqueue_request,
+            )
+            .await?;
+            publish_and_project_persisted_event(state, input_event).await;
+            wake_runtime_execution_worker();
 
-            Ok(PersistedIngress::EligibleInput { input, event_id })
+            Ok(PersistedIngress::EligibleInput {
+                input,
+                event_id,
+                execution_id: persisted.execution.execution_id,
+            })
         }
     }
 }
@@ -115,7 +134,7 @@ fn parse_input_message(raw: &str) -> Result<ParsedIngress, &'static str> {
         });
     }
 
-    if kind != "message" && kind != "sensory" {
+    if kind != "message" && kind != "sensory" && kind != "scheduler_notice" {
         return Err("invalid input type");
     }
 
@@ -153,6 +172,19 @@ mod tests {
             parsed,
             ParsedIngress::Input {
                 input: RouterInput::from_text("sensory", "rain"),
+            }
+        );
+    }
+
+    #[test]
+    fn parse_input_accepts_scheduler_notice_as_durable_work() {
+        let parsed =
+            parse_input_message(r#"{"type":"scheduler_notice","text":"scheduled reflection"}"#)
+                .expect("must parse");
+        assert_eq!(
+            parsed,
+            ParsedIngress::Input {
+                input: RouterInput::from_text("scheduler_notice", "scheduled reflection"),
             }
         );
     }

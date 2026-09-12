@@ -1,7 +1,7 @@
 # Event Execution Workbench Status
 
-Updated: 2026-09-12T18:12:00+09:00
-State: standalone component milestone, durable persistence, inspection API, provider-call accounting, and paid-provider-request budget complete; runtime integration active.
+Updated: 2026-09-12T18:25:00+09:00
+State: standalone component milestone, durable persistence, inspection API, provider-call accounting, and paid-provider-request budget complete; durable runtime execution passed integrated unit verification and is ready for serialization.
 Owner: `tsuki-event-orch`, independent `gpt-5.6-sol` orchestrator in Herdr `w4:p6`.
 Brief: [brief.md](brief.md).
 Repository: `/home/kino/src/tsuki`, branch `main`, initial HEAD `dbae0ea`.
@@ -11,7 +11,7 @@ Initial uncommitted changes: none.
 
 - Director: Herdr `w4:p2`, user-facing Astra session.
 - Orchestrator: created sibling pane `w4:p6`; starting `tsuki-event-orch` with model `gpt-5.6-sol`, `--approve-for-me --no-alt-screen`.
-- Persistence worker: `tsuki-event-store`, independent `gpt-5.6-sol` in Herdr `w4:p5`; [execution-persistence](work/execution-persistence.md) is committed and its related runtime-execution continuation is active.
+- Persistence worker: `tsuki-event-store`, independent `gpt-5.6-sol` in Herdr `w4:p5`; [execution-persistence](work/execution-persistence.md) is committed and its related runtime-execution continuation is done/commit-ready.
 - Component worker: `tsuki-component-lab`, independent `gpt-5.6-terra` in Herdr `w4:p7`; the initial component workbench and LLM-call accounting are committed, and provider-request-budget is reclaimed for the orchestrator's commit.
 
 ## Work Items
@@ -46,6 +46,9 @@ Initial uncommitted changes: none.
 - Admin execution inspection now has typed list, event-filtered list, detail, projection-evidence, and explicit completion-unknown disposition HTTP boundaries. The matching OpenAPI contract distinguishes execution/component/reference/call/projection records and preserves nullable usage. Integrated `cargo check --tests` passed using the authorized `/tmp` Cargo roots; OpenAPI YAML parsed successfully with the local Python YAML library.
 - Architecture documentation now separates autonomous event modules from typed in-execution components and records the durable claim, completion-unknown, explicit causality, projection-repair, experiment-capability, and actual provider-request budget decisions in a dated ADR and current workbench spec.
 - Provider request budgets now use one lock-protected shared `paid_provider_request` allowance per experiment. Reservations are irreversible and happen before each Response API initial/follow-up request or non-empty Gemini embedding transport; exhaustion is recorded before transport with unknown usage preserved. Final offline tests pass in both the main binary (1/1 budget, 5/5 LLM, 2/2 embedding) and the standalone `link_submodule_concepts` binary after explicit root wiring (1/1, 5/5, 2/2).
+- Runtime worker handoff is complete: its final offline check passed, focused execution-store/application tests passed 15/15, 9/9, 24/24, 8/8, and 3/3, scoped Rustfmt passed, and the full shared-tree diff check passed. The orchestrator is independently reviewing and rerunning proportional checks before committing only the recorded runtime paths.
+- Orchestrator integration verification ran `env CARGO_HOME=/tmp/tsuki-event-workbench-cargo-home CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target cargo test --bin tsuki-core-rust --offline --no-fail-fast` from `core/`: 130 passed, 0 failed. No provider, graph, server, production service, or repository-local ignored output was used. The only `unused_must_use` is the known scheduler-notice ingress result, which remains an orchestrator-owned lifecycle fix; runtime execution APIs remain dead-code warnings until that wiring lands.
+- Interruption audit: an attempt to send `Ctrl+C` to `tsuki-event-store` (`w4:p5`) was denied by automatic review. A later rendered transcript contains a `Ran ...` block with no output, but neither successful key delivery nor any affected foreground operation was independently verified; both remain unknown. Read-only pane evidence establishes that the nested handoff returned, the worker subsequently ran its final Git/Rust/Cargo checks, wrote the complete durable record, and reached Herdr `done`; no implementation/test process interruption or lost artifact is visible. No further interruption investigation or operation will be attempted.
 - `rustfmt --edition 2021 --check core/src/application/event_service.rs` and formatting of the other changed Rust files succeeded; `git diff --check` succeeded before both implementation commits.
 - Initial focused Rust test preparation found the pinned `rmcp` Git dependency absent from the local Cargo cache. The director clarified that pinned dependency downloads are authorized while offline verification still forbids live provider/production-service calls. `env CARGO_HOME=/tmp/tsuki-event-workbench-cargo-home CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target cargo fetch --locked` then completed successfully with escalation. Focused/full compilation waits for the two active workers to reach coherent checkpoints so their shared-worktree partial edits are not mistaken for integration failures.
 
@@ -53,5 +56,6 @@ Initial uncommitted changes: none.
 
 - Durable persistence was serialized as `fbebd54 feat: add durable execution persistence`, including the director-only continuation amendment and final 11/11 focused-test evidence.
 - Provider request budgeting was serialized as `45c0590 feat: enforce provider request budgets` without staging runtime/API work in progress.
+- Review and serialize the commit-ready runtime execution increment without the unrelated component-experiment record or static UI drafts.
 - Wire atomic ingress to durable runtime claims, restart recovery, explicit terminal outcomes, component inspection records, source/consumed/produced references, and projection repair state.
 - Complete persisted execution/component APIs, Web UI save/import/run/compare flows, experiment capability isolation, embedding accounting, API/design/ADR documentation, and full offline verification. The initial component milestone is not the terminal state.

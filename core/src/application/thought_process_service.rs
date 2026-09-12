@@ -27,7 +27,7 @@ use crate::{
     module_registry::ModuleRegistryReader,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ThoughtProcessInput {
     pub(crate) events: Vec<Event>,
 }
@@ -45,6 +45,25 @@ pub(crate) struct ActionExecutionContext {
     pub(crate) recent_event_history: String,
     pub(crate) recalled_history: String,
     pub(crate) latest_input: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum RuntimeActionComponentInput {
+    UserReply {
+        intent: FocusPragmaticIntent,
+        recent_event_history: String,
+        recalled_history: String,
+        latest_input: String,
+        prior_action_results: Vec<ActionResult>,
+    },
+    PerformTask {
+        task: String,
+        recent_event_history: String,
+        recalled_history: String,
+        latest_input: String,
+        prior_action_results: Vec<ActionResult>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -194,6 +213,8 @@ pub(crate) struct ComponentLlmUsage {
     pub(crate) total_tokens: Option<i64>,
     pub(crate) reasoning_tokens: Option<i64>,
     pub(crate) cached_input_tokens: Option<i64>,
+    #[serde(default, skip_deserializing)]
+    pub(crate) provider_calls: Vec<LlmProviderCall>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -223,6 +244,30 @@ pub(crate) enum ThoughtProcessError {
 pub(crate) enum ThoughtProcessRunMode {
     DryRun,
     Commit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BasicThoughtProcessConfig {
+    pub(crate) model: String,
+    pub(crate) temperature: Option<f32>,
+    pub(crate) max_output_tokens: Option<u32>,
+    pub(crate) max_tool_rounds: usize,
+    pub(crate) base_instructions: String,
+    pub(crate) decision_instructions: String,
+    pub(crate) action_execution_instructions: String,
+    pub(crate) decision_action_planning_instructions: String,
+    pub(crate) deliberation_contributor_instructions: String,
+    pub(crate) deliberation_contributor_context_template: String,
+    pub(crate) perform_task_instructions: String,
+    pub(crate) active_deliberation_modules: Vec<BasicDeliberationModuleConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BasicDeliberationModuleConfig {
+    pub(crate) name: String,
+    pub(crate) instructions: String,
 }
 
 impl std::fmt::Display for ThoughtProcessError {
@@ -255,11 +300,14 @@ pub(crate) trait DeliberationContributor: Send + Sync {
     ) -> Result<DeliberationContributorResult, String>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct DeliberationContributorResult {
     pub(crate) contributions: DeliberationContributions,
     pub(crate) trace: Option<ComponentTrace>,
     pub(crate) llm_usage: Option<ComponentLlmUsage>,
+    pub(crate) input: Option<ContributorComponentInput>,
+    pub(crate) rendered_prompt: Option<String>,
+    pub(crate) configuration: Option<ComponentExecutionConfig>,
 }
 
 /// Identifies how a standalone component input was obtained. The origin is part
@@ -507,7 +555,9 @@ impl ThoughtProcessService {
                         &run_id,
                         ComponentObservation {
                             component: "cognition",
-                            input: Some(json!({ "events": _trace_payload(&input.events) })),
+                            input: Some(_trace_payload(input)),
+                            rendered_prompt: None,
+                            configuration: None,
                             output: Some(_trace_payload(&run.context)),
                             elapsed_ms,
                             metrics: Some(_trace_payload(&run.timings)),
@@ -526,7 +576,9 @@ impl ThoughtProcessService {
                         &run_id,
                         ComponentObservation {
                             component: "cognition",
-                            input: Some(json!({ "events": _trace_payload(&input.events) })),
+                            input: Some(_trace_payload(input)),
+                            rendered_prompt: None,
+                            configuration: None,
                             output: None,
                             elapsed_ms,
                             metrics: None,
@@ -558,8 +610,15 @@ impl ThoughtProcessService {
         llm_usages.extend(deliberation_result.llm_usages);
 
         let decision_started = Instant::now();
-        let decision_input =
-            render_decision_input(&decision_context, &deliberation_result.contributions);
+        let decision_component_input = DecisionComponentInput {
+            origin: ComponentInputOrigin::Runtime,
+            context: decision_context.clone(),
+            contributions: deliberation_result.contributions.clone(),
+        };
+        let decision_input = render_decision_input(
+            &decision_component_input.context,
+            &decision_component_input.contributions,
+        );
         let decision_result = match self
             .decision
             .decide(&decision_context, &deliberation_result.contributions)
@@ -573,7 +632,9 @@ impl ThoughtProcessService {
                         &run_id,
                         ComponentObservation {
                             component: "decision",
-                            input: Some(json!({ "prompt": decision_input })),
+                            input: Some(_trace_payload(&decision_component_input)),
+                            rendered_prompt: Some(decision_input.clone()),
+                            configuration: Some(self.decision.execution_config.clone()),
                             output: Some(_trace_payload(&result.output)),
                             elapsed_ms,
                             metrics: None,
@@ -592,7 +653,9 @@ impl ThoughtProcessService {
                         &run_id,
                         ComponentObservation {
                             component: "decision",
-                            input: Some(json!({ "prompt": decision_input })),
+                            input: Some(_trace_payload(&decision_component_input)),
+                            rendered_prompt: Some(decision_input),
+                            configuration: Some(self.decision.execution_config.clone()),
                             output: None,
                             elapsed_ms,
                             metrics: None,
@@ -767,6 +830,9 @@ impl DeliberationContributor for PromptDeliberationContributor {
             contributions: output.contributions,
             trace: output.trace,
             llm_usage,
+            input: Some(execution.input),
+            rendered_prompt: Some(rendered_prompt),
+            configuration: Some(execution.configuration),
         })
     }
 }
@@ -979,47 +1045,133 @@ pub(crate) async fn run_basic_thought_process_with_mode(
     action_execution_instructions: &str,
     mode: ThoughtProcessRunMode,
 ) -> Result<ThoughtProcessResult, ThoughtProcessError> {
-    let usage_recorder: Arc<dyn LlmUsageRecorder> =
-        Arc::new(DbLlmUsageRecorder::new(state.services.db.clone()));
-    let decision = DecisionService::with_execution_config(
-        build_response_api_llm(ResponseApiConfig {
-            model: runtime.model.clone(),
-            instructions: build_decision_instructions(
-                base_instructions,
-                decision_instructions,
-                state
-                    .config
-                    .internal_prompts
-                    .decision_action_planning_instructions
-                    .as_str(),
-            ),
-            temperature: runtime.temperature,
-            max_output_tokens: runtime.max_output_tokens,
-            tools: Vec::new(),
-            tool_handler: None,
-            usage_recorder: Some(usage_recorder),
-            usage_context: Some(LlmUsageContext::new("user", "decision")),
-            max_tool_rounds: 0,
-        }),
-        runtime_component_config(runtime),
-    );
-    let emit_event = emit_event_blocking(state.clone());
-    let action_execution = ActionExecutionService::with_default_executors(
-        emit_event.clone(),
-        runtime,
+    let config = capture_basic_thought_process_config(
         state,
+        runtime,
+        base_instructions,
+        decision_instructions,
         action_execution_instructions,
-        state
+    )
+    .await
+    .map_err(ThoughtProcessError::Deliberation)?;
+    let emit_event = emit_event_blocking(state.clone());
+    run_basic_thought_process_with_config_and_event_emitter(
+        state, events, runtime, &config, mode, emit_event,
+    )
+    .await
+}
+
+pub(crate) async fn capture_basic_thought_process_config(
+    state: &AppState,
+    runtime: &ModuleRuntime,
+    base_instructions: &str,
+    decision_instructions: &str,
+    action_execution_instructions: &str,
+) -> Result<BasicThoughtProcessConfig, String> {
+    let mut modules = state
+        .runtime
+        .modules
+        .registry
+        .list_active()
+        .await
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .map(|module| BasicDeliberationModuleConfig {
+            name: module.name,
+            instructions: module.instructions,
+        })
+        .collect::<Vec<_>>();
+    modules.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(BasicThoughtProcessConfig {
+        model: runtime.model.clone(),
+        temperature: runtime.temperature,
+        max_output_tokens: runtime.max_output_tokens,
+        max_tool_rounds: runtime.max_tool_rounds,
+        base_instructions: base_instructions.to_string(),
+        decision_instructions: decision_instructions.to_string(),
+        action_execution_instructions: action_execution_instructions.to_string(),
+        decision_action_planning_instructions: state
+            .config
+            .internal_prompts
+            .decision_action_planning_instructions
+            .clone(),
+        deliberation_contributor_instructions: state
+            .config
+            .internal_prompts
+            .deliberation_contributor_instructions
+            .clone(),
+        deliberation_contributor_context_template: state
+            .config
+            .internal_prompts
+            .deliberation_contributor_context_template
+            .clone(),
+        perform_task_instructions: state
             .config
             .internal_prompts
             .perform_task_instructions
-            .as_str(),
+            .clone(),
+        active_deliberation_modules: modules,
+    })
+}
+
+pub(crate) async fn run_basic_thought_process_with_config_and_event_emitter(
+    state: &AppState,
+    events: Vec<Event>,
+    runtime: &ModuleRuntime,
+    config: &BasicThoughtProcessConfig,
+    mode: ThoughtProcessRunMode,
+    emit_event: Arc<dyn Fn(Event) + Send + Sync>,
+) -> Result<ThoughtProcessResult, ThoughtProcessError> {
+    let execution_runtime = ModuleRuntime {
+        model: config.model.clone(),
+        temperature: config.temperature,
+        max_output_tokens: config.max_output_tokens,
+        tools: runtime.tools.clone(),
+        tool_handler: runtime.tool_handler.clone(),
+        max_tool_rounds: config.max_tool_rounds,
+    };
+    let record_production_usage = records_production_usage(mode);
+    let usage_recorder = production_usage_recorder(state, record_production_usage);
+    let decision = DecisionService::with_execution_config(
+        build_response_api_llm(ResponseApiConfig {
+            model: execution_runtime.model.clone(),
+            instructions: build_decision_instructions(
+                &config.base_instructions,
+                &config.decision_instructions,
+                &config.decision_action_planning_instructions,
+            ),
+            temperature: execution_runtime.temperature,
+            max_output_tokens: execution_runtime.max_output_tokens,
+            tools: Vec::new(),
+            tool_handler: None,
+            usage_recorder,
+            usage_context: Some(LlmUsageContext::new("user", "decision")),
+            max_tool_rounds: 0,
+        }),
+        runtime_component_config(&execution_runtime),
     );
-    let contributors = build_prompt_deliberation_contributors(state, runtime, base_instructions)
-        .await
-        .map_err(ThoughtProcessError::Deliberation)?;
+    let action_execution = ActionExecutionService::with_default_executors_for_mode(
+        emit_event.clone(),
+        &execution_runtime,
+        state,
+        &config.action_execution_instructions,
+        &config.perform_task_instructions,
+        mode,
+    );
+    let contributors = build_prompt_deliberation_contributors_from_modules(
+        state,
+        &execution_runtime,
+        &config.base_instructions,
+        &config.deliberation_contributor_instructions,
+        &config.deliberation_contributor_context_template,
+        &config.active_deliberation_modules,
+        record_production_usage,
+    );
     let service = ThoughtProcessService::new(
-        Arc::new(AppCognition::new(state.clone(), false)),
+        Arc::new(AppCognition::new(
+            state.clone(),
+            mode == ThoughtProcessRunMode::DryRun,
+        )),
         contributors,
         decision,
         action_execution,
@@ -1039,6 +1191,21 @@ pub(crate) async fn build_prompt_deliberation_contributors(
     runtime: &ModuleRuntime,
     base_instructions: &str,
 ) -> Result<Vec<Arc<dyn DeliberationContributor>>, String> {
+    build_prompt_deliberation_contributors_for_mode(
+        state,
+        runtime,
+        base_instructions,
+        ThoughtProcessRunMode::Commit,
+    )
+    .await
+}
+
+pub(crate) async fn build_prompt_deliberation_contributors_for_mode(
+    state: &AppState,
+    runtime: &ModuleRuntime,
+    base_instructions: &str,
+    mode: ThoughtProcessRunMode,
+) -> Result<Vec<Arc<dyn DeliberationContributor>>, String> {
     let modules = state
         .runtime
         .modules
@@ -1046,26 +1213,53 @@ pub(crate) async fn build_prompt_deliberation_contributors(
         .list_active()
         .await
         .map_err(|err| err.to_string())?;
+    let modules = modules
+        .into_iter()
+        .map(|module| BasicDeliberationModuleConfig {
+            name: module.name,
+            instructions: module.instructions,
+        })
+        .collect::<Vec<_>>();
+    Ok(build_prompt_deliberation_contributors_from_modules(
+        state,
+        runtime,
+        base_instructions,
+        &state
+            .config
+            .internal_prompts
+            .deliberation_contributor_instructions,
+        &state
+            .config
+            .internal_prompts
+            .deliberation_contributor_context_template,
+        &modules,
+        records_production_usage(mode),
+    ))
+}
+
+fn build_prompt_deliberation_contributors_from_modules(
+    state: &AppState,
+    runtime: &ModuleRuntime,
+    base_instructions: &str,
+    contributor_instructions: &str,
+    context_template: &str,
+    modules: &[BasicDeliberationModuleConfig],
+    record_production_usage: bool,
+) -> Vec<Arc<dyn DeliberationContributor>> {
     let mut contributors = Vec::<Arc<dyn DeliberationContributor>>::new();
     for module in modules {
-        let usage_recorder: Arc<dyn LlmUsageRecorder> =
-            Arc::new(DbLlmUsageRecorder::new(state.services.db.clone()));
         let llm = build_response_api_llm(ResponseApiConfig {
             model: runtime.model.clone(),
             instructions: compose_prompt_sections(&[
                 base_instructions,
                 module.instructions.as_str(),
-                state
-                    .config
-                    .internal_prompts
-                    .deliberation_contributor_instructions
-                    .as_str(),
+                contributor_instructions,
             ]),
             temperature: runtime.temperature,
             max_output_tokens: runtime.max_output_tokens,
             tools: Vec::new(),
             tool_handler: None,
-            usage_recorder: Some(usage_recorder),
+            usage_recorder: production_usage_recorder(state, record_production_usage),
             usage_context: Some(LlmUsageContext::new(
                 "user",
                 format!("deliberation:{}", module.name),
@@ -1073,17 +1267,23 @@ pub(crate) async fn build_prompt_deliberation_contributors(
             max_tool_rounds: 0,
         });
         contributors.push(Arc::new(PromptDeliberationContributor::new(
-            module.name,
+            module.name.clone(),
             llm,
-            state
-                .config
-                .internal_prompts
-                .deliberation_contributor_context_template
-                .clone(),
+            context_template.to_string(),
             runtime_component_config(runtime),
         )));
     }
-    Ok(contributors)
+    contributors
+}
+
+fn production_usage_recorder(state: &AppState, enabled: bool) -> Option<Arc<dyn LlmUsageRecorder>> {
+    enabled.then(|| {
+        Arc::new(DbLlmUsageRecorder::new(state.services.db.clone())) as Arc<dyn LlmUsageRecorder>
+    })
+}
+
+fn records_production_usage(mode: ThoughtProcessRunMode) -> bool {
+    mode == ThoughtProcessRunMode::Commit
 }
 
 pub(crate) fn build_decision_instructions(
@@ -1182,8 +1382,22 @@ fn component_llm_usage_from_call(
     component_key: &str,
     calls: &[ComponentCallObservation],
 ) -> Option<ComponentLlmUsage> {
-    let usage = match calls.first()?.usage.clone() {
-        ComponentCallUsage::Unknown => return None,
+    let calls_first = calls.first()?;
+    let provider_calls = calls
+        .iter()
+        .flat_map(|call| call.provider_calls.clone())
+        .collect::<Vec<_>>();
+    let usage = match calls_first.usage.clone() {
+        ComponentCallUsage::Unknown => ComponentLlmUsage {
+            component_key: component_key.to_string(),
+            usage_stat_id: None,
+            input_tokens: None,
+            output_tokens: None,
+            total_tokens: None,
+            reasoning_tokens: None,
+            cached_input_tokens: None,
+            provider_calls,
+        },
         ComponentCallUsage::Reported {
             usage_stat_id,
             input_tokens,
@@ -1199,6 +1413,7 @@ fn component_llm_usage_from_call(
             total_tokens,
             reasoning_tokens,
             cached_input_tokens,
+            provider_calls,
         },
     };
     Some(usage)
@@ -1710,7 +1925,9 @@ pub(crate) async fn run_deliberation_contributors(
                         run_id,
                         ComponentObservation {
                             component,
-                            input: Some(json!({ "decision_context": context.context.as_str() })),
+                            input: output.input.as_ref().map(_trace_payload),
+                            rendered_prompt: output.rendered_prompt.clone(),
+                            configuration: output.configuration.clone(),
                             output: Some(output_payload),
                             elapsed_ms,
                             metrics: None,
@@ -1730,6 +1947,8 @@ pub(crate) async fn run_deliberation_contributors(
                         ComponentObservation {
                             component: component_key.as_str(),
                             input: Some(json!({ "decision_context": context.context.as_str() })),
+                            rendered_prompt: None,
+                            configuration: None,
                             output: None,
                             elapsed_ms,
                             metrics: None,
@@ -1994,29 +2213,56 @@ fn action_executor_input(
     action: &ExecutableAction,
     action_context: &ActionExecutionContext,
     prior_action_results: &[ActionResult],
-) -> Result<String, ActionExecutionError> {
-    match &action.payload {
-        ExecutableActionPayload::UserReply(intent) => serde_json::to_string(&json!({
+) -> Result<(RuntimeActionComponentInput, String), ActionExecutionError> {
+    let input = match &action.payload {
+        ExecutableActionPayload::UserReply(intent) => RuntimeActionComponentInput::UserReply {
+            intent: intent.clone(),
+            recent_event_history: action_context.recent_event_history.clone(),
+            recalled_history: action_context.recalled_history.clone(),
+            latest_input: action_context.latest_input.clone(),
+            prior_action_results: prior_action_results.to_vec(),
+        },
+        ExecutableActionPayload::PerformTask(payload) => RuntimeActionComponentInput::PerformTask {
+            task: payload.task.clone(),
+            recent_event_history: action_context.recent_event_history.clone(),
+            recalled_history: action_context.recalled_history.clone(),
+            latest_input: action_context.latest_input.clone(),
+            prior_action_results: prior_action_results.to_vec(),
+        },
+    };
+    let rendered_prompt_value = match &input {
+        RuntimeActionComponentInput::UserReply {
+            intent,
+            recent_event_history,
+            recalled_history,
+            latest_input,
+            prior_action_results,
+        } => json!({
             "intent": intent,
-            "recent_event_history": action_context.recent_event_history,
-            "recalled_history": action_context.recalled_history,
-            "latest_input": action_context.latest_input,
+            "recent_event_history": recent_event_history,
+            "recalled_history": recalled_history,
+            "latest_input": latest_input,
             "prior_action_results": prior_action_results,
-        }))
-        .map_err(|err| ActionExecutionError {
-            message: err.to_string(),
         }),
-        ExecutableActionPayload::PerformTask(payload) => serde_json::to_string(&json!({
-            "task": payload.task,
-            "recent_event_history": action_context.recent_event_history,
-            "recalled_history": action_context.recalled_history,
-            "latest_input": action_context.latest_input,
+        RuntimeActionComponentInput::PerformTask {
+            task,
+            recent_event_history,
+            recalled_history,
+            latest_input,
+            prior_action_results,
+        } => json!({
+            "task": task,
+            "recent_event_history": recent_event_history,
+            "recalled_history": recalled_history,
+            "latest_input": latest_input,
             "prior_action_results": prior_action_results,
-        }))
-        .map_err(|err| ActionExecutionError {
-            message: err.to_string(),
         }),
-    }
+    };
+    let rendered_prompt =
+        serde_json::to_string(&rendered_prompt_value).map_err(|err| ActionExecutionError {
+            message: err.to_string(),
+        })?;
+    Ok((input, rendered_prompt))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2137,6 +2383,7 @@ impl ActionExecutor for PerformTaskExecutor {
 pub(crate) struct ActionExecutionService {
     executors: HashMap<String, Arc<dyn ActionExecutor>>,
     emit_event: Option<Arc<dyn Fn(Event) + Send + Sync>>,
+    component_config: Option<ComponentExecutionConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -2160,6 +2407,7 @@ impl ActionExecutionService {
         Self {
             executors,
             emit_event: None,
+            component_config: None,
         }
     }
 
@@ -2177,6 +2425,7 @@ impl ActionExecutionService {
         Self {
             executors,
             emit_event: Some(emit_event),
+            component_config: None,
         }
     }
 
@@ -2187,9 +2436,43 @@ impl ActionExecutionService {
         user_reply_instructions: &str,
         perform_task_instructions: &str,
     ) -> Self {
+        Self::with_default_executors_with_usage(
+            emit_event,
+            runtime,
+            state,
+            user_reply_instructions,
+            perform_task_instructions,
+            true,
+        )
+    }
+
+    pub(crate) fn with_default_executors_for_mode(
+        emit_event: Arc<dyn Fn(Event) + Send + Sync>,
+        runtime: &ModuleRuntime,
+        state: &AppState,
+        user_reply_instructions: &str,
+        perform_task_instructions: &str,
+        mode: ThoughtProcessRunMode,
+    ) -> Self {
+        Self::with_default_executors_with_usage(
+            emit_event,
+            runtime,
+            state,
+            user_reply_instructions,
+            perform_task_instructions,
+            records_production_usage(mode),
+        )
+    }
+
+    fn with_default_executors_with_usage(
+        emit_event: Arc<dyn Fn(Event) + Send + Sync>,
+        runtime: &ModuleRuntime,
+        state: &AppState,
+        user_reply_instructions: &str,
+        perform_task_instructions: &str,
+        record_production_usage: bool,
+    ) -> Self {
         let mut executors = HashMap::<String, Arc<dyn ActionExecutor>>::new();
-        let reply_usage_recorder: Arc<dyn LlmUsageRecorder> =
-            Arc::new(DbLlmUsageRecorder::new(state.services.db.clone()));
         let reply_llm = build_response_api_llm(ResponseApiConfig {
             model: runtime.model.clone(),
             instructions: user_reply_instructions.trim().to_string(),
@@ -2197,7 +2480,7 @@ impl ActionExecutionService {
             max_output_tokens: runtime.max_output_tokens,
             tools: Vec::new(),
             tool_handler: None,
-            usage_recorder: Some(reply_usage_recorder),
+            usage_recorder: production_usage_recorder(state, record_production_usage),
             usage_context: Some(LlmUsageContext::new("user", "user_reply")),
             max_tool_rounds: 0,
         });
@@ -2205,8 +2488,6 @@ impl ActionExecutionService {
             "user_reply".to_string(),
             Arc::new(UserReplyExecutor::new(emit_event.clone(), reply_llm)),
         );
-        let usage_recorder: Arc<dyn LlmUsageRecorder> =
-            Arc::new(DbLlmUsageRecorder::new(state.services.db.clone()));
         let task_tools = runtime
             .tools
             .iter()
@@ -2220,7 +2501,7 @@ impl ActionExecutionService {
             max_output_tokens: runtime.max_output_tokens,
             tools: task_tools,
             tool_handler: Some(runtime.tool_handler.clone()),
-            usage_recorder: Some(usage_recorder),
+            usage_recorder: production_usage_recorder(state, record_production_usage),
             usage_context: Some(LlmUsageContext::new("user", "perform_task")),
             max_tool_rounds: runtime.max_tool_rounds,
         });
@@ -2231,6 +2512,7 @@ impl ActionExecutionService {
         Self {
             executors,
             emit_event: Some(emit_event),
+            component_config: Some(runtime_component_config(runtime)),
         }
     }
 
@@ -2277,6 +2559,8 @@ impl ActionExecutionService {
                                 "action": _trace_payload(action),
                                 "action_context": _trace_payload(action_context),
                             })),
+                            rendered_prompt: None,
+                            configuration: self.component_config.clone(),
                             output: None,
                             elapsed_ms: 0,
                             metrics: None,
@@ -2314,6 +2598,8 @@ impl ActionExecutionService {
                                 "action": _trace_payload(action),
                                 "action_context": _trace_payload(action_context),
                             })),
+                            rendered_prompt: None,
+                            configuration: self.component_config.clone(),
                             output: None,
                             elapsed_ms: 0,
                             metrics: None,
@@ -2333,42 +2619,45 @@ impl ActionExecutionService {
                     .unwrap_or_default(),
                 mode
             );
-            let executor_input = match action_executor_input(action, action_context, &results) {
-                Ok(input) => input,
-                Err(err) => {
-                    let error = err.to_string();
-                    let result = ActionResult {
-                        name: action.name.clone(),
-                        ok: false,
-                        output: String::new(),
-                        error: Some(error.clone()),
-                    };
-                    if mode == ThoughtProcessRunMode::Commit {
-                        self.emit_action_result(&result);
+            let (component_input, executor_input) =
+                match action_executor_input(action, action_context, &results) {
+                    Ok(input) => input,
+                    Err(err) => {
+                        let error = err.to_string();
+                        let result = ActionResult {
+                            name: action.name.clone(),
+                            ok: false,
+                            output: String::new(),
+                            error: Some(error.clone()),
+                        };
+                        if mode == ThoughtProcessRunMode::Commit {
+                            self.emit_action_result(&result);
+                        }
+                        timings.push(component_timing(&component_key, 0, false));
+                        if let Some(emit_event) = emit_component_event {
+                            emit_component_observation(
+                                emit_event,
+                                run_id,
+                                ComponentObservation {
+                                    component: component_key.as_str(),
+                                    input: Some(json!({
+                                        "action": _trace_payload(action),
+                                        "action_context": _trace_payload(action_context),
+                                    })),
+                                    rendered_prompt: None,
+                                    configuration: self.component_config.clone(),
+                                    output: None,
+                                    elapsed_ms: 0,
+                                    metrics: None,
+                                    usage: None,
+                                    error: Some(error.clone()),
+                                },
+                            );
+                        }
+                        results.push(result);
+                        continue;
                     }
-                    timings.push(component_timing(&component_key, 0, false));
-                    if let Some(emit_event) = emit_component_event {
-                        emit_component_observation(
-                            emit_event,
-                            run_id,
-                            ComponentObservation {
-                                component: component_key.as_str(),
-                                input: Some(json!({
-                                    "action": _trace_payload(action),
-                                    "action_context": _trace_payload(action_context),
-                                })),
-                                output: None,
-                                elapsed_ms: 0,
-                                metrics: None,
-                                usage: None,
-                                error: Some(error.clone()),
-                            },
-                        );
-                    }
-                    results.push(result);
-                    continue;
-                }
-            };
+                };
             let started = Instant::now();
             let execution = match mode {
                 ThoughtProcessRunMode::DryRun => executor.inspect(&executor_input).await,
@@ -2398,10 +2687,9 @@ impl ActionExecutionService {
                             run_id,
                             ComponentObservation {
                                 component: component_key.as_str(),
-                                input: Some(json!({
-                                    "action": _trace_payload(action),
-                                    "action_context": _trace_payload(action_context),
-                                })),
+                                input: Some(_trace_payload(&component_input)),
+                                rendered_prompt: Some(executor_input.clone()),
+                                configuration: self.component_config.clone(),
                                 output: Some(_trace_payload(&result)),
                                 elapsed_ms,
                                 metrics: None,
@@ -2434,10 +2722,9 @@ impl ActionExecutionService {
                             run_id,
                             ComponentObservation {
                                 component: component_key.as_str(),
-                                input: Some(json!({
-                                    "action": _trace_payload(action),
-                                    "action_context": _trace_payload(action_context),
-                                })),
+                                input: Some(_trace_payload(&component_input)),
+                                rendered_prompt: Some(executor_input.clone()),
+                                configuration: self.component_config.clone(),
                                 output: None,
                                 elapsed_ms,
                                 metrics: None,
@@ -2493,6 +2780,8 @@ fn _trace_payload(value: impl Serialize) -> Value {
 struct ComponentObservation<'a> {
     component: &'a str,
     input: Option<Value>,
+    rendered_prompt: Option<String>,
+    configuration: Option<ComponentExecutionConfig>,
     output: Option<Value>,
     elapsed_ms: u128,
     metrics: Option<Value>,
@@ -2508,6 +2797,15 @@ fn emit_component_observation(
     let mut payload = serde_json::Map::new();
     if let Some(input) = observation.input {
         payload.insert("input".to_string(), input);
+    }
+    if let Some(rendered_prompt) = observation.rendered_prompt {
+        payload.insert("rendered_prompt".to_string(), json!(rendered_prompt));
+    }
+    if let Some(configuration) = observation.configuration {
+        if let Some(model) = component_configuration_model(&configuration) {
+            payload.insert("model".to_string(), json!(model));
+        }
+        payload.insert("settings".to_string(), _trace_payload(configuration));
     }
     if let Some(output) = observation.output {
         payload.insert("output".to_string(), output);
@@ -2527,13 +2825,32 @@ fn emit_component_observation(
     ));
 }
 
+fn component_configuration_model(configuration: &ComponentExecutionConfig) -> Option<&str> {
+    match &configuration.adapter {
+        ComponentAdapterConfig::Fixture { .. } => None,
+        ComponentAdapterConfig::ResponseApi { model, .. } => Some(model.as_str()),
+        ComponentAdapterConfig::Runtime { model, .. } => model.as_deref(),
+    }
+}
+
 pub(crate) fn emit_event_blocking(state: AppState) -> Arc<dyn Fn(Event) + Send + Sync> {
     Arc::new(move |event| {
         let state = state.clone();
         tokio::task::block_in_place(|| {
-            Handle::current().block_on(record_event(&state, event));
+            require_canonical_event_recorded(
+                Handle::current().block_on(record_event(&state, event)),
+            );
         });
     })
+}
+
+fn require_canonical_event_recorded<T, E>(result: Result<T, E>)
+where
+    E: std::fmt::Display,
+{
+    if let Err(error) = result {
+        panic!("synchronous canonical event emission failed: {error}");
+    }
 }
 
 fn latest_router_input(events: &[Event]) -> Option<RouterInput> {
@@ -2556,7 +2873,7 @@ async fn list_active_deliberation_contributors(state: &AppState) -> Result<Vec<S
 }
 
 fn router_input_from_event(event: &Event) -> Option<RouterInput> {
-    if event.source != "user" || !event.meta.tags.iter().any(|tag| tag == "input") {
+    if !event.meta.tags.iter().any(|tag| tag == "input") {
         return None;
     }
     let kind = event
@@ -2677,15 +2994,32 @@ fn component_timing(
 }
 
 fn component_llm_usage(component_key: &str, response: &LlmResponse) -> Option<ComponentLlmUsage> {
-    response.usage.as_ref().map(|usage| {
-        component_llm_usage_from_usage(component_key, response.usage_stat_id.clone(), usage)
-    })
+    match response.usage.as_ref() {
+        Some(usage) => Some(component_llm_usage_from_usage(
+            component_key,
+            response.usage_stat_id.clone(),
+            usage,
+            response.provider_calls.clone(),
+        )),
+        None if !response.provider_calls.is_empty() => Some(ComponentLlmUsage {
+            component_key: component_key.to_string(),
+            usage_stat_id: None,
+            input_tokens: None,
+            output_tokens: None,
+            total_tokens: None,
+            reasoning_tokens: None,
+            cached_input_tokens: None,
+            provider_calls: response.provider_calls.clone(),
+        }),
+        None => None,
+    }
 }
 
 fn component_llm_usage_from_usage(
     component_key: &str,
     usage_stat_id: Option<String>,
     usage: &LlmUsage,
+    provider_calls: Vec<LlmProviderCall>,
 ) -> ComponentLlmUsage {
     ComponentLlmUsage {
         component_key: component_key.to_string(),
@@ -2695,6 +3029,7 @@ fn component_llm_usage_from_usage(
         total_tokens: usage.total_tokens,
         reasoning_tokens: usage.reasoning_tokens,
         cached_input_tokens: usage.cached_input_tokens,
+        provider_calls,
     }
 }
 
@@ -2703,6 +3038,18 @@ mod tests {
     use super::*;
     use crate::llm::{LlmError, LlmResponse};
     use std::sync::Mutex;
+
+    #[test]
+    #[should_panic(expected = "synchronous canonical event emission failed: fixture failure")]
+    fn synchronous_event_emission_does_not_discard_persistence_failure() {
+        require_canonical_event_recorded::<(), _>(Err("fixture failure"));
+    }
+
+    #[test]
+    fn dry_run_disables_production_usage_accounting() {
+        assert!(!records_production_usage(ThoughtProcessRunMode::DryRun));
+        assert!(records_production_usage(ThoughtProcessRunMode::Commit));
+    }
 
     struct StaticLlm {
         response: Result<String, String>,
@@ -3549,18 +3896,30 @@ mod tests {
     #[tokio::test]
     async fn thought_process_runs_cognition_decision_and_execution() {
         let seen_event_count = Arc::new(Mutex::new(Vec::new()));
+        let expected_context = decision_context();
         let cognition = Arc::new(StaticCognition {
-            context: Ok(decision_context()),
+            context: Ok(expected_context.clone()),
             seen_event_count: seen_event_count.clone(),
         });
         let decision_requests = Arc::new(Mutex::new(Vec::new()));
-        let decision = DecisionService::new(Arc::new(StaticLlm {
-            response: Ok(
-                r#"{"actions":[{"name":"user_reply","payload":{"source":"curiosity"}}],"intent_scores":[{"source":"curiosity","relevance":5,"specificity":5,"conversational_fit":5,"grounding":1}]}"#
-                    .to_string(),
-            ),
-            requests: decision_requests,
-        }));
+        let decision_configuration = ComponentExecutionConfig {
+            adapter: ComponentAdapterConfig::Runtime {
+                model: Some("decision-model".to_string()),
+                temperature: Some(0.25),
+                max_output_tokens: Some(256),
+            },
+            authorization: ComponentExecutionAuthorization::Runtime,
+        };
+        let decision = DecisionService::with_execution_config(
+            Arc::new(StaticLlm {
+                response: Ok(
+                    r#"{"actions":[{"name":"user_reply","payload":{"source":"curiosity"}}],"intent_scores":[{"source":"curiosity","relevance":5,"specificity":5,"conversational_fit":5,"grounding":1}]}"#
+                        .to_string(),
+                ),
+                requests: decision_requests,
+            }),
+            decision_configuration.clone(),
+        );
         let emitted = Arc::new(Mutex::new(Vec::<Event>::new()));
         let emitted_for_executor = emitted.clone();
         let actions = ActionExecutionService::with_user_reply(
@@ -3573,6 +3932,25 @@ mod tests {
             }),
         );
         let contributor_contexts = Arc::new(Mutex::new(Vec::new()));
+        let contributor_configuration = ComponentExecutionConfig {
+            adapter: ComponentAdapterConfig::Runtime {
+                model: Some("contributor-model".to_string()),
+                temperature: None,
+                max_output_tokens: Some(128),
+            },
+            authorization: ComponentExecutionAuthorization::Runtime,
+        };
+        let contributor_input = ContributorComponentInput {
+            origin: ComponentInputOrigin::Runtime,
+            contributor_name: "curiosity".to_string(),
+            context: expected_context.clone(),
+            context_template: "Context={{decision_context}} Actions={{available_actions}}"
+                .to_string(),
+        };
+        let contributor_prompt = render_contributor_input(
+            &contributor_input.context_template,
+            &contributor_input.context,
+        );
         let contributor = Arc::new(StaticContributor {
             output: Ok(DeliberationContributorResult {
                 contributions: DeliberationContributions {
@@ -3587,10 +3965,18 @@ mod tests {
                     payload: json!({"prompt": "rendered"}),
                 }),
                 llm_usage: None,
+                input: Some(contributor_input.clone()),
+                rendered_prompt: Some(contributor_prompt.clone()),
+                configuration: Some(contributor_configuration.clone()),
             }),
             seen_contexts: contributor_contexts.clone(),
         });
-        let service = ThoughtProcessService::new(cognition, vec![contributor], decision, actions);
+        let observations = Arc::new(Mutex::new(Vec::<Event>::new()));
+        let observations_for_emitter = observations.clone();
+        let service = ThoughtProcessService::new(cognition, vec![contributor], decision, actions)
+            .with_component_event_emitter(Arc::new(move |event| {
+                observations_for_emitter.lock().expect("lock").push(event);
+            }));
         let input = ThoughtProcessInput {
             events: vec![crate::event::contracts::input_text("user", "message", "hi")],
         };
@@ -3614,6 +4000,66 @@ mod tests {
             .iter()
             .any(|timing| timing.component_key == "cognition:test"));
         assert_eq!(emitted.lock().expect("lock").len(), 2);
+
+        let observations = observations.lock().expect("lock");
+        let contributor_observation = observations
+            .iter()
+            .find(|event| event.payload["component"] == "deliberation:curiosity")
+            .expect("contributor observation");
+        assert_eq!(
+            serde_json::from_value::<ContributorComponentInput>(
+                contributor_observation.payload["input"].clone()
+            )
+            .expect("typed contributor input"),
+            contributor_input
+        );
+        assert_eq!(
+            contributor_observation.payload["rendered_prompt"],
+            contributor_prompt
+        );
+        assert_eq!(
+            contributor_observation.payload["model"],
+            "contributor-model"
+        );
+        assert_eq!(
+            contributor_observation.payload["settings"],
+            serde_json::to_value(contributor_configuration).expect("contributor settings")
+        );
+
+        let decision_observation = observations
+            .iter()
+            .find(|event| event.payload["component"] == "decision")
+            .expect("decision observation");
+        let observed_decision_input = serde_json::from_value::<DecisionComponentInput>(
+            decision_observation.payload["input"].clone(),
+        )
+        .expect("typed decision input");
+        assert_eq!(
+            observed_decision_input.origin,
+            ComponentInputOrigin::Runtime
+        );
+        assert_eq!(observed_decision_input.context, expected_context);
+        assert_eq!(
+            decision_observation.payload["rendered_prompt"],
+            render_decision_input(
+                &observed_decision_input.context,
+                &observed_decision_input.contributions
+            )
+        );
+        assert_eq!(decision_observation.payload["model"], "decision-model");
+        assert_eq!(
+            decision_observation.payload["settings"],
+            serde_json::to_value(decision_configuration).expect("decision settings")
+        );
+
+        let action_observation = observations
+            .iter()
+            .find(|event| event.payload["component"] == "action_execution:user_reply")
+            .expect("action observation");
+        serde_json::from_value::<RuntimeActionComponentInput>(
+            action_observation.payload["input"].clone(),
+        )
+        .expect("typed action input");
     }
 
     #[tokio::test]

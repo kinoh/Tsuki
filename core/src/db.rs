@@ -1361,6 +1361,143 @@ impl Db {
         }
     }
 
+    pub(crate) async fn claim_next_execution_of_kind(
+        &self,
+        execution_kind: &str,
+        worker_id: &str,
+        claim_token: &str,
+        now_ms: i64,
+        lease_expires_at_ms: i64,
+    ) -> DbResult<Option<ExecutionClaim>> {
+        require_non_empty("execution_kind", execution_kind)?;
+        require_non_empty("worker_id", worker_id)?;
+        require_non_empty("claim_token", claim_token)?;
+        if lease_expires_at_ms <= now_ms {
+            return Err(invalid_data(format!(
+                "execution lease must expire after claim time: execution_kind={execution_kind} worker_id={worker_id} now_ms={now_ms} lease_expires_at_ms={lease_expires_at_ms}"
+            )));
+        }
+
+        let conn = self.conn.lock().await;
+        let mut rows = conn
+            .query(
+                "UPDATE executions \
+                 SET status = 'running', claim_owner = ?, claim_token = ?, lease_expires_at_ms = ?,\
+                     attempt_count = attempt_count + 1, started_at_ms = COALESCE(started_at_ms, ?),\
+                     updated_at_ms = ?, recovery_safety = 'retryable' \
+                 WHERE execution_id = (\
+                   SELECT execution_id FROM executions \
+                   WHERE execution_kind = ? AND status = 'pending' AND eligible_at_ms <= ? \
+                   ORDER BY eligible_at_ms ASC, created_at_ms ASC, execution_id ASC LIMIT 1\
+                 ) AND execution_kind = ? AND status = 'pending' \
+                 RETURNING execution_id, execution_kind, mode, status, input_json, config_json,\
+                           output_json, error, eligible_at_ms, created_at_ms, updated_at_ms,\
+                           started_at_ms, finished_at_ms, claim_owner, claim_token, lease_expires_at_ms,\
+                           attempt_count, recovery_safety, completion_unknown_reason,\
+                           operator_disposition, operator_disposition_reason",
+                params![
+                    worker_id,
+                    claim_token,
+                    lease_expires_at_ms,
+                    now_ms,
+                    now_ms,
+                    execution_kind,
+                    now_ms,
+                    execution_kind
+                ],
+            )
+            .await?;
+        match rows.next().await? {
+            Some(row) => {
+                let execution = execution_from_row(&row)?;
+                Ok(Some(ExecutionClaim {
+                    execution,
+                    claim_token: claim_token.to_string(),
+                }))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) async fn claim_execution_by_id(
+        &self,
+        execution_id: &str,
+        expected_execution_kind: &str,
+        worker_id: &str,
+        claim_token: &str,
+        now_ms: i64,
+        lease_expires_at_ms: i64,
+    ) -> DbResult<ExecutionClaim> {
+        require_non_empty("execution_id", execution_id)?;
+        require_non_empty("expected_execution_kind", expected_execution_kind)?;
+        require_non_empty("worker_id", worker_id)?;
+        require_non_empty("claim_token", claim_token)?;
+        if lease_expires_at_ms <= now_ms {
+            return Err(invalid_data(format!(
+                "execution lease must expire after claim time: execution_id={execution_id} worker_id={worker_id} now_ms={now_ms} lease_expires_at_ms={lease_expires_at_ms}"
+            )));
+        }
+
+        let conn = self.conn.lock().await;
+        let mut rows = conn
+            .query(
+                "UPDATE executions \
+                 SET status = 'running', claim_owner = ?, claim_token = ?, lease_expires_at_ms = ?,\
+                     attempt_count = attempt_count + 1, started_at_ms = COALESCE(started_at_ms, ?),\
+                     updated_at_ms = ?, recovery_safety = 'retryable' \
+                 WHERE execution_id = ? AND execution_kind = ? AND status = 'pending' \
+                   AND eligible_at_ms <= ? \
+                 RETURNING execution_id, execution_kind, mode, status, input_json, config_json,\
+                           output_json, error, eligible_at_ms, created_at_ms, updated_at_ms,\
+                           started_at_ms, finished_at_ms, claim_owner, claim_token, lease_expires_at_ms,\
+                           attempt_count, recovery_safety, completion_unknown_reason,\
+                           operator_disposition, operator_disposition_reason",
+                params![
+                    worker_id,
+                    claim_token,
+                    lease_expires_at_ms,
+                    now_ms,
+                    now_ms,
+                    execution_id,
+                    expected_execution_kind,
+                    now_ms
+                ],
+            )
+            .await?;
+        if let Some(row) = rows.next().await? {
+            return Ok(ExecutionClaim {
+                execution: execution_from_row(&row)?,
+                claim_token: claim_token.to_string(),
+            });
+        }
+        drop(rows);
+
+        let execution = select_execution(&conn, execution_id)
+            .await?
+            .ok_or_else(|| {
+                invalid_data(format!(
+                    "execution not found for claim: execution_id={execution_id}"
+                ))
+            })?;
+        if execution.execution_kind != expected_execution_kind {
+            return Err(invalid_data(format!(
+                "execution kind mismatch for claim: execution_id={execution_id} expected={expected_execution_kind} actual={}",
+                execution.execution_kind
+            )));
+        }
+        if execution.status != ExecutionStatus::Pending {
+            return Err(invalid_transition(
+                "claim_execution_by_id",
+                execution_id,
+                "pending execution",
+            ));
+        }
+        Err(invalid_data(format!(
+            "execution is not eligible for claim: execution_id={execution_id} eligible_at_ms={} now_ms={now_ms}",
+            execution.eligible_at_ms
+        )))
+    }
+
     pub(crate) async fn renew_execution_claim(
         &self,
         execution_id: &str,

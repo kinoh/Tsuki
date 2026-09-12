@@ -538,6 +538,58 @@ impl ExecutionStore {
         )
     }
 
+    pub(crate) async fn claim_next_of_kind(
+        &self,
+        execution_kind: &str,
+        worker_id: &str,
+        claim_token: &str,
+        now_ms: i64,
+        lease_expires_at_ms: i64,
+    ) -> DbResult<Option<ExecutionClaim>> {
+        log_result(
+            self.db
+                .claim_next_execution_of_kind(
+                    execution_kind,
+                    worker_id,
+                    claim_token,
+                    now_ms,
+                    lease_expires_at_ms,
+                )
+                .await,
+            "claim_next_execution_of_kind",
+            None,
+            None,
+            None,
+        )
+    }
+
+    pub(crate) async fn claim_execution_by_id(
+        &self,
+        execution_id: &str,
+        expected_execution_kind: &str,
+        worker_id: &str,
+        claim_token: &str,
+        now_ms: i64,
+        lease_expires_at_ms: i64,
+    ) -> DbResult<ExecutionClaim> {
+        log_result(
+            self.db
+                .claim_execution_by_id(
+                    execution_id,
+                    expected_execution_kind,
+                    worker_id,
+                    claim_token,
+                    now_ms,
+                    lease_expires_at_ms,
+                )
+                .await,
+            "claim_execution_by_id",
+            Some(execution_id),
+            None,
+            None,
+        )
+    }
+
     pub(crate) async fn renew_claim(
         &self,
         execution_id: &str,
@@ -1111,6 +1163,148 @@ mod tests {
         let claimed = claims.into_iter().flatten().next().unwrap();
         assert_eq!(claimed.execution.execution_id, "execution-1");
         assert_eq!(claimed.execution.attempt_count, 1);
+    }
+
+    #[tokio::test]
+    async fn kind_filtered_claim_skips_earlier_foreign_work() {
+        let test_db = TestDatabase::new("claim-kind-filter").await;
+        let mut foreign = execution("foreign-execution", 1);
+        foreign.execution_kind = "component_experiment".to_string();
+        test_db.store.create_execution(foreign).await.unwrap();
+        test_db
+            .store
+            .create_execution(execution("runtime-execution", 2))
+            .await
+            .unwrap();
+
+        let claimed = test_db
+            .store
+            .claim_next_of_kind("event_processing", "runtime-worker", "runtime-token", 2, 10)
+            .await
+            .unwrap()
+            .expect("runtime work must be claimed");
+
+        assert_eq!(claimed.execution.execution_id, "runtime-execution");
+        assert_eq!(
+            test_db
+                .store
+                .get_execution("foreign-execution")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            ExecutionStatus::Pending
+        );
+    }
+
+    #[tokio::test]
+    async fn exact_id_claim_leaves_earlier_same_kind_work_pending() {
+        let test_db = TestDatabase::new("claim-exact-id").await;
+        test_db
+            .store
+            .create_execution(execution("earlier-execution", 1))
+            .await
+            .unwrap();
+        test_db
+            .store
+            .create_execution(execution("target-execution", 2))
+            .await
+            .unwrap();
+
+        let claimed = test_db
+            .store
+            .claim_execution_by_id(
+                "target-execution",
+                "event_processing",
+                "component-worker",
+                "target-token",
+                2,
+                10,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(claimed.execution.execution_id, "target-execution");
+        assert_eq!(
+            test_db
+                .store
+                .get_execution("earlier-execution")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            ExecutionStatus::Pending
+        );
+    }
+
+    #[tokio::test]
+    async fn exact_id_claim_rejects_kind_mismatch_without_claiming() {
+        let test_db = TestDatabase::new("claim-exact-kind-mismatch").await;
+        test_db
+            .store
+            .create_execution(execution("target-execution", 1))
+            .await
+            .unwrap();
+
+        let error = test_db
+            .store
+            .claim_execution_by_id(
+                "target-execution",
+                "component_experiment",
+                "component-worker",
+                "target-token",
+                1,
+                10,
+            )
+            .await
+            .expect_err("kind mismatch must fail");
+
+        assert!(error.to_string().contains("execution kind mismatch"));
+        assert_eq!(
+            test_db
+                .store
+                .get_execution("target-execution")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            ExecutionStatus::Pending
+        );
+    }
+
+    #[tokio::test]
+    async fn exact_id_claim_reports_not_yet_eligible_without_claiming() {
+        let test_db = TestDatabase::new("claim-exact-ineligible").await;
+        test_db
+            .store
+            .create_execution(execution("future-execution", 20))
+            .await
+            .unwrap();
+
+        let error = test_db
+            .store
+            .claim_execution_by_id(
+                "future-execution",
+                "event_processing",
+                "component-worker",
+                "future-token",
+                10,
+                30,
+            )
+            .await
+            .expect_err("future work must not be claimed");
+
+        assert!(error.to_string().contains("not eligible"));
+        assert_eq!(
+            test_db
+                .store
+                .get_execution("future-execution")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            ExecutionStatus::Pending
+        );
     }
 
     #[tokio::test]
