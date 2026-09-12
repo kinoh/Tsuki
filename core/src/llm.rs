@@ -14,6 +14,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::provider_request_budget::{ProviderRequestBudget, ProviderRequestBudgetExhausted};
+
 #[derive(Debug, Clone)]
 pub struct LlmRequest {
     pub input: String,
@@ -165,15 +167,15 @@ pub struct ResponseApiConfig {
 }
 
 #[derive(Debug, Clone)]
-struct ProviderResponse {
-    response_id: String,
-    text: String,
-    raw: Value,
-    function_calls: Vec<FunctionToolCall>,
+pub(crate) struct ProviderResponse {
+    pub(crate) response_id: String,
+    pub(crate) text: String,
+    pub(crate) raw: Value,
+    pub(crate) function_calls: Vec<FunctionToolCall>,
 }
 
 #[async_trait]
-trait ResponseApiTransport: Send + Sync {
+pub(crate) trait ResponseApiTransport: Send + Sync {
     async fn create_response(
         &self,
         config: &ResponseApiConfig,
@@ -189,6 +191,7 @@ struct OpenAiResponseApiTransport {
 pub struct ResponseApiAdapter {
     config: ResponseApiConfig,
     transport: Arc<dyn ResponseApiTransport>,
+    provider_request_budget: Option<ProviderRequestBudget>,
 }
 
 impl ResponseApiAdapter {
@@ -198,17 +201,62 @@ impl ResponseApiAdapter {
                 client: Client::new(),
             }),
             config,
+            provider_request_budget: None,
+        }
+    }
+
+    /// Builds an adapter for an explicit live experiment with a finite shared
+    /// paid-provider-request allowance. Ordinary runtime adapters stay unbudgeted.
+    pub fn new_for_experiment(
+        config: ResponseApiConfig,
+        provider_request_budget: ProviderRequestBudget,
+    ) -> Self {
+        Self {
+            transport: Arc::new(OpenAiResponseApiTransport {
+                client: Client::new(),
+            }),
+            config,
+            provider_request_budget: Some(provider_request_budget),
         }
     }
 
     #[cfg(test)]
     fn with_transport(config: ResponseApiConfig, transport: Arc<dyn ResponseApiTransport>) -> Self {
-        Self { config, transport }
+        Self {
+            config,
+            transport,
+            provider_request_budget: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_transport_and_budget(
+        config: ResponseApiConfig,
+        transport: Arc<dyn ResponseApiTransport>,
+        provider_request_budget: ProviderRequestBudget,
+    ) -> Self {
+        Self {
+            config,
+            transport,
+            provider_request_budget: Some(provider_request_budget),
+        }
     }
 }
 
 pub fn build_response_api_llm(config: ResponseApiConfig) -> Arc<dyn LlmAdapter> {
     Arc::new(ResponseApiAdapter::new(config))
+}
+
+/// Builds an LLM adapter for a live experiment. The caller must provide the
+/// finite budget shared by every chargeable provider path in that experiment.
+pub fn build_experiment_response_api_llm(
+    config: ResponseApiConfig,
+    provider_request_budget: ProviderRequestBudget,
+) -> Arc<dyn LlmAdapter> {
+    Arc::new(ResponseApiAdapter::new_for_experiment(
+        config,
+        provider_request_budget,
+    ))
 }
 
 #[async_trait]
@@ -324,6 +372,16 @@ impl ResponseApiAdapter {
         previous_response_id: Option<String>,
         provider_calls: &mut Vec<LlmProviderCall>,
     ) -> Result<ProviderResponse, LlmError> {
+        if let Some(provider_request_budget) = &self.provider_request_budget {
+            if let Err(exhausted) = provider_request_budget.reserve() {
+                return Err(self.record_budget_refusal(
+                    respond_id,
+                    ordinal,
+                    provider_calls,
+                    exhausted,
+                ));
+            }
+        }
         let started = Instant::now();
         let response = self
             .transport
@@ -370,6 +428,32 @@ impl ResponseApiAdapter {
                 ))
             }
         }
+    }
+
+    fn record_budget_refusal(
+        &self,
+        respond_id: u128,
+        ordinal: u32,
+        provider_calls: &mut Vec<LlmProviderCall>,
+        exhausted: ProviderRequestBudgetExhausted,
+    ) -> LlmError {
+        let message = format!(
+            "provider request budget refused before transport: {}",
+            exhausted
+        );
+        println!(
+            "PERF llm respond_id={} stage=llm_call round={} ms=0 ok=false transport_sent=false error={}",
+            respond_id, ordinal, message
+        );
+        provider_calls.push(LlmProviderCall {
+            ordinal,
+            provider_response_id: None,
+            elapsed_ms: 0,
+            usage: None,
+            usage_stat_id: None,
+            error: Some(message.clone()),
+        });
+        LlmError::with_provider_calls(message, provider_calls.clone())
     }
 
     async fn record_provider_usage(
@@ -874,5 +958,60 @@ mod tests {
         assert!(response.provider_calls[0].usage_stat_id.is_none());
         assert!(response.provider_calls[0].error.is_none());
         assert_eq!(recorder.records.lock().expect("lock").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tool_loop_refusal_happens_before_the_exhausted_followup_transport() {
+        use crate::provider_request_budget::ProviderRequestBudgetDeclaration;
+
+        let transport = Arc::new(StubTransport::new(vec![
+            Ok(provider_response(
+                "response-1",
+                "",
+                json!({ "input_tokens": 10 }),
+                vec![function_call()],
+            )),
+            Ok(provider_response(
+                "response-2-must-not-be-used",
+                "done",
+                json!({ "input_tokens": 4 }),
+                Vec::new(),
+            )),
+        ]));
+        let budget =
+            ProviderRequestBudget::new(ProviderRequestBudgetDeclaration::paid_provider_requests(1));
+        let adapter = ResponseApiAdapter::with_transport_and_budget(
+            test_config(Some(Arc::new(StubToolHandler)), None),
+            transport.clone(),
+            budget.clone(),
+        );
+
+        let error = adapter
+            .respond(LlmRequest {
+                input: "observe the moon".to_string(),
+            })
+            .await
+            .expect_err("second provider request must be refused before transport");
+
+        assert_eq!(
+            transport
+                .previous_response_ids
+                .lock()
+                .expect("lock")
+                .as_slice(),
+            [None]
+        );
+        assert_eq!(error.provider_calls().len(), 2);
+        assert!(error.provider_calls()[0].error.is_none());
+        assert_eq!(error.provider_calls()[1].ordinal, 2);
+        assert!(error.provider_calls()[1].provider_response_id.is_none());
+        assert_eq!(error.provider_calls()[1].elapsed_ms, 0);
+        assert!(error.provider_calls()[1]
+            .error
+            .as_deref()
+            .expect("budget refusal observation must retain an error")
+            .contains("provider request budget refused before transport"));
+        assert_eq!(budget.snapshot().consumed, 1);
+        assert_eq!(budget.snapshot().remaining, 0);
     }
 }

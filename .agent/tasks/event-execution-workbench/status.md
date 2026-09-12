@@ -1,7 +1,7 @@
 # Event Execution Workbench Status
 
-Updated: 2026-09-12T16:20:00+09:00
-State: standalone component milestone and durable persistence substrate complete; LLM call accounting active; runtime integration pending.
+Updated: 2026-09-12T18:12:00+09:00
+State: standalone component milestone, durable persistence, inspection API, provider-call accounting, and paid-provider-request budget complete; runtime integration active.
 Owner: `tsuki-event-orch`, independent `gpt-5.6-sol` orchestrator in Herdr `w4:p6`.
 Brief: [brief.md](brief.md).
 Repository: `/home/kino/src/tsuki`, branch `main`, initial HEAD `dbae0ea`.
@@ -11,16 +11,16 @@ Initial uncommitted changes: none.
 
 - Director: Herdr `w4:p2`, user-facing Astra session.
 - Orchestrator: created sibling pane `w4:p6`; starting `tsuki-event-orch` with model `gpt-5.6-sol`, `--approve-for-me --no-alt-screen`.
-- Persistence worker: `tsuki-event-store`, independent `gpt-5.6-sol` in Herdr `w4:p5`; [execution-persistence](work/execution-persistence.md) is complete and commit-ready.
-- Component worker: `tsuki-component-lab`, independent `gpt-5.6-terra` in Herdr `w4:p7`; the initial [component-workbench](work/component-workbench.md) slice is committed and the related [llm-call-accounting](work/llm-call-accounting.md) continuation is active.
+- Persistence worker: `tsuki-event-store`, independent `gpt-5.6-sol` in Herdr `w4:p5`; [execution-persistence](work/execution-persistence.md) is committed and its related runtime-execution continuation is active.
+- Component worker: `tsuki-component-lab`, independent `gpt-5.6-terra` in Herdr `w4:p7`; the initial component workbench and LLM-call accounting are committed, and provider-request-budget is reclaimed for the orchestrator's commit.
 
 ## Work Items
 
-- [execution-persistence](work/execution-persistence.md): durable records, claim/recovery transitions, causality references, usage persistence, and focused DB tests. Planned `gpt-5.6-sol` worker; complex transactional/uncertainty semantics justify the model.
-- [component-workbench](work/component-workbench.md): reusable typed Decision/contributor execution, standalone CLI, explicit fixture/provider boundary, budgets, and focused offline tests. Planned `gpt-5.6-terra` worker.
-- [llm-call-accounting](work/llm-call-accounting.md): every tool-loop provider call, unknown-aware aggregation, per-call errors/usage, and component-envelope mapping. Related `gpt-5.6-terra` continuation in `w4:p7`.
+- [execution-persistence](work/execution-persistence.md): complete in `fbebd54`; durable records, claim/recovery transitions, causality references, usage persistence, and focused DB tests.
+- [component-workbench](work/component-workbench.md): complete in `06becd7`; reusable typed Decision/contributor execution, standalone CLI, strict fixtures, internal adapter-invocation budgets, and focused offline tests.
+- [llm-call-accounting](work/llm-call-accounting.md): complete in `80e50dd`; every tool-loop provider call, unknown-aware aggregation, per-call errors/usage, and component-envelope mapping.
 - [runtime-execution](work/runtime-execution.md): atomic ingress enqueue, durable claim processing, restart recovery, execution/component/event-reference persistence, and experiment isolation. Related `gpt-5.6-sol` continuation in `w4:p5` after the persistence substrate commit.
-- [provider-request-budget](work/provider-request-budget.md): concurrency-safe finite allowance enforced before every actual LLM or paid embedding provider request. Related `gpt-5.6-terra` continuation in `w4:p7` after provider-call observations were committed.
+- [provider-request-budget](work/provider-request-budget.md): complete and reclaimed for serialized commit; concurrency-safe finite allowance is enforced before every actual LLM or paid embedding provider request and is wired into both main and standalone crate roots.
 - Orchestrator-owned integration: ingress/event publication correctness, pipeline execution management, AppState/server/API/UI wiring, architectural docs/ADR, full verification, and serialized commits.
 
 ## Checks and Evidence
@@ -43,12 +43,13 @@ Initial uncommitted changes: none.
 - LLM adapter accounting now retains every provider round, including a failed follow-up, with response identity, timing, nullable usage, recorder outcome, and error. Aggregate fields stay unknown when any round is unknown, while the component budget still counts one adapter invocation. Final offline checks: `llm::tests` 4/4 and `component_observation_preserves_provider_calls_without_spending_extra_budget` 1/1.
 - Admin execution inspection now has typed list, event-filtered list, detail, projection-evidence, and explicit completion-unknown disposition HTTP boundaries. The matching OpenAPI contract distinguishes execution/component/reference/call/projection records and preserves nullable usage. Integrated `cargo check --tests` passed using the authorized `/tmp` Cargo roots; OpenAPI YAML parsed successfully with the local Python YAML library.
 - Architecture documentation now separates autonomous event modules from typed in-execution components and records the durable claim, completion-unknown, explicit causality, projection-repair, experiment-capability, and actual provider-request budget decisions in a dated ADR and current workbench spec.
+- Provider request budgets now use one lock-protected shared `paid_provider_request` allowance per experiment. Reservations are irreversible and happen before each Response API initial/follow-up request or non-empty Gemini embedding transport; exhaustion is recorded before transport with unknown usage preserved. Final offline tests pass in both the main binary (1/1 budget, 5/5 LLM, 2/2 embedding) and the standalone `link_submodule_concepts` binary after explicit root wiring (1/1, 5/5, 2/2).
 - `rustfmt --edition 2021 --check core/src/application/event_service.rs` and formatting of the other changed Rust files succeeded; `git diff --check` succeeded before both implementation commits.
 - Initial focused Rust test preparation found the pinned `rmcp` Git dependency absent from the local Cargo cache. The director clarified that pinned dependency downloads are authorized while offline verification still forbids live provider/production-service calls. `env CARGO_HOME=/tmp/tsuki-event-workbench-cargo-home CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target cargo fetch --locked` then completed successfully with escalation. Focused/full compilation waits for the two active workers to reach coherent checkpoints so their shared-worktree partial edits are not mistaken for integration failures.
 
 ## Pending Operations
 
 - Durable persistence was serialized as `fbebd54 feat: add durable execution persistence`, including the director-only continuation amendment and final 11/11 focused-test evidence.
-- Serialize the verified per-provider-call LLM accounting increment without staging runtime/API work in progress.
+- Serialize the verified provider-request-budget increment without staging runtime/API work in progress.
 - Wire atomic ingress to durable runtime claims, restart recovery, explicit terminal outcomes, component inspection records, source/consumed/produced references, and projection repair state.
 - Complete persisted execution/component APIs, Web UI save/import/run/compare flows, experiment capability isolation, embedding accounting, API/design/ADR documentation, and full offline verification. The initial component milestone is not the terminal state.

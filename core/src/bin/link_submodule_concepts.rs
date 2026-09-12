@@ -13,6 +13,9 @@ mod llm;
 #[allow(dead_code)]
 #[path = "../multimodal_embedding.rs"]
 mod multimodal_embedding;
+#[allow(dead_code)]
+#[path = "../provider_request_budget.rs"]
+mod provider_request_budget;
 
 #[allow(dead_code)]
 mod event {

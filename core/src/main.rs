@@ -19,6 +19,7 @@ mod module_registry;
 mod multimodal_embedding;
 mod notification;
 mod prompts;
+mod provider_request_budget;
 mod router_symbolizer;
 mod scheduler;
 mod server_app;

@@ -1,8 +1,11 @@
+use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
 use serde::Serialize;
+use std::sync::Arc;
 
 use crate::input_ingress::{MediaAttachment, RouterInput};
+use crate::provider_request_budget::ProviderRequestBudget;
 
 const DEFAULT_GEMINI_API_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -15,11 +18,25 @@ pub(crate) struct GeminiMultimodalEmbeddingConfig {
 
 #[derive(Clone)]
 pub(crate) struct GeminiMultimodalEmbeddingClient {
-    client: Client,
+    transport: Arc<dyn GeminiEmbeddingTransport>,
     api_key: String,
     model: String,
     api_base_url: String,
     output_dimensionality: Option<usize>,
+    provider_request_budget: Option<ProviderRequestBudget>,
+}
+
+#[async_trait]
+trait GeminiEmbeddingTransport: Send + Sync {
+    async fn embed(
+        &self,
+        url: &str,
+        request: &GeminiEmbedContentRequest,
+    ) -> Result<Vec<f64>, String>;
+}
+
+struct ReqwestGeminiEmbeddingTransport {
+    client: Client,
 }
 
 pub(crate) enum EmbeddingTaskType {
@@ -40,6 +57,22 @@ impl GeminiMultimodalEmbeddingClient {
     pub(crate) fn from_env(
         config: &GeminiMultimodalEmbeddingConfig,
     ) -> Result<Option<Self>, String> {
+        Self::from_env_with_budget(config, None)
+    }
+
+    /// Builds a Gemini embedding client for an explicit live experiment. The
+    /// provided budget must be shared with every paid provider path it can use.
+    pub(crate) fn from_env_for_experiment(
+        config: &GeminiMultimodalEmbeddingConfig,
+        provider_request_budget: ProviderRequestBudget,
+    ) -> Result<Option<Self>, String> {
+        Self::from_env_with_budget(config, Some(provider_request_budget))
+    }
+
+    fn from_env_with_budget(
+        config: &GeminiMultimodalEmbeddingConfig,
+        provider_request_budget: Option<ProviderRequestBudget>,
+    ) -> Result<Option<Self>, String> {
         if !config.enabled {
             return Ok(None);
         }
@@ -57,11 +90,12 @@ impl GeminiMultimodalEmbeddingClient {
             Some(config.output_dimensionality)
         };
         Ok(Some(Self {
-            client,
+            transport: Arc::new(ReqwestGeminiEmbeddingTransport { client }),
             api_key,
             model: config.model.clone(),
             api_base_url,
             output_dimensionality,
+            provider_request_budget,
         }))
     }
 
@@ -113,10 +147,44 @@ impl GeminiMultimodalEmbeddingClient {
             task_type: task_type.as_str().to_string(),
             output_dimensionality: self.output_dimensionality,
         };
+        if let Some(provider_request_budget) = &self.provider_request_budget {
+            provider_request_budget.reserve().map_err(|exhausted| {
+                format!(
+                    "gemini embed provider request budget refused before transport: {}",
+                    exhausted
+                )
+            })?;
+        }
+        self.transport.embed(&url, &request).await
+    }
+
+    #[cfg(test)]
+    fn with_transport_and_budget(
+        transport: Arc<dyn GeminiEmbeddingTransport>,
+        provider_request_budget: ProviderRequestBudget,
+    ) -> Self {
+        Self {
+            transport,
+            api_key: "test-api-key".to_string(),
+            model: "test-embedding-model".to_string(),
+            api_base_url: "https://example.invalid".to_string(),
+            output_dimensionality: None,
+            provider_request_budget: Some(provider_request_budget),
+        }
+    }
+}
+
+#[async_trait]
+impl GeminiEmbeddingTransport for ReqwestGeminiEmbeddingTransport {
+    async fn embed(
+        &self,
+        url: &str,
+        request: &GeminiEmbedContentRequest,
+    ) -> Result<Vec<f64>, String> {
         let response = self
             .client
             .post(url)
-            .json(&request)
+            .json(request)
             .send()
             .await
             .map_err(|err| format!("gemini embed request failed: {}", err))?;
@@ -199,4 +267,144 @@ struct GeminiEmbedContentResponse {
 #[derive(Deserialize)]
 struct GeminiEmbedding {
     values: Vec<f64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::{
+        LlmAdapter, LlmError, LlmRequest, ProviderResponse, ResponseApiAdapter, ResponseApiConfig,
+        ResponseApiTransport,
+    };
+    use crate::provider_request_budget::{
+        ProviderRequestBudgetDeclaration, ProviderRequestBudgetUnit,
+    };
+    use async_openai::types::responses::InputParam;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct StubGeminiTransport {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl GeminiEmbeddingTransport for StubGeminiTransport {
+        async fn embed(
+            &self,
+            _url: &str,
+            _request: &GeminiEmbedContentRequest,
+        ) -> Result<Vec<f64>, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![0.25, 0.75])
+        }
+    }
+
+    struct StubResponseApiTransport {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ResponseApiTransport for StubResponseApiTransport {
+        async fn create_response(
+            &self,
+            _config: &ResponseApiConfig,
+            _input: InputParam,
+            _previous_response_id: Option<String>,
+        ) -> Result<ProviderResponse, LlmError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ProviderResponse {
+                response_id: "llm-response-1".to_string(),
+                text: "done".to_string(),
+                raw: json!({}),
+                function_calls: Vec::new(),
+            })
+        }
+    }
+
+    fn test_llm_config() -> ResponseApiConfig {
+        ResponseApiConfig {
+            model: "test-model".to_string(),
+            instructions: "test instructions".to_string(),
+            temperature: None,
+            max_output_tokens: None,
+            tools: Vec::new(),
+            tool_handler: None,
+            usage_recorder: None,
+            usage_context: None,
+            max_tool_rounds: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_embedding_input_consumes_no_provider_request() {
+        let budget =
+            ProviderRequestBudget::new(ProviderRequestBudgetDeclaration::paid_provider_requests(1));
+        let transport = Arc::new(StubGeminiTransport {
+            calls: AtomicUsize::new(0),
+        });
+        let client = GeminiMultimodalEmbeddingClient::with_transport_and_budget(
+            transport.clone(),
+            budget.clone(),
+        );
+
+        assert_eq!(
+            client
+                .embed_text(" \n\t ", EmbeddingTaskType::RetrievalQuery)
+                .await
+                .expect("empty input must not require provider transport"),
+            Vec::<f64>::new()
+        );
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            budget.snapshot().unit,
+            ProviderRequestBudgetUnit::PaidProviderRequest
+        );
+        assert_eq!(budget.snapshot().consumed, 0);
+        assert_eq!(budget.snapshot().remaining, 1);
+    }
+
+    #[tokio::test]
+    async fn llm_and_embedding_share_one_provider_request_budget() {
+        let budget =
+            ProviderRequestBudget::new(ProviderRequestBudgetDeclaration::paid_provider_requests(1));
+        let llm_transport = Arc::new(StubResponseApiTransport {
+            calls: AtomicUsize::new(0),
+        });
+        let llm = ResponseApiAdapter::with_transport_and_budget(
+            test_llm_config(),
+            llm_transport.clone(),
+            budget.clone(),
+        );
+
+        llm.respond(LlmRequest {
+            input: "observe the moon".to_string(),
+        })
+        .await
+        .expect("first shared budget reservation must allow the LLM request");
+
+        let gemini_transport = Arc::new(StubGeminiTransport {
+            calls: AtomicUsize::new(0),
+        });
+        let gemini = GeminiMultimodalEmbeddingClient::with_transport_and_budget(
+            gemini_transport.clone(),
+            budget.clone(),
+        );
+        let error = gemini
+            .embed_text("moon", EmbeddingTaskType::RetrievalQuery)
+            .await
+            .expect_err("the shared budget must refuse the embedding before transport");
+
+        assert_eq!(llm_transport.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(gemini_transport.calls.load(Ordering::SeqCst), 0);
+        assert!(error.contains("provider request budget refused before transport"));
+        assert_eq!(
+            budget.snapshot(),
+            crate::provider_request_budget::ProviderRequestBudgetSnapshot {
+                unit: ProviderRequestBudgetUnit::PaidProviderRequest,
+                limit: 1,
+                consumed: 1,
+                remaining: 0,
+            }
+        );
+    }
 }
