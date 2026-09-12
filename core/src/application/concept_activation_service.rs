@@ -132,6 +132,7 @@ mod tests {
             &self,
             _input: &RouterInput,
             _limit: usize,
+            _embedding_scope: Option<&dyn crate::multimodal_embedding::EmbeddingRequestScope>,
         ) -> Result<Vec<String>, String> {
             Ok(Vec::new())
         }

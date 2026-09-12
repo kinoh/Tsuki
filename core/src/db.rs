@@ -316,6 +316,8 @@ impl Db {
         total_tokens INTEGER CHECK (total_tokens IS NULL OR total_tokens >= 0),\
         reasoning_tokens INTEGER CHECK (reasoning_tokens IS NULL OR reasoning_tokens >= 0),\
         cached_input_tokens INTEGER CHECK (cached_input_tokens IS NULL OR cached_input_tokens >= 0),\
+        elapsed_ms INTEGER CHECK (elapsed_ms IS NULL OR elapsed_ms >= 0),\
+        error TEXT,\
         created_at_ms INTEGER NOT NULL,\
         FOREIGN KEY (execution_id) REFERENCES executions(execution_id) ON DELETE CASCADE,\
         FOREIGN KEY (component_call_id) REFERENCES execution_component_calls(component_call_id) ON DELETE CASCADE\
@@ -2120,8 +2122,9 @@ impl Db {
         conn.execute(
             "INSERT INTO execution_call_usage (\
                call_id, execution_id, component_call_id, provider_call_id, kind, model,\
-               input_tokens, output_tokens, total_tokens, reasoning_tokens, cached_input_tokens, created_at_ms\
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+               input_tokens, output_tokens, total_tokens, reasoning_tokens, cached_input_tokens,\
+               elapsed_ms, error, created_at_ms\
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 usage.call_id.as_str(),
                 usage.execution_id.as_str(),
@@ -2134,6 +2137,8 @@ impl Db {
                 usage.total_tokens,
                 usage.reasoning_tokens,
                 usage.cached_input_tokens,
+                usage.elapsed_ms,
+                usage.error.as_deref(),
                 usage.created_at_ms
             ],
         )
@@ -2151,7 +2156,7 @@ impl Db {
             .query(
                 "SELECT call_id, execution_id, component_call_id, provider_call_id, kind, model,\
                         input_tokens, output_tokens, total_tokens, reasoning_tokens,\
-                        cached_input_tokens, created_at_ms \
+                        cached_input_tokens, elapsed_ms, error, created_at_ms \
                  FROM execution_call_usage WHERE execution_id = ? \
                  ORDER BY created_at_ms ASC, call_id ASC",
                 params![execution_id],
@@ -2555,7 +2560,9 @@ fn call_usage_from_row(row: &Row) -> DbResult<CallUsageRecord> {
         total_tokens: row.get(8)?,
         reasoning_tokens: row.get(9)?,
         cached_input_tokens: row.get(10)?,
-        created_at_ms: row.get(11)?,
+        elapsed_ms: row.get(11)?,
+        error: row.get(12)?,
+        created_at_ms: row.get(13)?,
     })
 }
 
@@ -2659,6 +2666,22 @@ fn validate_call_usage(usage: &CallUsageRecord) -> DbResult<()> {
                 usage.execution_id, usage.call_id, field, value
             )));
         }
+    }
+    if usage.elapsed_ms.is_some_and(|value| value < 0) {
+        return Err(invalid_data(format!(
+            "provider-call elapsed_ms must be non-negative: execution_id={} call_id={} value={:?}",
+            usage.execution_id, usage.call_id, usage.elapsed_ms
+        )));
+    }
+    if usage
+        .error
+        .as_ref()
+        .is_some_and(|error| error.trim().is_empty())
+    {
+        return Err(invalid_data(format!(
+            "provider-call error must not be empty: execution_id={} call_id={}",
+            usage.execution_id, usage.call_id
+        )));
     }
     Ok(())
 }

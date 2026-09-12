@@ -11,8 +11,9 @@ use uuid::Uuid;
 use crate::app_state::AppState;
 use crate::application::event_service::record_event;
 use crate::application::thought_process_service::{
-    capture_basic_thought_process_config, run_basic_thought_process_with_config_and_event_emitter,
-    BasicThoughtProcessConfig, ThoughtProcessRunMode,
+    capture_basic_thought_process_config,
+    run_basic_thought_process_with_config_event_emitter_and_embedding_scope,
+    BasicThoughtProcessConfig, ThoughtProcessInput, ThoughtProcessRunMode,
 };
 use crate::event::Event;
 use crate::execution_store::{
@@ -22,6 +23,10 @@ use crate::execution_store::{
     StaleRecoveryResult,
 };
 use crate::input_ingress::{MediaAttachment, RouterInput};
+use crate::multimodal_embedding::{
+    EmbeddingProviderObservation, EmbeddingRequestReservation, EmbeddingRequestScope,
+};
+use crate::provider_request_budget::ProviderRequestBudget;
 
 pub(crate) const RUNTIME_EXECUTION_KIND: &str = "event_processing";
 static RUNTIME_EXECUTION_WAKEUP: Notify = Notify::const_new();
@@ -260,6 +265,8 @@ pub(crate) struct RuntimeCallUsage {
     pub(crate) total_tokens: Option<i64>,
     pub(crate) reasoning_tokens: Option<i64>,
     pub(crate) cached_input_tokens: Option<i64>,
+    pub(crate) elapsed_ms: Option<i64>,
+    pub(crate) error: Option<String>,
     pub(crate) created_at_ms: i64,
 }
 
@@ -284,6 +291,273 @@ pub(crate) enum RuntimeExecutionFailure {
     Failed(String),
     BudgetStopped(String),
     CompletionUnknown(String),
+}
+
+/// Execution-owned capability for one cognition component's paid embedding
+/// requests. It carries all durable identities explicitly and is created by
+/// the runtime runner, never inferred by Gemini or graph code.
+pub(crate) struct RuntimeEmbeddingRequestScope {
+    store: ExecutionStore,
+    execution_id: String,
+    component_call_id: String,
+    claim_token: String,
+    component_input: Value,
+    component_settings: Value,
+    component_model: Option<String>,
+    provider_request_budget: Option<ProviderRequestBudget>,
+    clock: Arc<dyn ExecutionClock>,
+    component_started: tokio::sync::Mutex<bool>,
+    next_ordinal: std::sync::atomic::AtomicUsize,
+    observations: Mutex<Vec<EmbeddingProviderObservation>>,
+    persistence_failure: Mutex<Option<String>>,
+}
+
+impl RuntimeEmbeddingRequestScope {
+    fn new(
+        store: ExecutionStore,
+        claim: &ExecutionClaim,
+        component_input: Value,
+        component_settings: Value,
+        component_model: Option<String>,
+        provider_request_budget: Option<ProviderRequestBudget>,
+        clock: Arc<dyn ExecutionClock>,
+    ) -> Self {
+        Self {
+            store,
+            execution_id: claim.execution.execution_id.clone(),
+            component_call_id: cognition_component_call_id(&claim.execution.execution_id),
+            claim_token: claim.claim_token.clone(),
+            component_input,
+            component_settings,
+            component_model,
+            provider_request_budget,
+            clock,
+            component_started: tokio::sync::Mutex::new(false),
+            next_ordinal: std::sync::atomic::AtomicUsize::new(0),
+            observations: Mutex::new(Vec::new()),
+            persistence_failure: Mutex::new(None),
+        }
+    }
+
+    fn persistence_failure(&self) -> Option<String> {
+        match self.persistence_failure.lock() {
+            Ok(failure) => failure.clone(),
+            Err(error) => Some(format!(
+                "embedding persistence-failure state is unavailable: execution_id={} error={error}",
+                self.execution_id
+            )),
+        }
+    }
+
+    fn observations(&self) -> Result<Vec<EmbeddingProviderObservation>, String> {
+        self.observations
+            .lock()
+            .map(|observations| observations.clone())
+            .map_err(|_| {
+                format!(
+                    "embedding observation lock poisoned: execution_id={}",
+                    self.execution_id
+                )
+            })
+    }
+
+    async fn ensure_cognition_component_started(&self) -> Result<(), String> {
+        let mut started = self.component_started.lock().await;
+        if *started {
+            return Ok(());
+        }
+        let started_at_ms = self.clock.now_ms()?;
+        self.store
+            .start_component_call(
+                NewComponentCall {
+                    component_call_id: self.component_call_id.clone(),
+                    execution_id: self.execution_id.clone(),
+                    component: "cognition".to_string(),
+                    input: self.component_input.clone(),
+                    rendered_prompt: None,
+                    model: self.component_model.clone(),
+                    settings: self.component_settings.clone(),
+                    started_at_ms,
+                },
+                &self.claim_token,
+            )
+            .await
+            .map_err(|error| {
+                format!(
+                    "embedding cognition component start failed: execution_id={} component_call_id={} error={}",
+                    self.execution_id, self.component_call_id, error
+                )
+            })?;
+        *started = true;
+        Ok(())
+    }
+
+    async fn persist_observation(
+        &self,
+        observation: &EmbeddingProviderObservation,
+    ) -> Result<(), String> {
+        let created_at_ms = self.clock.now_ms()?;
+        let elapsed_ms = i64::try_from(observation.elapsed_ms).map_err(|_| {
+            format!(
+                "embedding observation elapsed time exceeds signed 64-bit range: execution_id={} component_call_id={} call_id={} elapsed_ms={}",
+                self.execution_id,
+                self.component_call_id,
+                observation.call_id,
+                observation.elapsed_ms
+            )
+        })?;
+        self.store
+            .record_call_usage(CallUsageRecord {
+                call_id: observation.call_id.clone(),
+                execution_id: self.execution_id.clone(),
+                component_call_id: Some(self.component_call_id.clone()),
+                provider_call_id: observation.provider_response_id.clone(),
+                kind: PaidCallKind::Embedding,
+                model: Some(observation.model.clone()),
+                input_tokens: observation.input_tokens,
+                output_tokens: observation.output_tokens,
+                total_tokens: observation.total_tokens,
+                reasoning_tokens: None,
+                cached_input_tokens: None,
+                elapsed_ms: Some(elapsed_ms),
+                error: observation.error.clone(),
+                created_at_ms,
+            })
+            .await
+            .map(|_| ())
+            .map_err(|error| {
+                format!(
+                    "embedding observation persistence failed: execution_id={} component_call_id={} call_id={} error={}",
+                    self.execution_id, self.component_call_id, observation.call_id, error
+                )
+            })
+    }
+
+    fn retain_observation(&self, observation: EmbeddingProviderObservation) -> Result<(), String> {
+        self.observations
+            .lock()
+            .map_err(|_| {
+                format!(
+                    "embedding observation lock poisoned: execution_id={}",
+                    self.execution_id
+                )
+            })?
+            .push(observation);
+        Ok(())
+    }
+
+    fn retain_persistence_failure(&self, error: String) {
+        match self.persistence_failure.lock() {
+            Ok(mut failure) => {
+                if failure.is_none() {
+                    *failure = Some(error);
+                }
+            }
+            Err(lock_error) => {
+                eprintln!(
+                    "EMBEDDING_FAILURE_STATE_UNAVAILABLE execution_id={} component_call_id={} error={} lock_error={}",
+                    self.execution_id, self.component_call_id, error, lock_error
+                );
+            }
+        }
+    }
+
+    fn attach_observations_to_report(
+        &self,
+        report: &mut RuntimeExecutionReport,
+    ) -> Result<(), String> {
+        let observations = self.observations()?;
+        if observations.is_empty() {
+            return Ok(());
+        }
+        let cognition = report
+            .components
+            .iter_mut()
+            .find(|component| component.component_call_id == self.component_call_id)
+            .ok_or_else(|| {
+                format!(
+                    "runtime cognition component observation is missing: execution_id={} component_call_id={}",
+                    self.execution_id, self.component_call_id
+                )
+            })?;
+        let ComponentCallOutcome::Completed {
+            memory_observations,
+            ..
+        } = &mut cognition.outcome
+        else {
+            return Err(format!(
+                "runtime cognition component cannot retain embedding observations after a non-completed outcome: execution_id={} component_call_id={}",
+                self.execution_id, self.component_call_id
+            ));
+        };
+        let embedding_observations = serde_json::to_value(observations).map_err(|error| {
+            format!(
+                "embedding observations serialization failed: execution_id={} component_call_id={} error={error}",
+                self.execution_id, self.component_call_id
+            )
+        })?;
+        *memory_observations = Some(json!({
+            "cognition": memory_observations.take(),
+            "embedding_observations": embedding_observations,
+        }));
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl EmbeddingRequestScope for RuntimeEmbeddingRequestScope {
+    async fn reserve_before_transport(
+        &self,
+        model: &str,
+    ) -> Result<EmbeddingRequestReservation, String> {
+        self.ensure_cognition_component_started().await?;
+        let ordinal = self
+            .next_ordinal
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let call_id = format!("{}:embedding:{}", self.component_call_id, ordinal);
+        if let Some(provider_request_budget) = &self.provider_request_budget {
+            if let Err(exhausted) = provider_request_budget.reserve() {
+                let observation = EmbeddingProviderObservation {
+                    call_id,
+                    model: model.to_string(),
+                    elapsed_ms: 0,
+                    provider_response_id: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    total_tokens: None,
+                    error: Some(format!(
+                        "gemini embed provider request budget refused before transport: {exhausted}"
+                    )),
+                };
+                self.retain_observation(observation.clone())?;
+                if let Err(error) = self.persist_observation(&observation).await {
+                    self.retain_persistence_failure(error.clone());
+                    return Err(error);
+                }
+                return Err(observation
+                    .error
+                    .expect("refusal observation must have an error"));
+            }
+        }
+        Ok(EmbeddingRequestReservation { call_id })
+    }
+
+    async fn record_observation(
+        &self,
+        observation: EmbeddingProviderObservation,
+    ) -> Result<(), String> {
+        self.retain_observation(observation.clone())?;
+        if let Err(error) = self.persist_observation(&observation).await {
+            self.retain_persistence_failure(error.clone());
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+fn cognition_component_call_id(execution_id: &str) -> String {
+    format!("{execution_id}:component:cognition")
 }
 
 #[async_trait]
@@ -480,23 +754,35 @@ async fn persist_runtime_report(
     claim: &ExecutionClaim,
     report: &RuntimeExecutionReport,
 ) -> Result<(), String> {
+    let existing_component_call_ids = store
+        .list_component_calls(&claim.execution.execution_id)
+        .await
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .map(|call| call.component_call_id)
+        .collect::<Vec<_>>();
     for component in &report.components {
-        store
-            .start_component_call(
-                NewComponentCall {
-                    component_call_id: component.component_call_id.clone(),
-                    execution_id: claim.execution.execution_id.clone(),
-                    component: component.component.clone(),
-                    input: component.input.clone(),
-                    rendered_prompt: component.rendered_prompt.clone(),
-                    model: component.model.clone(),
-                    settings: component.settings.clone(),
-                    started_at_ms: component.started_at_ms,
-                },
-                &claim.claim_token,
-            )
-            .await
-            .map_err(|err| err.to_string())?;
+        if !existing_component_call_ids
+            .iter()
+            .any(|existing| existing == &component.component_call_id)
+        {
+            store
+                .start_component_call(
+                    NewComponentCall {
+                        component_call_id: component.component_call_id.clone(),
+                        execution_id: claim.execution.execution_id.clone(),
+                        component: component.component.clone(),
+                        input: component.input.clone(),
+                        rendered_prompt: component.rendered_prompt.clone(),
+                        model: component.model.clone(),
+                        settings: component.settings.clone(),
+                        started_at_ms: component.started_at_ms,
+                    },
+                    &claim.claim_token,
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+        }
         store
             .finish_component_call(
                 &claim.execution.execution_id,
@@ -521,6 +807,8 @@ async fn persist_runtime_report(
                     total_tokens: usage.total_tokens,
                     reasoning_tokens: usage.reasoning_tokens,
                     cached_input_tokens: usage.cached_input_tokens,
+                    elapsed_ms: usage.elapsed_ms,
+                    error: usage.error.clone(),
                     created_at_ms: usage.created_at_ms,
                 })
                 .await
@@ -635,19 +923,51 @@ impl RuntimeExecutionRunner for AppRuntimeExecutionRunner {
     ) -> Result<RuntimeExecutionReport, RuntimeExecutionFailure> {
         let collector = Arc::new(Mutex::new(CollectedEvents::default()));
         let emit_event = execution_event_emitter(self.state.clone(), collector.clone());
+        let cognition_input = serde_json::to_value(ThoughtProcessInput {
+            events: prepared.consumed_events.clone(),
+        })
+        .map_err(|error| {
+            RuntimeExecutionFailure::Failed(format!(
+                "runtime cognition input serialization failed: execution_id={} error={error}",
+                claim.execution.execution_id
+            ))
+        })?;
+        let cognition_settings =
+            serde_json::to_value(&prepared.config.router).map_err(|error| {
+                RuntimeExecutionFailure::Failed(format!(
+                "runtime cognition settings serialization failed: execution_id={} error={error}",
+                claim.execution.execution_id
+            ))
+            })?;
+        let embedding_scope = Arc::new(RuntimeEmbeddingRequestScope::new(
+            ExecutionStore::new(self.state.services.db.clone()),
+            claim,
+            cognition_input,
+            cognition_settings,
+            Some(prepared.config.router.multimodal_embedding_model.clone()),
+            None,
+            self.clock.clone(),
+        ));
         let mode = match claim.execution.mode {
             ExecutionMode::Runtime => ThoughtProcessRunMode::Commit,
             ExecutionMode::Experiment => ThoughtProcessRunMode::DryRun,
         };
-        let result = run_basic_thought_process_with_config_and_event_emitter(
+        let result = run_basic_thought_process_with_config_event_emitter_and_embedding_scope(
             &self.state,
             prepared.consumed_events.clone(),
             &self.state.runtime.modules.runtime,
             &prepared.config.thought_process,
             mode,
             emit_event,
+            Some(embedding_scope.clone()),
         )
         .await;
+        if let Some(error) = embedding_scope.persistence_failure() {
+            return Err(RuntimeExecutionFailure::CompletionUnknown(format!(
+                "embedding observation persistence may be incomplete: execution_id={} error={error}",
+                claim.execution.execution_id
+            )));
+        }
         let collected = collector
             .lock()
             .map_err(|_| {
@@ -663,13 +983,17 @@ impl RuntimeExecutionRunner for AppRuntimeExecutionRunner {
                 claim.execution.execution_id
             )));
         }
-        build_runtime_report(
+        let mut report = build_runtime_report(
             &claim.execution,
             result.map_err(|err| err.to_string()),
             collected.events,
             self.clock.as_ref(),
         )
-        .map_err(RuntimeExecutionFailure::CompletionUnknown)
+        .map_err(RuntimeExecutionFailure::CompletionUnknown)?;
+        embedding_scope
+            .attach_observations_to_report(&mut report)
+            .map_err(RuntimeExecutionFailure::CompletionUnknown)?;
+        Ok(report)
     }
 }
 
@@ -730,7 +1054,11 @@ fn build_runtime_report(
                         execution.execution_id, event.event_id
                     )
                 })?;
-            let call_id = format!("{}:component:{}", execution.execution_id, components.len());
+            let call_id = if component == "cognition" {
+                cognition_component_call_id(&execution.execution_id)
+            } else {
+                format!("{}:component:{}", execution.execution_id, components.len())
+            };
             components.push(component_inspection_from_event(
                 execution,
                 event,
@@ -889,6 +1217,11 @@ fn runtime_usage_from_component_payload(
                         cached_input_tokens: reported
                             .get("cached_input_tokens")
                             .and_then(Value::as_i64),
+                        elapsed_ms: provider_call.get("elapsed_ms").and_then(Value::as_i64),
+                        error: provider_call
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
                         created_at_ms,
                     }
                 })
@@ -905,6 +1238,8 @@ fn runtime_usage_from_component_payload(
         total_tokens: usage.get("total_tokens").and_then(Value::as_i64),
         reasoning_tokens: usage.get("reasoning_tokens").and_then(Value::as_i64),
         cached_input_tokens: usage.get("cached_input_tokens").and_then(Value::as_i64),
+        elapsed_ms: None,
+        error: None,
         created_at_ms,
     }]
 }
@@ -1266,6 +1601,8 @@ mod tests {
                         total_tokens: Some(5),
                         reasoning_tokens: None,
                         cached_input_tokens: None,
+                        elapsed_ms: Some(1),
+                        error: None,
                         created_at_ms: 21,
                     }],
                 }]
@@ -1489,6 +1826,7 @@ mod tests {
             "provider_calls": [
                 {
                     "provider_response_id": "response-1",
+                    "elapsed_ms": 7,
                     "usage": {
                         "input_tokens": 3,
                         "output_tokens": 2,
@@ -1500,6 +1838,7 @@ mod tests {
                 },
                 {
                     "provider_response_id": null,
+                    "elapsed_ms": 11,
                     "usage": null,
                     "error": "timeout"
                 }
@@ -1516,8 +1855,75 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].provider_call_id.as_deref(), Some("response-1"));
         assert_eq!(calls[0].total_tokens, Some(5));
+        assert_eq!(calls[0].elapsed_ms, Some(7));
+        assert_eq!(calls[0].error, None);
         assert_eq!(calls[1].provider_call_id, None);
         assert_eq!(calls[1].total_tokens, None);
+        assert_eq!(calls[1].elapsed_ms, Some(11));
+        assert_eq!(calls[1].error.as_deref(), Some("timeout"));
+    }
+
+    #[tokio::test]
+    async fn runtime_embedding_scope_durably_records_elapsed_time_and_error() {
+        let test_db = TestDatabase::new("embedding-observation-durable-row").await;
+        enqueue(&test_db, "embedding-execution", ExecutionMode::Runtime).await;
+        let claim = test_db
+            .store
+            .claim_next_of_kind(
+                RUNTIME_EXECUTION_KIND,
+                "embedding-worker",
+                "embedding-claim",
+                10,
+                100,
+            )
+            .await
+            .expect("embedding claim lookup must succeed")
+            .expect("embedding execution must be claimable");
+        let scope = RuntimeEmbeddingRequestScope::new(
+            ExecutionStore::new(test_db.db.clone()),
+            &claim,
+            json!({"events": ["captured"]}),
+            json!({"multimodal_embedding": true}),
+            Some("fixture-embedding-model".to_string()),
+            None,
+            Arc::new(FixedClock(42)),
+        );
+
+        let reservation = scope
+            .reserve_before_transport("fixture-embedding-model")
+            .await
+            .expect("component boundary must start before transport");
+        scope
+            .record_observation(EmbeddingProviderObservation {
+                call_id: reservation.call_id.clone(),
+                model: "fixture-embedding-model".to_string(),
+                elapsed_ms: 17,
+                provider_response_id: Some("provider-embedding-1".to_string()),
+                input_tokens: None,
+                output_tokens: None,
+                total_tokens: None,
+                error: Some("fixture transport failure".to_string()),
+            })
+            .await
+            .expect("embedding observation must persist immediately");
+
+        let usages = test_db
+            .store
+            .list_call_usage("embedding-execution")
+            .await
+            .expect("embedding usage must load");
+        assert_eq!(usages.len(), 1);
+        assert_eq!(usages[0].call_id, reservation.call_id);
+        assert_eq!(usages[0].kind, PaidCallKind::Embedding);
+        assert_eq!(usages[0].elapsed_ms, Some(17));
+        assert_eq!(
+            usages[0].error.as_deref(),
+            Some("fixture transport failure")
+        );
+        assert_eq!(
+            usages[0].component_call_id.as_deref(),
+            Some("embedding-execution:component:cognition")
+        );
     }
 
     #[tokio::test]

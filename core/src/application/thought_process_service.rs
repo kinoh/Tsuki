@@ -35,6 +35,7 @@ use crate::{
         LlmUsageContext, LlmUsageRecorder, ResponseApiConfig,
     },
     module_registry::ModuleRegistryReader,
+    multimodal_embedding::EmbeddingRequestScope,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -363,6 +364,232 @@ pub(crate) struct ContributorComponentInput {
 pub(crate) struct ContributorComponentOutput {
     pub(crate) contributions: DeliberationContributions,
     pub(crate) trace: Option<ComponentTrace>,
+}
+
+/// Explicit immutable data required to run cognition outside the production
+/// graph, recall, clock, and module-registry capabilities.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CognitionSnapshot {
+    /// A fully rendered `<time_context>` captured by the caller's explicit
+    /// clock capability. Composition never reads a clock itself.
+    pub(crate) fixed_time_context: String,
+    pub(crate) recent_event_history: String,
+    pub(crate) latest_input: String,
+    pub(crate) symbolized_input: String,
+    pub(crate) concept_candidate_source: String,
+    pub(crate) concept_candidates: Vec<String>,
+    pub(crate) active_concepts_and_arousal: String,
+    pub(crate) recalled_history: String,
+    pub(crate) deliberation_contributors: Vec<String>,
+    pub(crate) available_actions: Vec<AvailableAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CognitionComponentInput {
+    pub(crate) origin: ComponentInputOrigin,
+    pub(crate) snapshot: CognitionSnapshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CognitionComponentOutput {
+    pub(crate) context: DecisionContext,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ActionEffectFixture {
+    pub(crate) action_index: usize,
+    pub(crate) action_name: String,
+    /// Optional assertion over the runtime-produced executor input. This is
+    /// useful for fixtures that depend on prior action results.
+    pub(crate) expected_rendered_input: Option<String>,
+    /// The recorded result at the LLM/tool/message boundary, not a prebuilt
+    /// `ActionResult`. Exactly one of `output` and `error` is required.
+    pub(crate) output: Option<String>,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ActionComponentInput {
+    pub(crate) origin: ComponentInputOrigin,
+    pub(crate) available_actions: Vec<AvailableAction>,
+    pub(crate) selected_actions: Vec<ExecutableAction>,
+    pub(crate) action_context: ActionExecutionContext,
+    pub(crate) fixture_effects: Vec<ActionEffectFixture>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ActionComponentOutput {
+    pub(crate) action_results: Vec<ActionResult>,
+}
+
+/// Composes the Decision context from already captured values. Production
+/// cognition gathers those values from its capabilities, while an experiment
+/// supplies a captured snapshot. Neither path has a second composer.
+fn compose_cognition_decision_context(
+    snapshot: CognitionSnapshot,
+) -> Result<DecisionContext, String> {
+    validate_cognition_snapshot(&snapshot)?;
+    let context = [
+        format!(
+            "<recent_event_history>\n{}\n</recent_event_history>",
+            snapshot.recent_event_history
+        ),
+        snapshot.fixed_time_context.clone(),
+        format!("<latest_input>\n{}\n</latest_input>", snapshot.latest_input),
+        format!(
+            "<symbolized_input>\n{}\n</symbolized_input>",
+            snapshot.symbolized_input
+        ),
+        format!(
+            "<concept_candidates source=\"{}\">\n{}\n</concept_candidates>",
+            snapshot.concept_candidate_source,
+            format_list_or_none(&snapshot.concept_candidates)
+        ),
+        format!(
+            "<active_concepts_and_arousal>\n{}\n</active_concepts_and_arousal>",
+            snapshot.active_concepts_and_arousal
+        ),
+        format!(
+            "<recalled_history>\n{}\n</recalled_history>",
+            snapshot.recalled_history
+        ),
+        format!(
+            "<deliberation_contributors>\n{}\n</deliberation_contributors>",
+            format_list_or_none(&snapshot.deliberation_contributors)
+        ),
+    ]
+    .join("\n\n");
+    Ok(DecisionContext {
+        context,
+        available_actions: snapshot.available_actions,
+        deliberation_contributors: snapshot.deliberation_contributors,
+        action_context: ActionExecutionContext {
+            recent_event_history: snapshot.recent_event_history,
+            recalled_history: snapshot.recalled_history,
+            latest_input: snapshot.latest_input,
+        },
+    })
+}
+
+/// Runs standalone cognition only from a caller-provided snapshot. It has no
+/// graph, recall, clock, event, action-executor, or provider capability.
+pub(crate) fn execute_isolated_cognition_experiment(
+    input: CognitionComponentInput,
+) -> Result<CognitionComponentOutput, String> {
+    Ok(CognitionComponentOutput {
+        context: compose_cognition_decision_context(input.snapshot)?,
+    })
+}
+
+/// Runs selected actions through the same `ActionExecutionService` dispatch as
+/// runtime. Fixtures replace only external LLM/tool/message effects.
+pub(crate) async fn execute_isolated_action_experiment(
+    input: ActionComponentInput,
+) -> Result<ActionComponentOutput, String> {
+    validate_action_effect_fixtures(
+        &input.available_actions,
+        &input.selected_actions,
+        &input.fixture_effects,
+    )?;
+    let service = ActionExecutionService::with_fixture_effects(input.fixture_effects);
+    let output = service
+        .execute(
+            &input.available_actions,
+            &input.selected_actions,
+            &input.action_context,
+            ThoughtProcessRunMode::DryRun,
+            None,
+            "isolated-action-experiment",
+        )
+        .await;
+    Ok(ActionComponentOutput {
+        action_results: output.action_results,
+    })
+}
+
+fn validate_action_effect_fixtures(
+    available_actions: &[AvailableAction],
+    selected_actions: &[ExecutableAction],
+    fixture_effects: &[ActionEffectFixture],
+) -> Result<(), String> {
+    let mut fixtures_by_index = HashMap::<usize, &ActionEffectFixture>::new();
+    for fixture in fixture_effects {
+        if fixtures_by_index
+            .insert(fixture.action_index, fixture)
+            .is_some()
+        {
+            return Err(format!(
+                "isolated action experiment has duplicate fixture action_index={}",
+                fixture.action_index
+            ));
+        }
+        if fixture.output.is_some() == fixture.error.is_some() {
+            return Err(format!(
+                "isolated action fixture must specify exactly one output or error: action_index={}",
+                fixture.action_index
+            ));
+        }
+    }
+    if fixtures_by_index.len() != selected_actions.len() {
+        return Err(format!(
+            "isolated action experiment requires one fixture per selected action: selected={} fixtures={}",
+            selected_actions.len(),
+            fixtures_by_index.len()
+        ));
+    }
+    for (index, selected) in selected_actions.iter().enumerate() {
+        if !available_actions
+            .iter()
+            .any(|available| available.name == selected.name)
+        {
+            return Err(format!(
+                "isolated action experiment selected unavailable action: {}",
+                selected.name
+            ));
+        }
+        let fixture = fixtures_by_index.get(&index).ok_or_else(|| {
+            format!("isolated action experiment missing fixture action_index={index}")
+        })?;
+        if fixture.action_name != selected.name {
+            return Err(format!(
+                "isolated action fixture does not match selected action_index={} selected={} fixture_action={}",
+                index, selected.name, fixture.action_name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_cognition_snapshot(snapshot: &CognitionSnapshot) -> Result<(), String> {
+    for (name, value) in [
+        ("fixed_time_context", &snapshot.fixed_time_context),
+        ("recent_event_history", &snapshot.recent_event_history),
+        ("latest_input", &snapshot.latest_input),
+        ("symbolized_input", &snapshot.symbolized_input),
+        (
+            "concept_candidate_source",
+            &snapshot.concept_candidate_source,
+        ),
+        (
+            "active_concepts_and_arousal",
+            &snapshot.active_concepts_and_arousal,
+        ),
+        ("recalled_history", &snapshot.recalled_history),
+    ] {
+        if value.trim().is_empty() {
+            return Err(format!("cognition snapshot {name} must not be empty"));
+        }
+    }
+    if snapshot.available_actions.is_empty() {
+        return Err("cognition snapshot available_actions must not be empty".to_string());
+    }
+    Ok(())
 }
 
 /// A paid-call limit is deliberately measured in adapter calls, not inferred
@@ -766,11 +993,24 @@ pub(crate) struct DecisionService {
 pub(crate) struct AppCognition {
     state: AppState,
     dry_run: bool,
+    embedding_scope: Option<Arc<dyn EmbeddingRequestScope>>,
 }
 
 impl AppCognition {
     pub(crate) fn new(state: AppState, dry_run: bool) -> Self {
-        Self { state, dry_run }
+        Self {
+            state,
+            dry_run,
+            embedding_scope: None,
+        }
+    }
+
+    pub(crate) fn with_embedding_scope(
+        mut self,
+        embedding_scope: Arc<dyn EmbeddingRequestScope>,
+    ) -> Self {
+        self.embedding_scope = Some(embedding_scope);
+        self
     }
 }
 
@@ -866,12 +1106,7 @@ impl CognitionComponent for AppCognition {
             history_started.elapsed().as_millis(),
             true,
         ));
-        let mut context_parts = Vec::<String>::new();
-        context_parts.push(format!(
-            "<recent_event_history>\n{}\n</recent_event_history>",
-            recent_event_history
-        ));
-        context_parts.push(format_time_context(&input.events));
+        let fixed_time_context = format_time_context(&input.events);
         if let Some(router_input) = latest_input.as_ref() {
             let symbolization_started = Instant::now();
             let symbolization =
@@ -894,6 +1129,7 @@ impl CognitionComponent for AppCognition {
                     concept_limit,
                     &self.state.config.router.multimodal_embedding,
                     self.state.services.activation_concept_graph.as_ref(),
+                    self.embedding_scope.as_deref(),
                 )
                 .await;
                 let retrieval_elapsed = retrieval_started.elapsed().as_millis();
@@ -965,62 +1201,35 @@ impl CognitionComponent for AppCognition {
                 recall_elapsed,
                 true,
             ));
-            context_parts.push(format!(
-                "<latest_input>\n{}\n</latest_input>",
-                input_text.trim()
-            ));
-            context_parts.push(format!(
-                "<symbolized_input>\n{}\n</symbolized_input>",
-                symbolization.text.trim()
-            ));
-            context_parts.push(format!(
-                "<concept_candidates source=\"{}\">\n{}\n</concept_candidates>",
-                retrieval.candidate_source,
-                format_list_or_none(&retrieval.candidate_concepts)
-            ));
-            context_parts.push(format!(
-                "<active_concepts_and_arousal>\n{}\n</active_concepts_and_arousal>",
-                activation.active_concepts_and_arousal
-            ));
-            context_parts.push(format!(
-                "<recalled_history>\n{}\n</recalled_history>",
-                recalled_history
-            ));
-            context_parts.push(format!(
-                "<deliberation_contributors>\n{}\n</deliberation_contributors>",
-                format_list_or_none(&deliberation_contributors)
-            ));
             return Ok(CognitionRunResult {
-                context: DecisionContext {
-                    context: context_parts.join("\n\n"),
-                    available_actions: default_available_actions(),
+                context: compose_cognition_decision_context(CognitionSnapshot {
+                    fixed_time_context,
+                    recent_event_history,
+                    latest_input: input_text.trim().to_string(),
+                    symbolized_input: symbolization.text.trim().to_string(),
+                    concept_candidate_source: retrieval.candidate_source,
+                    concept_candidates: retrieval.candidate_concepts,
+                    active_concepts_and_arousal: activation.active_concepts_and_arousal,
+                    recalled_history,
                     deliberation_contributors,
-                    action_context: ActionExecutionContext {
-                        recent_event_history,
-                        recalled_history,
-                        latest_input: input_text.trim().to_string(),
-                    },
-                },
+                    available_actions: default_available_actions(),
+                })?,
                 timings,
             });
-        } else {
-            context_parts.push("<latest_input>\nnone\n</latest_input>".to_string());
-            context_parts.push(
-                "<active_concepts_and_arousal>\nnone\n</active_concepts_and_arousal>".to_string(),
-            );
-            context_parts.push("<recalled_history>\nnone\n</recalled_history>".to_string());
         }
         Ok(CognitionRunResult {
-            context: DecisionContext {
-                context: context_parts.join("\n\n"),
-                available_actions: default_available_actions(),
+            context: compose_cognition_decision_context(CognitionSnapshot {
+                fixed_time_context,
+                recent_event_history,
+                latest_input: "none".to_string(),
+                symbolized_input: "none".to_string(),
+                concept_candidate_source: "none".to_string(),
+                concept_candidates: Vec::new(),
+                active_concepts_and_arousal: "none".to_string(),
+                recalled_history: "none".to_string(),
                 deliberation_contributors: Vec::new(),
-                action_context: ActionExecutionContext {
-                    recent_event_history,
-                    recalled_history: "none".to_string(),
-                    latest_input: "none".to_string(),
-                },
-            },
+                available_actions: default_available_actions(),
+            })?,
             timings,
         })
     }
@@ -1132,6 +1341,21 @@ pub(crate) async fn run_basic_thought_process_with_config_and_event_emitter(
     mode: ThoughtProcessRunMode,
     emit_event: Arc<dyn Fn(Event) + Send + Sync>,
 ) -> Result<ThoughtProcessResult, ThoughtProcessError> {
+    run_basic_thought_process_with_config_event_emitter_and_embedding_scope(
+        state, events, runtime, config, mode, emit_event, None,
+    )
+    .await
+}
+
+pub(crate) async fn run_basic_thought_process_with_config_event_emitter_and_embedding_scope(
+    state: &AppState,
+    events: Vec<Event>,
+    runtime: &ModuleRuntime,
+    config: &BasicThoughtProcessConfig,
+    mode: ThoughtProcessRunMode,
+    emit_event: Arc<dyn Fn(Event) + Send + Sync>,
+    embedding_scope: Option<Arc<dyn EmbeddingRequestScope>>,
+) -> Result<ThoughtProcessResult, ThoughtProcessError> {
     let execution_runtime = ModuleRuntime {
         model: config.model.clone(),
         temperature: config.temperature,
@@ -1177,11 +1401,13 @@ pub(crate) async fn run_basic_thought_process_with_config_and_event_emitter(
         &config.active_deliberation_modules,
         record_production_usage,
     );
+    let cognition = AppCognition::new(state.clone(), mode == ThoughtProcessRunMode::DryRun);
+    let cognition = match embedding_scope {
+        Some(scope) => cognition.with_embedding_scope(scope),
+        None => cognition,
+    };
     let service = ThoughtProcessService::new(
-        Arc::new(AppCognition::new(
-            state.clone(),
-            mode == ThoughtProcessRunMode::DryRun,
-        )),
+        Arc::new(cognition),
         contributors,
         decision,
         action_execution,
@@ -2622,6 +2848,7 @@ pub(crate) struct ActionExecutionService {
     executors: HashMap<String, Arc<dyn ActionExecutor>>,
     emit_event: Option<Arc<dyn Fn(Event) + Send + Sync>>,
     component_config: Option<ComponentExecutionConfig>,
+    fixture_effects: Option<Vec<ActionEffectFixture>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -2646,6 +2873,7 @@ impl ActionExecutionService {
             executors,
             emit_event: None,
             component_config: None,
+            fixture_effects: None,
         }
     }
 
@@ -2664,6 +2892,7 @@ impl ActionExecutionService {
             executors,
             emit_event: Some(emit_event),
             component_config: None,
+            fixture_effects: None,
         }
     }
 
@@ -2751,6 +2980,19 @@ impl ActionExecutionService {
             executors,
             emit_event: Some(emit_event),
             component_config: Some(runtime_component_config(runtime)),
+            fixture_effects: None,
+        }
+    }
+
+    /// Creates an execution service that retains runtime dispatch semantics
+    /// while replacing each external action effect with an explicit fixture.
+    /// It deliberately has no executor or event-emission capability.
+    pub(crate) fn with_fixture_effects(fixture_effects: Vec<ActionEffectFixture>) -> Self {
+        Self {
+            executors: HashMap::new(),
+            emit_event: None,
+            component_config: None,
+            fixture_effects: Some(fixture_effects),
         }
     }
 
@@ -2766,7 +3008,7 @@ impl ActionExecutionService {
         let mut results = Vec::with_capacity(selected_actions.len());
         let mut timings = Vec::<ComponentTiming>::new();
         let mut llm_usages = Vec::<ComponentLlmUsage>::new();
-        for action in selected_actions {
+        for (action_index, action) in selected_actions.iter().enumerate() {
             let component_key = format!("action_execution:{}", action.name);
             if !available_actions
                 .iter()
@@ -2810,44 +3052,49 @@ impl ActionExecutionService {
                 results.push(result);
                 continue;
             }
-            let Some(executor) = self.executors.get(&action.name) else {
-                let error = format!("missing executor for action: {}", action.name);
-                println!(
-                    "THOUGHT_ACTION stage=resolve name={} ok=false error={}",
-                    action.name, error
-                );
-                let result = ActionResult {
-                    name: action.name.clone(),
-                    ok: false,
-                    output: String::new(),
-                    error: Some(error.clone()),
-                };
-                if mode == ThoughtProcessRunMode::Commit {
-                    self.emit_action_result(&result);
-                }
-                timings.push(component_timing(&component_key, 0, false));
-                if let Some(emit_event) = emit_component_event {
-                    emit_component_observation(
-                        emit_event,
-                        run_id,
-                        ComponentObservation {
-                            component: component_key.as_str(),
-                            input: Some(json!({
-                                "action": _trace_payload(action),
-                                "action_context": _trace_payload(action_context),
-                            })),
-                            rendered_prompt: None,
-                            configuration: self.component_config.clone(),
-                            output: None,
-                            elapsed_ms: 0,
-                            metrics: None,
-                            usage: None,
-                            error: Some(error.clone()),
-                        },
+            let executor = if self.fixture_effects.is_some() {
+                None
+            } else {
+                let Some(executor) = self.executors.get(&action.name) else {
+                    let error = format!("missing executor for action: {}", action.name);
+                    println!(
+                        "THOUGHT_ACTION stage=resolve name={} ok=false error={}",
+                        action.name, error
                     );
-                }
-                results.push(result);
-                continue;
+                    let result = ActionResult {
+                        name: action.name.clone(),
+                        ok: false,
+                        output: String::new(),
+                        error: Some(error.clone()),
+                    };
+                    if mode == ThoughtProcessRunMode::Commit {
+                        self.emit_action_result(&result);
+                    }
+                    timings.push(component_timing(&component_key, 0, false));
+                    if let Some(emit_event) = emit_component_event {
+                        emit_component_observation(
+                            emit_event,
+                            run_id,
+                            ComponentObservation {
+                                component: component_key.as_str(),
+                                input: Some(json!({
+                                    "action": _trace_payload(action),
+                                    "action_context": _trace_payload(action_context),
+                                })),
+                                rendered_prompt: None,
+                                configuration: self.component_config.clone(),
+                                output: None,
+                                elapsed_ms: 0,
+                                metrics: None,
+                                usage: None,
+                                error: Some(error.clone()),
+                            },
+                        );
+                    }
+                    results.push(result);
+                    continue;
+                };
+                Some(executor)
             };
             println!(
                 "THOUGHT_ACTION stage=execute name={} payload_len={} mode={:?}",
@@ -2897,9 +3144,14 @@ impl ActionExecutionService {
                     }
                 };
             let started = Instant::now();
-            let execution = match mode {
-                ThoughtProcessRunMode::DryRun => executor.inspect(&executor_input).await,
-                ThoughtProcessRunMode::Commit => executor.commit(&executor_input).await,
+            let execution = if self.fixture_effects.is_some() {
+                self.execute_fixture_effect(action_index, action, &executor_input)
+            } else {
+                let executor = executor.expect("runtime action execution requires an executor");
+                match mode {
+                    ThoughtProcessRunMode::DryRun => executor.inspect(&executor_input).await,
+                    ThoughtProcessRunMode::Commit => executor.commit(&executor_input).await,
+                }
             };
             let elapsed_ms = started.elapsed().as_millis();
             match execution {
@@ -2980,6 +3232,62 @@ impl ActionExecutionService {
             timings,
             llm_usages,
         }
+    }
+
+    fn execute_fixture_effect(
+        &self,
+        action_index: usize,
+        action: &ExecutableAction,
+        rendered_input: &str,
+    ) -> Result<ActionExecutorOutput, ActionExecutionError> {
+        let fixture = self
+            .fixture_effects
+            .as_ref()
+            .and_then(|effects| {
+                effects
+                    .iter()
+                    .find(|effect| effect.action_index == action_index)
+            })
+            .ok_or_else(|| ActionExecutionError {
+                message: format!(
+                    "isolated action experiment missing fixture action_index={action_index}"
+                ),
+            })?;
+        if fixture.action_name != action.name {
+            return Err(ActionExecutionError {
+                message: format!(
+                    "isolated action fixture does not match selected action_index={} selected={} fixture_action={}",
+                    action_index, action.name, fixture.action_name
+                ),
+            });
+        }
+        if let Some(expected) = &fixture.expected_rendered_input {
+            if !rendered_input.contains(expected) {
+                return Err(ActionExecutionError {
+                    message: format!(
+                        "isolated action fixture input assertion failed: action_index={} expected_fragment={}",
+                        action_index, expected
+                    ),
+                });
+            }
+        }
+        if let Some(error) = &fixture.error {
+            return Err(ActionExecutionError {
+                message: error.clone(),
+            });
+        }
+        fixture
+            .output
+            .clone()
+            .map(|output| ActionExecutorOutput {
+                output,
+                llm_usage: None,
+            })
+            .ok_or_else(|| ActionExecutionError {
+                message: format!(
+                    "isolated action fixture missing output action_index={action_index}"
+                ),
+            })
     }
 
     fn emit_action_result(&self, result: &ActionResult) {
@@ -3290,6 +3598,146 @@ mod tests {
     fn dry_run_disables_production_usage_accounting() {
         assert!(!records_production_usage(ThoughtProcessRunMode::DryRun));
         assert!(records_production_usage(ThoughtProcessRunMode::Commit));
+    }
+
+    fn isolated_cognition_snapshot() -> CognitionSnapshot {
+        CognitionSnapshot {
+            fixed_time_context: "<time_context>\ncurrent_time=2026-09-12 10:00:00\n</time_context>"
+                .to_string(),
+            recent_event_history: "2026-09-12 | user | hello".to_string(),
+            latest_input: "hello".to_string(),
+            symbolized_input: "a greeting".to_string(),
+            concept_candidate_source: "captured".to_string(),
+            concept_candidates: vec!["greeting".to_string()],
+            active_concepts_and_arousal: "greeting: 0.7".to_string(),
+            recalled_history: "none".to_string(),
+            deliberation_contributors: vec!["curiosity".to_string()],
+            available_actions: default_available_actions(),
+        }
+    }
+
+    #[test]
+    fn isolated_cognition_uses_only_the_explicit_snapshot() {
+        let input = CognitionComponentInput {
+            origin: ComponentInputOrigin::Captured {
+                source_event_ids: vec!["event-1".to_string()],
+            },
+            snapshot: isolated_cognition_snapshot(),
+        };
+
+        let output = execute_isolated_cognition_experiment(input)
+            .expect("complete snapshot must run without production capabilities");
+
+        assert!(output
+            .context
+            .context
+            .contains("<time_context>\ncurrent_time=2026-09-12 10:00:00"));
+        assert!(output
+            .context
+            .context
+            .contains("<symbolized_input>\na greeting"));
+        assert_eq!(output.context.action_context.latest_input, "hello");
+        assert_eq!(output.context.deliberation_contributors, vec!["curiosity"]);
+    }
+
+    #[test]
+    fn isolated_cognition_and_runtime_composition_share_one_context_composer() {
+        let snapshot = isolated_cognition_snapshot();
+        let runtime_composed = compose_cognition_decision_context(snapshot.clone())
+            .expect("runtime snapshot composition must be valid");
+        let experiment_composed = execute_isolated_cognition_experiment(CognitionComponentInput {
+            origin: ComponentInputOrigin::Synthetic {
+                description: "captured runtime-shaped cognition inputs".to_string(),
+            },
+            snapshot,
+        })
+        .expect("experiment must call the shared context composer");
+
+        assert_eq!(experiment_composed.context, runtime_composed);
+    }
+
+    #[test]
+    fn isolated_cognition_rejects_missing_fixed_snapshot_data() {
+        let mut snapshot = isolated_cognition_snapshot();
+        snapshot.fixed_time_context.clear();
+
+        let error = execute_isolated_cognition_experiment(CognitionComponentInput {
+            origin: ComponentInputOrigin::Synthetic {
+                description: "missing clock fixture".to_string(),
+            },
+            snapshot,
+        })
+        .expect_err("missing fixed-time snapshot must fail");
+
+        assert_eq!(
+            error,
+            "cognition snapshot fixed_time_context must not be empty"
+        );
+    }
+
+    #[tokio::test]
+    async fn isolated_action_uses_shared_dispatch_and_prior_result_sequencing() {
+        let selected = vec![
+            perform_task_action("inspect captured state"),
+            perform_task_action("summarize captured state"),
+        ];
+        let input = ActionComponentInput {
+            origin: ComponentInputOrigin::Edited {
+                source_record_id: "action-record-1".to_string(),
+                description: "fixture-only action experiment".to_string(),
+            },
+            available_actions: default_available_actions(),
+            selected_actions: selected,
+            action_context: action_execution_context(),
+            fixture_effects: vec![
+                ActionEffectFixture {
+                    action_index: 0,
+                    action_name: "perform_task".to_string(),
+                    expected_rendered_input: None,
+                    output: Some("first fixture result".to_string()),
+                    error: None,
+                },
+                ActionEffectFixture {
+                    action_index: 1,
+                    action_name: "perform_task".to_string(),
+                    expected_rendered_input: Some("first fixture result".to_string()),
+                    output: Some("second fixture result".to_string()),
+                    error: None,
+                },
+            ],
+        };
+
+        let output = execute_isolated_action_experiment(input)
+            .await
+            .expect("matching fixture must run without an executor");
+
+        assert_eq!(output.action_results.len(), 2);
+        assert_eq!(output.action_results[0].output, "first fixture result");
+        assert_eq!(output.action_results[1].output, "second fixture result");
+    }
+
+    #[tokio::test]
+    async fn isolated_action_rejects_missing_fixture_without_fallback() {
+        let error = execute_isolated_action_experiment(ActionComponentInput {
+            origin: ComponentInputOrigin::Synthetic {
+                description: "missing fixture".to_string(),
+            },
+            available_actions: default_available_actions(),
+            selected_actions: vec![ExecutableAction {
+                name: "user_reply".to_string(),
+                payload: ExecutableActionPayload::UserReply(FocusPragmaticIntent {
+                    operation: FocusOperation::Add,
+                    motive: PragmaticMotive::Play,
+                    target: "greeting".to_string(),
+                }),
+            }],
+            action_context: action_execution_context(),
+            fixture_effects: Vec::new(),
+        })
+        .await
+        .expect_err("a missing fixture must not invoke a real executor");
+
+        assert!(error.contains("requires one fixture per selected action"));
     }
 
     struct StaticLlm {

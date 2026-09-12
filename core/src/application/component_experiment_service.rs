@@ -725,6 +725,12 @@ where
     for call in &execution.calls {
         for provider_call in &call.provider_calls {
             let usage = provider_call.usage.as_ref();
+            let elapsed_ms = i64::try_from(provider_call.elapsed_ms).map_err(|_| {
+                format!(
+                    "component experiment provider elapsed time exceeds signed 64-bit range: component_call_id={} provider_ordinal={} elapsed_ms={}",
+                    persisted.component_call_id, provider_call.ordinal, provider_call.elapsed_ms
+                )
+            })?;
             persistence
                 .record_call_usage(CallUsageRecord {
                     call_id: format!(
@@ -741,6 +747,8 @@ where
                     total_tokens: usage.and_then(|value| value.total_tokens),
                     reasoning_tokens: usage.and_then(|value| value.reasoning_tokens),
                     cached_input_tokens: usage.and_then(|value| value.cached_input_tokens),
+                    elapsed_ms: Some(elapsed_ms),
+                    error: provider_call.error.clone(),
                     created_at_ms: finished_at_ms,
                 })
                 .await?;

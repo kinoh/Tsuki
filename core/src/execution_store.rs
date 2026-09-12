@@ -398,6 +398,8 @@ pub(crate) struct CallUsageRecord {
     pub total_tokens: Option<i64>,
     pub reasoning_tokens: Option<i64>,
     pub cached_input_tokens: Option<i64>,
+    pub elapsed_ms: Option<i64>,
+    pub error: Option<String>,
     pub created_at_ms: i64,
 }
 
@@ -1832,6 +1834,8 @@ mod tests {
             total_tokens: None,
             reasoning_tokens: None,
             cached_input_tokens: None,
+            elapsed_ms: Some(9),
+            error: Some("fixture provider failure".to_string()),
             created_at_ms: 2,
         };
         let embedding = CallUsageRecord {
@@ -1846,8 +1850,23 @@ mod tests {
             total_tokens: Some(12),
             reasoning_tokens: None,
             cached_input_tokens: None,
+            elapsed_ms: None,
+            error: None,
             created_at_ms: 3,
         };
+        for invalid in [
+            CallUsageRecord {
+                elapsed_ms: Some(-1),
+                ..unknown_llm.clone()
+            },
+            CallUsageRecord {
+                error: Some("  ".to_string()),
+                ..unknown_llm.clone()
+            },
+        ] {
+            let error = test_db.store.record_call_usage(invalid).await.unwrap_err();
+            assert!(error.to_string().contains("provider-call"));
+        }
         test_db
             .store
             .record_call_usage(unknown_llm.clone())
@@ -1863,6 +1882,10 @@ mod tests {
         assert_eq!(usage, vec![unknown_llm, embedding]);
         assert_eq!(usage[0].input_tokens, None);
         assert_ne!(usage[0].input_tokens, Some(0));
+        assert_eq!(usage[0].elapsed_ms, Some(9));
+        assert_eq!(usage[0].error.as_deref(), Some("fixture provider failure"));
+        assert_eq!(usage[1].elapsed_ms, None);
+        assert_eq!(usage[1].error, None);
     }
 
     #[tokio::test]

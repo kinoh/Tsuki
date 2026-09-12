@@ -1,6 +1,6 @@
 # Event Execution Workbench Status
 
-Updated: 2026-09-12T19:21:00+09:00
+Updated: 2026-09-12T19:24:00+09:00
 State: main Astra leads directly after Sol retirement. Component work continues under Terra; disjoint Web UI and contract/example work is reassigned to Terra and Luna. Main owns backend integration and serialized verification/commits. Prior uncommitted work is preserved.
 Owner: main user-facing Astra session in Herdr `w4:p2`.
 Brief: [brief.md](brief.md).
@@ -105,6 +105,9 @@ Known defects and next integration actions for main Astra:
 - Reorganization committed as `f2b6e4c`. Main integration checkpoint with released component changes: `cargo test --offline --bin tsuki-core-rust --no-fail-fast` passed 169/169 using established `/tmp` Cargo roots. Subsequently main removed all three legacy full/component/dry-run-commit routes and their implementation/DTOs, made event-history preview structurally read-only, and added two passing DTO regression tests (`cargo test --offline --bin tsuki-core-rust debug_api::tests`). UI and API owners were notified of exact contracts. No main test command remains pending.
 - Main backend handoff for serialization: required claim-lease config/AppState wiring, startup recovery and durable drainer, persisted Decision/contributor HTTP endpoints, projection inspect/retry endpoints, unknown-disposition wake, and complete removal of legacy side-effecting experiment paths. Post-removal `cargo test --offline --bin tsuki-core-rust server_app::tests` passed 12/12; both changed server/DTO files pass scoped rustfmt and diff checks. The removed legacy commit tests were replaced by read-only-preview boundary tests, not counted as additional total coverage.
 - Delivery inspection: `docker/core/Dockerfile` merges `core/config.toml` and `core/config.prod.toml` into `/tmp/config.toml` and copies that into the runtime image, so the required non-secret execution configuration follows the existing image build path; no new environment variable/secret is introduced. Luna owns the remaining doc/API reconciliation and repeatable contract/CLI evidence.
+- Backend integration serialized as `adf882d`. Graph-scope correction is accepted: one required explicit-scope trait method, no default compatibility wrapper; worker checks retrieval 7/7 and activation 7/7 passed. All related component/embedding files are released to main.
+- Main removed the predecessor's additive migration for the execution usage table introduced by this same unreleased task: no compatibility exception was authorized. Current-schema tests instead verify nullable timing/error roundtrip and rejection of negative elapsed time/blank errors. Combined `env CARGO_HOME=/tmp/tsuki-event-workbench-cargo-home CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target cargo test --offline --manifest-path core/Cargo.toml --no-fail-fast` passed, including all binaries/examples compiled and 168/168 main tests. A subsequent small lock-poison handling correction explicitly preserves completion uncertainty; focused execution-service verification precedes serialization.
+- Next Terra assignment is [runtime-driver-lifecycle](work/runtime-driver-lifecycle.md), limited to the lifecycle service and minimal execution-service integration. Dispatch only after main commits the released component/accounting paths. Main retains standalone component API/CLI assembly; Web/API workers retain their disjoint files.
 
 ## Work Items
 

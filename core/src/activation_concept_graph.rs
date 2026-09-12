@@ -15,7 +15,8 @@ use crate::conversation_recall_store::{
 };
 use crate::input_ingress::RouterInput;
 use crate::multimodal_embedding::{
-    EmbeddingTaskType, GeminiMultimodalEmbeddingClient, GeminiMultimodalEmbeddingConfig,
+    EmbeddingRequestScope, EmbeddingTaskType, GeminiMultimodalEmbeddingClient,
+    GeminiMultimodalEmbeddingConfig,
 };
 
 const DEFAULT_VALENCE: f64 = 0.0;
@@ -45,6 +46,7 @@ pub(crate) trait ConceptGraphActivationReader: Send + Sync {
         &self,
         input: &RouterInput,
         limit: usize,
+        embedding_scope: Option<&dyn EmbeddingRequestScope>,
     ) -> Result<Vec<String>, String>;
     async fn active_nodes(&self, limit: usize) -> Result<Vec<ActiveGraphNode>, String>;
     async fn concept_activation(&self, concepts: &[String])
@@ -832,11 +834,20 @@ impl ActivationConceptGraphStore {
         &self,
         input: &RouterInput,
         limit: usize,
+        embedding_scope: Option<&dyn EmbeddingRequestScope>,
     ) -> Result<Vec<VectorCandidate>, String> {
         let Some(multimodal) = &self.multimodal_embedding else {
             return Ok(Vec::new());
         };
-        let query_embedding = multimodal.client.embed_router_input(input).await?;
+        let query_embedding = match embedding_scope {
+            Some(scope) => {
+                multimodal
+                    .client
+                    .embed_router_input_with_scope(input, scope)
+                    .await?
+            }
+            None => multimodal.client.embed_router_input(input).await?,
+        };
         if query_embedding.is_empty() {
             return Ok(Vec::new());
         }
@@ -1565,11 +1576,12 @@ impl ConceptGraphActivationReader for ActivationConceptGraphStore {
         &self,
         input: &RouterInput,
         limit: usize,
+        embedding_scope: Option<&dyn EmbeddingRequestScope>,
     ) -> Result<Vec<String>, String> {
         let limit = Self::clamp_limit(limit, 50, 200);
         let now = self.now_ms();
         let candidates = self
-            .vector_search_candidates_multimodal(input, limit)
+            .vector_search_candidates_multimodal(input, limit, embedding_scope)
             .await?;
         self.rank_concept_candidates(candidates, limit, now).await
     }

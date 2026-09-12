@@ -3,6 +3,7 @@ use reqwest::Client;
 use serde::Deserialize;
 use serde::Serialize;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::input_ingress::{MediaAttachment, RouterInput};
 use crate::provider_request_budget::ProviderRequestBudget;
@@ -42,6 +43,43 @@ struct ReqwestGeminiEmbeddingTransport {
 pub(crate) enum EmbeddingTaskType {
     RetrievalQuery,
     RetrievalDocument,
+}
+
+/// A request-scoped capability supplied by execution orchestration. The
+/// implementation owns the paid-request reservation and durable observation
+/// boundary; Gemini never infers an execution identity from process state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmbeddingRequestReservation {
+    pub(crate) call_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct EmbeddingProviderObservation {
+    pub(crate) call_id: String,
+    pub(crate) model: String,
+    pub(crate) elapsed_ms: u128,
+    pub(crate) provider_response_id: Option<String>,
+    pub(crate) input_tokens: Option<i64>,
+    pub(crate) output_tokens: Option<i64>,
+    pub(crate) total_tokens: Option<i64>,
+    pub(crate) error: Option<String>,
+}
+
+#[async_trait]
+pub(crate) trait EmbeddingRequestScope: Send + Sync {
+    /// Reserves the request immediately before transport. An implementation
+    /// must durably record a refusal before returning `Err`.
+    async fn reserve_before_transport(
+        &self,
+        model: &str,
+    ) -> Result<EmbeddingRequestReservation, String>;
+
+    /// Durably records exactly one success or transport-failure observation
+    /// for a reservation. Unknown provider usage stays `None`.
+    async fn record_observation(
+        &self,
+        observation: EmbeddingProviderObservation,
+    ) -> Result<(), String>;
 }
 
 impl EmbeddingTaskType {
@@ -111,7 +149,7 @@ impl GeminiMultimodalEmbeddingClient {
         let parts = vec![GeminiPart::Text {
             text: trimmed.to_string(),
         }];
-        self.embed_parts(parts, task_type).await
+        self.embed_parts(parts, task_type, None).await
     }
 
     pub(crate) async fn embed_router_input(&self, input: &RouterInput) -> Result<Vec<f64>, String> {
@@ -126,7 +164,27 @@ impl GeminiMultimodalEmbeddingClient {
         if parts.is_empty() {
             return Ok(Vec::new());
         }
-        self.embed_parts(parts, EmbeddingTaskType::RetrievalQuery)
+        self.embed_parts(parts, EmbeddingTaskType::RetrievalQuery, None)
+            .await
+    }
+
+    pub(crate) async fn embed_router_input_with_scope(
+        &self,
+        input: &RouterInput,
+        scope: &dyn EmbeddingRequestScope,
+    ) -> Result<Vec<f64>, String> {
+        let mut parts = Vec::<GeminiPart>::new();
+        if !input.trimmed_text().is_empty() {
+            parts.push(GeminiPart::Text {
+                text: input.trimmed_text().to_string(),
+            });
+        }
+        parts.extend(input.images.iter().cloned().map(Into::into));
+        parts.extend(input.audio.iter().cloned().map(Into::into));
+        if parts.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.embed_parts(parts, EmbeddingTaskType::RetrievalQuery, Some(scope))
             .await
     }
 
@@ -134,6 +192,7 @@ impl GeminiMultimodalEmbeddingClient {
         &self,
         parts: Vec<GeminiPart>,
         task_type: EmbeddingTaskType,
+        scope: Option<&dyn EmbeddingRequestScope>,
     ) -> Result<Vec<f64>, String> {
         let url = format!(
             "{}/models/{}:embedContent?key={}",
@@ -147,6 +206,30 @@ impl GeminiMultimodalEmbeddingClient {
             task_type: task_type.as_str().to_string(),
             output_dimensionality: self.output_dimensionality,
         };
+        if let Some(scope) = scope {
+            let reservation = scope.reserve_before_transport(&self.model).await?;
+            let started = Instant::now();
+            let result = self.transport.embed(&url, &request).await;
+            let observation = EmbeddingProviderObservation {
+                call_id: reservation.call_id,
+                model: self.model.clone(),
+                elapsed_ms: started.elapsed().as_millis(),
+                provider_response_id: None,
+                input_tokens: None,
+                output_tokens: None,
+                total_tokens: None,
+                error: result.as_ref().err().cloned(),
+            };
+            scope
+                .record_observation(observation)
+                .await
+                .map_err(|error| {
+                    format!(
+                        "gemini embedding observation persistence failed after transport: {error}"
+                    )
+                })?;
+            return result;
+        }
         if let Some(provider_request_budget) = &self.provider_request_budget {
             provider_request_budget.reserve().map_err(|exhausted| {
                 format!(
@@ -282,6 +365,7 @@ mod tests {
     use async_openai::types::responses::InputParam;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
 
     struct StubGeminiTransport {
         calls: AtomicUsize,
@@ -301,6 +385,93 @@ mod tests {
 
     struct StubResponseApiTransport {
         calls: AtomicUsize,
+    }
+
+    struct FailingGeminiTransport {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl GeminiEmbeddingTransport for FailingGeminiTransport {
+        async fn embed(
+            &self,
+            _url: &str,
+            _request: &GeminiEmbedContentRequest,
+        ) -> Result<Vec<f64>, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err("fixture embedding transport failure".to_string())
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingEmbeddingScope {
+        next_call: AtomicUsize,
+        observations: Mutex<Vec<EmbeddingProviderObservation>>,
+        fail_recording: bool,
+    }
+
+    #[async_trait]
+    impl EmbeddingRequestScope for RecordingEmbeddingScope {
+        async fn reserve_before_transport(
+            &self,
+            _model: &str,
+        ) -> Result<EmbeddingRequestReservation, String> {
+            let ordinal = self.next_call.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(EmbeddingRequestReservation {
+                call_id: format!("embedding-call-{ordinal}"),
+            })
+        }
+
+        async fn record_observation(
+            &self,
+            observation: EmbeddingProviderObservation,
+        ) -> Result<(), String> {
+            self.observations
+                .lock()
+                .expect("observations lock")
+                .push(observation);
+            if self.fail_recording {
+                Err("fixture durable observation failure".to_string())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct RefusingEmbeddingScope {
+        observations: Mutex<Vec<EmbeddingProviderObservation>>,
+    }
+
+    #[async_trait]
+    impl EmbeddingRequestScope for RefusingEmbeddingScope {
+        async fn reserve_before_transport(
+            &self,
+            model: &str,
+        ) -> Result<EmbeddingRequestReservation, String> {
+            self.observations.lock().expect("observations lock").push(
+                EmbeddingProviderObservation {
+                    call_id: "embedding-refused".to_string(),
+                    model: model.to_string(),
+                    elapsed_ms: 0,
+                    provider_response_id: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    total_tokens: None,
+                    error: Some(
+                        "gemini embed provider request budget refused before transport".to_string(),
+                    ),
+                },
+            );
+            Err("gemini embed provider request budget refused before transport".to_string())
+        }
+
+        async fn record_observation(
+            &self,
+            _observation: EmbeddingProviderObservation,
+        ) -> Result<(), String> {
+            Err("refused request has no transport observation".to_string())
+        }
     }
 
     #[async_trait]
@@ -405,6 +576,110 @@ mod tests {
                 consumed: 1,
                 remaining: 0,
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_embedding_records_success_with_unknown_usage() {
+        let transport = Arc::new(StubGeminiTransport {
+            calls: AtomicUsize::new(0),
+        });
+        let client = GeminiMultimodalEmbeddingClient::with_transport_and_budget(
+            transport.clone(),
+            ProviderRequestBudget::new(ProviderRequestBudgetDeclaration::paid_provider_requests(1)),
+        );
+        let scope = RecordingEmbeddingScope::default();
+
+        let embedding = client
+            .embed_router_input_with_scope(&RouterInput::from_text("user", "moon"), &scope)
+            .await
+            .expect("scoped transport must succeed");
+
+        assert_eq!(embedding, vec![0.25, 0.75]);
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
+        let observations = scope.observations.lock().expect("observations lock");
+        assert_eq!(observations.len(), 1);
+        assert_eq!(observations[0].call_id, "embedding-call-1");
+        assert!(observations[0].error.is_none());
+        assert!(observations[0].input_tokens.is_none());
+        assert!(observations[0].provider_response_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn scoped_embedding_records_transport_failure() {
+        let transport = Arc::new(FailingGeminiTransport {
+            calls: AtomicUsize::new(0),
+        });
+        let client = GeminiMultimodalEmbeddingClient::with_transport_and_budget(
+            transport.clone(),
+            ProviderRequestBudget::new(ProviderRequestBudgetDeclaration::paid_provider_requests(1)),
+        );
+        let scope = RecordingEmbeddingScope::default();
+
+        let error = client
+            .embed_router_input_with_scope(&RouterInput::from_text("user", "moon"), &scope)
+            .await
+            .expect_err("transport failure must be returned");
+
+        assert_eq!(error, "fixture embedding transport failure");
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
+        let observations = scope.observations.lock().expect("observations lock");
+        assert_eq!(observations.len(), 1);
+        assert_eq!(
+            observations[0].error.as_deref(),
+            Some("fixture embedding transport failure")
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_embedding_budget_refusal_records_before_transport() {
+        let transport = Arc::new(StubGeminiTransport {
+            calls: AtomicUsize::new(0),
+        });
+        let client = GeminiMultimodalEmbeddingClient::with_transport_and_budget(
+            transport.clone(),
+            ProviderRequestBudget::new(ProviderRequestBudgetDeclaration::paid_provider_requests(1)),
+        );
+        let scope = RefusingEmbeddingScope::default();
+
+        let error = client
+            .embed_router_input_with_scope(&RouterInput::from_text("user", "moon"), &scope)
+            .await
+            .expect_err("scope must refuse before transport");
+
+        assert!(error.contains("before transport"));
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            scope.observations.lock().expect("observations lock").len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_embedding_observation_persistence_failure_is_explicit_after_transport() {
+        let transport = Arc::new(StubGeminiTransport {
+            calls: AtomicUsize::new(0),
+        });
+        let client = GeminiMultimodalEmbeddingClient::with_transport_and_budget(
+            transport.clone(),
+            ProviderRequestBudget::new(ProviderRequestBudgetDeclaration::paid_provider_requests(1)),
+        );
+        let scope = RecordingEmbeddingScope {
+            next_call: AtomicUsize::new(0),
+            observations: Mutex::new(Vec::new()),
+            fail_recording: true,
+        };
+
+        let error = client
+            .embed_router_input_with_scope(&RouterInput::from_text("user", "moon"), &scope)
+            .await
+            .expect_err("durable observation failure must not look successful");
+
+        assert!(error.contains("observation persistence failed after transport"));
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            scope.observations.lock().expect("observations lock").len(),
+            1
         );
     }
 }

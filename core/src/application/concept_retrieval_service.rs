@@ -4,6 +4,7 @@ use std::time::Instant;
 use crate::activation_concept_graph::ConceptGraphActivationReader;
 use crate::config::RouterMultimodalEmbeddingConfig;
 use crate::input_ingress::RouterInput;
+use crate::multimodal_embedding::EmbeddingRequestScope;
 
 pub(crate) struct ConceptRetrievalResult {
     pub(crate) candidate_concepts: Vec<String>,
@@ -32,6 +33,7 @@ pub(crate) async fn retrieve_concepts(
     limit: usize,
     multimodal_config: &RouterMultimodalEmbeddingConfig,
     graph: &dyn ConceptGraphActivationReader,
+    embedding_scope: Option<&dyn EmbeddingRequestScope>,
 ) -> ConceptRetrievalResult {
     let mut timings = Vec::<ConceptRetrievalTiming>::new();
     let query_text = query_text.trim();
@@ -66,7 +68,9 @@ pub(crate) async fn retrieve_concepts(
     let mut errors = Vec::<String>::new();
     let multimodal_candidate_concepts = if requested_multimodal {
         let multimodal_started = Instant::now();
-        let result = graph.concept_search_multimodal(input, limit).await;
+        let result = graph
+            .concept_search_multimodal(input, limit, embedding_scope)
+            .await;
         let ok = result.is_ok();
         timings.push(concept_retrieval_timing(
             "concept_retrieval:multimodal_search",
@@ -147,13 +151,81 @@ fn merge_unique(primary: &[String], secondary: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::activation_concept_graph::{ActiveGraphNode, VisibleSkill};
+    use crate::multimodal_embedding::{
+        EmbeddingProviderObservation, EmbeddingRequestReservation, EmbeddingRequestScope,
+    };
 
     struct MockGraph {
         text_results: Vec<String>,
         multimodal_results: Result<Vec<String>, String>,
+    }
+
+    struct ScopeRecordingGraph {
+        scoped_calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl ConceptGraphActivationReader for ScopeRecordingGraph {
+        async fn concept_search(
+            &self,
+            _input_text: &str,
+            _limit: usize,
+        ) -> Result<Vec<String>, String> {
+            Ok(vec!["text-candidate".to_string()])
+        }
+
+        async fn concept_search_multimodal(
+            &self,
+            _input: &RouterInput,
+            _limit: usize,
+            embedding_scope: Option<&dyn EmbeddingRequestScope>,
+        ) -> Result<Vec<String>, String> {
+            assert!(embedding_scope.is_some());
+            self.scoped_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(vec!["scoped-candidate".to_string()])
+        }
+
+        async fn active_nodes(&self, _limit: usize) -> Result<Vec<ActiveGraphNode>, String> {
+            Ok(Vec::new())
+        }
+
+        async fn concept_activation(
+            &self,
+            _concepts: &[String],
+        ) -> Result<HashMap<String, f64>, String> {
+            Ok(HashMap::new())
+        }
+
+        async fn visible_skills(
+            &self,
+            _threshold: f64,
+            _limit: usize,
+        ) -> Result<Vec<VisibleSkill>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct MarkerEmbeddingScope;
+
+    #[async_trait::async_trait]
+    impl EmbeddingRequestScope for MarkerEmbeddingScope {
+        async fn reserve_before_transport(
+            &self,
+            _model: &str,
+        ) -> Result<EmbeddingRequestReservation, String> {
+            Err("graph fixture must not issue embedding transport".to_string())
+        }
+
+        async fn record_observation(
+            &self,
+            _observation: EmbeddingProviderObservation,
+        ) -> Result<(), String> {
+            Err("graph fixture must not record embedding observation".to_string())
+        }
     }
 
     #[async_trait::async_trait]
@@ -170,6 +242,7 @@ mod tests {
             &self,
             _input: &RouterInput,
             _limit: usize,
+            _embedding_scope: Option<&dyn EmbeddingRequestScope>,
         ) -> Result<Vec<String>, String> {
             self.multimodal_results.clone()
         }
@@ -208,7 +281,7 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
-        let result = retrieve_concepts("", &text_input(""), 8, &config, &graph).await;
+        let result = retrieve_concepts("", &text_input(""), 8, &config, &graph, None).await;
         assert_eq!(result.candidate_source, "none");
         assert!(result.candidate_concepts.is_empty());
         assert!(result.errors.is_empty());
@@ -221,7 +294,8 @@ mod tests {
             multimodal_results: Ok(vec!["concept_b".to_string()]),
         };
         let config = RouterMultimodalEmbeddingConfig::default(); // enabled=false
-        let result = retrieve_concepts("hello", &text_input("hello"), 8, &config, &graph).await;
+        let result =
+            retrieve_concepts("hello", &text_input("hello"), 8, &config, &graph, None).await;
         assert_eq!(result.candidate_source, "text");
         assert_eq!(result.candidate_concepts, vec!["concept_a"]);
         assert!(result.multimodal_candidate_concepts.is_empty());
@@ -239,7 +313,8 @@ mod tests {
             primary_source: "multimodal".to_string(),
             ..Default::default()
         };
-        let result = retrieve_concepts("hello", &text_input("hello"), 8, &config, &graph).await;
+        let result =
+            retrieve_concepts("hello", &text_input("hello"), 8, &config, &graph, None).await;
         assert_eq!(result.candidate_source, "multimodal");
         assert_eq!(result.candidate_concepts, vec!["concept_b"]);
         assert_eq!(result.multimodal_candidate_concepts, vec!["concept_b"]);
@@ -257,7 +332,8 @@ mod tests {
             primary_source: "hybrid".to_string(),
             ..Default::default()
         };
-        let result = retrieve_concepts("hello", &text_input("hello"), 8, &config, &graph).await;
+        let result =
+            retrieve_concepts("hello", &text_input("hello"), 8, &config, &graph, None).await;
         assert_eq!(result.candidate_source, "hybrid");
         // multimodal-first, then text, deduped
         assert_eq!(
@@ -278,7 +354,8 @@ mod tests {
             primary_source: "text".to_string(),
             ..Default::default()
         };
-        let result = retrieve_concepts("hello", &text_input("hello"), 8, &config, &graph).await;
+        let result =
+            retrieve_concepts("hello", &text_input("hello"), 8, &config, &graph, None).await;
         assert_eq!(result.candidate_source, "text");
         assert_eq!(result.candidate_concepts, vec!["concept_a"]);
         assert_eq!(result.multimodal_candidate_concepts, vec!["concept_b"]);
@@ -296,8 +373,36 @@ mod tests {
             primary_source: "multimodal".to_string(),
             ..Default::default()
         };
-        let result = retrieve_concepts("hello", &text_input("hello"), 8, &config, &graph).await;
+        let result =
+            retrieve_concepts("hello", &text_input("hello"), 8, &config, &graph, None).await;
         assert!(result.multimodal_candidate_concepts.is_empty());
         assert_eq!(result.errors, vec!["embedding failed"]);
+    }
+
+    #[tokio::test]
+    async fn forwards_execution_scoped_embedding_capability_to_graph_search() {
+        let graph = ScopeRecordingGraph {
+            scoped_calls: AtomicUsize::new(0),
+        };
+        let scope = MarkerEmbeddingScope;
+        let config = RouterMultimodalEmbeddingConfig {
+            enabled: true,
+            primary_source: "multimodal".to_string(),
+            ..Default::default()
+        };
+
+        let result = retrieve_concepts(
+            "hello",
+            &text_input("hello"),
+            8,
+            &config,
+            &graph,
+            Some(&scope),
+        )
+        .await;
+
+        assert_eq!(graph.scoped_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(result.candidate_concepts, vec!["scoped-candidate"]);
+        assert!(result.errors.is_empty());
     }
 }
