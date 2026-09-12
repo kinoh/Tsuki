@@ -1,6 +1,6 @@
 # Event Execution Workbench Status
 
-Updated: 2026-09-12T15:38:10+09:00
+Updated: 2026-09-12T15:46:25+09:00
 State: persistence and component workers active; orchestrator implementing integration boundaries.
 Owner: `tsuki-event-orch`, independent `gpt-5.6-sol` orchestrator in Herdr `w4:p6`.
 Brief: [brief.md](brief.md).
@@ -31,6 +31,10 @@ Initial uncommitted changes: none.
 - First startup exited because Codex rejects simultaneous `--sandbox workspace-write` and `--approve-for-me`. Confirmed the pane returned to a shell before retrying with only `--approve-for-me`, which already selects workspace-write. No agent turn or implementation ran in the failed attempt.
 - Orchestrator startup succeeded in `w4:p6`; it read the brief, status, root/core instructions, documentation policy, Agent Coordination orchestrator/task-state references, and Herdr skill. `HERDR_ENV=1` and Herdr client/server protocol 22 compatibility were verified.
 - Ownership transferred from the director to `tsuki-event-orch` at 2026-09-12T15:35:11+09:00. Actual Git state was clean at `06ce242`; `main` was two task-record commits ahead of `origin/main`.
+- `0f920f4 fix: gate event publication on persistence` makes canonical append the gate before broadcast and conversation-recall projection, returns typed persistence/projection outcomes, logs correlated failures, and adds focused failure-order tests.
+- `98ac320 fix: propagate canonical event failures` separates ingress persistence from reasoning disposition and propagates canonical failures through WebSocket pipeline, trigger/admin endpoints, scheduler, and self-improvement processing instead of continuing dependent behavior.
+- `rustfmt --edition 2021 --check core/src/application/event_service.rs` and formatting of the other changed Rust files succeeded; `git diff --check` succeeded before both implementation commits.
+- Focused Rust tests are currently unverified: `CARGO_TARGET_DIR=/tmp/tsuki-event-workbench-target CARGO_NET_OFFLINE=true cargo test --locked application::event_service::tests` fails before compilation because the pinned `rmcp` Git dependency is absent from the local Cargo cache and offline mode forbids checkout. No repository ignored target/cache was read, and no network fallback was attempted.
 
 ## Pending Operations and Next Actions
 
