@@ -16,4 +16,4 @@ Report in Japanese in this session: which prior findings are resolved or remain;
 
 ## State
 
-Assignment prepared; submission pending. Independent of other work.
+Assignment submitted to `opus-ui-review`; working state and receipt verified. Result pending. Independent of other work.
