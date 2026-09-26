@@ -44,11 +44,12 @@ invocation accounting remains separate. Fixture-only runs have no provider allow
 paid requests. A failure stops dependent work and retains the completed component observations.
 
 Action Execution realizes responses through tool-free adapters and the shared inspect path. It
-cannot publish messages or invoke external tools. Its recorded reusable action input includes the
-realized boundary responses as explicit effect fixtures, so standalone replay uses the existing
-isolated action contract. A full-run live action may generate text; a node replay of its recorded
-effects is explicitly fixture execution. Neither path appends canonical history or production
-usage, and snapshot cognition has no production memory or embedding capability.
+cannot publish messages or invoke external tools. Its started input remains immutable; the full
+Action result's separate `replay_input` captures realized boundary responses as explicit effect
+fixtures for standalone replay. A failed or incomplete record without this capture requires an
+explicitly authored fixture input. A full-run live action may generate text; a node replay of its
+recorded effects is explicitly fixture execution. Neither path appends canonical history or
+production usage, and snapshot cognition has no production memory or embedding capability.
 
 ## Responsibility Boundaries
 

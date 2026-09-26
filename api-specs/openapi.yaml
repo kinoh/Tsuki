@@ -1618,14 +1618,18 @@ components:
     FullActionExperimentEnvelope:
       description: |
         Action observation for a whole experiment. Unlike standalone fixture action execution,
-        this may include a tool-free live adapter and prompt. The reusable input contains realized
-        effect fixtures for later isolated replay through the standalone action endpoint.
+        this may include a tool-free live adapter and prompt. input retains the pre-execution input;
+        replay_input separately captures realized effect fixtures for later isolated replay.
       type: object
       additionalProperties: false
       required: [component, input, state, duration_ms, adapter_invocations, provider_request_budget, calls, output, error, memory_observations, memory_changes]
       properties:
         component: { type: string, enum: [action_execution] }
         input: { $ref: '#/components/schemas/ActionComponentInput' }
+        replay_input:
+          description: Captured boundary responses for explicit standalone effect replay; never rewrites input.
+          allOf:
+            - $ref: '#/components/schemas/ActionComponentInput'
         configuration: { $ref: '#/components/schemas/ComponentExperimentConfig' }
         rendered_prompt: { type: string }
         state: { type: string, enum: [completed, failed, budget_stopped] }
