@@ -1,6 +1,6 @@
 # Agent Tasks
 
-- [Workbench implementation](tasks/workbench-implementation/brief.md): active; implement reviewed self-contained execution UI and isolated full-run API.
+- [Workbench implementation](tasks/workbench-implementation/brief.md): complete; reviewed UI, isolated full-run API, and fixture/browser verification. Existing local backend requires restart to load new routes; see task status.
 
 - [Workbench UI visual review](tasks/workbench-ui-review/brief.md): Second review complete; Claude Opus 5.5 findings and director assessment in [re-review](tasks/workbench-ui-review/rereview.md). No application changes.
 

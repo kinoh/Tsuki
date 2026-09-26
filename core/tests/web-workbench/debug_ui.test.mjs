@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { webcrypto } from "node:crypto";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const uiPath = join(directory, "../../static/debug_ui.html");
@@ -165,6 +166,9 @@ async function loadWorkbench(route) {
     String,
     URLSearchParams,
     console,
+    crypto: webcrypto,
+    requestAnimationFrame() {},
+    addEventListener() {},
     document,
     location: { origin: "https://workbench.example.test" },
     URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
@@ -197,8 +201,8 @@ function defaultRoute(url) {
 
 test("reviewed UI uses connected direct DAG paths and progressive disclosure", () => {
   assert.match(html, /class="dag-paths"/);
-  assert.match(html, /M 150 66 C 235 8, 365 8, 445 66/);
-  assert.match(html, /M 150 78 C 290 142, 510 142, 630 78/);
+  assert.match(html, /id="dagContextEdge"/);
+  assert.match(html, /id="dagActionContextEdge"/);
   assert.match(html, /完全なスナップショット入力を編集/);
   assert.match(html, /replayNode/);
   assert.doesNotMatch(
@@ -431,4 +435,154 @@ test("unrecorded full Action effects fail clearly until an authored fixture inpu
   await ui.workbench.runNode();
   assert.match(ui.element("nodeStatus").textContent, /fixture_effects/);
   assert.equal(ui.requests.length, 0);
+});
+
+test("saved DAG comes from recorded calls and never from the unrelated composer draft", async () => {
+  const ui = await loadWorkbench(defaultRoute);
+  const call = {
+    component: "deliberation:recorded_view",
+    component_call_id: "old-contributor",
+    status: "started",
+    input: {
+      origin: decisionInput.origin,
+      contributor_name: "recorded_view",
+      context: decisionInput.context,
+      context_template: "{{decision_context}}",
+    },
+    settings: fixtureConfig("recorded"),
+    output: null,
+  };
+  ui.workbench.state.selectedExecution = executionDetail(call, "saved", {
+    status: "completed_no_action",
+  });
+  ui.workbench.state.selectedCall = call;
+  ui.workbench.renderAll();
+  assert.equal(
+    ui.element("contributorNodes").children.at(-1).textContent,
+    "recorded_view",
+  );
+  assert.equal(
+    ui.element("contributorNodes").children.at(-1).children[0].textContent,
+    "終了未記録",
+  );
+  assert.match(ui.element("executionMeta").textContent, /行動なし/);
+  assert.equal(ui.element("editWhole").disabled, true);
+});
+
+test("Action cannot replay effects cached from a different full execution", async () => {
+  const ui = await loadWorkbench(defaultRoute);
+  const call = {
+    component: "action_execution",
+    component_call_id: "new-action",
+    status: "failed",
+    input: { ...actionInput, fixture_effects: [] },
+    settings: fixtureConfig("x"),
+    output: null,
+  };
+  ui.workbench.state.latestFullExecutionId = "previous";
+  ui.workbench.state.latestFullResult = {
+    components: [{ component: "action_execution", replay_input: actionInput }],
+  };
+  ui.workbench.state.selectedExecution = executionDetail(call, "different");
+  ui.workbench.state.selectedCall = call;
+  ui.workbench.renderAll();
+  assert.equal(ui.element("replayNode").disabled, true);
+  await ui.workbench.replaySavedNode();
+  assert.equal(ui.requests.length, 0);
+});
+
+test("node edit keeps its original target after inspection switches to another component", async () => {
+  const config = fixtureConfig('{"actions":[],"reason":"fixture"}');
+  const decision = {
+    component: "decision",
+    component_call_id: "source-decision",
+    status: "completed",
+    input: decisionInput,
+    settings: config,
+    output: { actions: [] },
+  };
+  const ui = await loadWorkbench((url) =>
+    url.endsWith("/experiments/decision")
+      ? response({ execution: { execution_id: "new" } })
+      : url === "/admin/executions/new"
+        ? response(executionDetail(decision, "new"))
+        : defaultRoute(url),
+  );
+  const detail = executionDetail(decision);
+  detail.component_calls.push({
+    component: "cognition",
+    component_call_id: "other",
+    status: "completed",
+    input: cognitionInput,
+    output: null,
+  });
+  ui.workbench.state.selectedExecution = detail;
+  ui.workbench.state.selectedCall = decision;
+  ui.workbench.beginNodeEdit();
+  ui.workbench.selectInspection("cognition");
+  await ui.workbench.runNode();
+  const posts = ui.requests.filter(
+    (request) => request.options.method === "POST",
+  );
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, "/admin/thought-process/experiments/decision");
+  assert.deepEqual(JSON.parse(posts[0].options.body), {
+    input: decisionInput,
+    configuration: config,
+  });
+});
+
+test("invalid full draft is a visible error and makes no request", async () => {
+  const ui = await loadWorkbench(defaultRoute);
+  ui.element("draftInput").value = "";
+  await ui.workbench.runFull();
+  assert.match(ui.element("templateStatus").textContent, /入力が必要/);
+  assert.equal(ui.element("templateStatus").classList.has("error"), true);
+  assert.equal(ui.requests.length, 0);
+});
+
+test("new empty-memory draft records its authored event without overwriting supplied history", async () => {
+  const ui = await loadWorkbench(defaultRoute);
+  ui.workbench.state.fullInput.event_history = [];
+  ui.element("draftInput").value = "新しい検証";
+  const fresh = ui.workbench.fullRequest();
+  assert.equal(fresh.input.event_history.length, 1);
+  assert.equal(fresh.input.event_history[0].payload.text, "新しい検証");
+  assert.match(fresh.input.snapshot.recent_event_history, /新しい検証/);
+  ui.workbench.state.fullInput = structuredClone(cognitionInput);
+  const supplied = ui.workbench.fullRequest();
+  assert.deepEqual(supplied.input.event_history, cognitionInput.event_history);
+  assert.equal(
+    supplied.input.snapshot.recent_event_history,
+    cognitionInput.snapshot.recent_event_history,
+  );
+});
+
+test("full Action prompt is read from its matching completed envelope", async () => {
+  const ui = await loadWorkbench(defaultRoute);
+  const call = {
+    component: "action_execution",
+    component_call_id: "action",
+    status: "completed",
+    input: actionInput,
+    rendered_prompt: null,
+    output: { action_results: [] },
+  };
+  ui.workbench.state.selectedExecution = executionDetail(call, "full", {
+    output: {
+      components: [
+        {
+          component: "action_execution",
+          rendered_prompt: "actual recorded request",
+          replay_input: actionInput,
+        },
+      ],
+    },
+  });
+  ui.workbench.state.selectedCall = call;
+  ui.workbench.renderAll();
+  assert.equal(
+    ui.element("promptOutput").textContent,
+    "actual recorded request",
+  );
 });
