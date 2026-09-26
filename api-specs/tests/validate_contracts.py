@@ -257,12 +257,23 @@ def validate_contract(document: dict[str, Any]) -> tuple[int, int, int]:
         "/admin/thought-process/experiments/contributor",
         "/admin/thought-process/experiments/cognition",
         "/admin/thought-process/experiments/action-execution",
+        "/admin/thought-process/experiments/template",
+        "/admin/thought-process/experiments/full",
         "/admin/executions",
         "/admin/projections/conversation-recall/repairs",
         "/admin/projections/{projection_name}/events/{event_id}",
         "/admin/projections/{projection_name}/events/{event_id}/retry",
     }
     require(required_paths <= set(paths), "one or more implemented admin paths are missing")
+
+    for path, method in (("template", "get"), ("full", "post")):
+        operation = paths[f"/admin/thought-process/experiments/{path}"][method]
+        require(operation.get("security") == [{"AdminSessionAuth": []}], f"{path} must use admin session auth")
+    require(
+        set(schemas["FullExperimentConfig"]["required"])
+        == {"contributors", "decision", "action_execution", "paid_provider_request_limit"},
+        "whole experiments must declare all adapters and the shared paid-request allowance",
+    )
 
     execution_statuses = schemas["ExecutionStatus"].get("enum")
     require(
@@ -467,6 +478,36 @@ def validate_fixtures(document: dict[str, Any]) -> int:
             (effect["output"] is None) != (effect["error"] is None),
             f"action fixture must specify exactly one output or error at action_index={index}",
         )
+
+    fixture_configuration = {
+        "adapter": {"kind": "fixture", "response": decision_fixture},
+        "adapter_invocation_limit": {"limit": 1},
+    }
+    full_request = {
+        "input": load_json(FIXTURE_DIR / "cognition-input.json"),
+        "configuration": {
+            "contributors": [],
+            "decision": fixture_configuration,
+            "action_execution": fixture_configuration,
+            "paid_provider_request_limit": 0,
+        },
+    }
+    validate_schema(document, "FullExperimentRunRequest", full_request, "fixture whole experiment")
+    draft = json.loads(json.dumps(full_request))
+    for component in ("decision", "action_execution"):
+        draft["configuration"][component]["adapter"] = {
+            "kind": "response_api",
+            "model": "example-model",
+            "instructions": "Example test instructions.",
+            "paid_provider_request_limit": 0,
+        }
+    validate_schema(document, "FullExperimentTemplate", draft, "unfunded editable template")
+    try:
+        validate_schema(document, "FullExperimentRunRequest", draft, "unfunded live request")
+    except ValueError:
+        pass
+    else:
+        raise ValueError("a live whole-run request must reject the unfunded draft configuration")
     return len(fixture_names)
 
 

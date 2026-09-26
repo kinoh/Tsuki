@@ -1,5 +1,55 @@
 # Execution Workbench
 
+## Web Verification Workflow
+
+`/admin/prompts` is the self-contained execution workbench. A regular chat client and the CLI are
+not prerequisites for verification. The narrow sidebar contains saved executions; the composer
+above the execution view owns a new whole-run draft. Selecting history never invokes a provider.
+
+The operator enters test input, reviews the explicit execution settings, chooses a finite paid
+request limit for live adapters, and starts a whole experiment. The initial template comes from
+the effective runtime model, prompts, and active contributor registry. Cognition uses an explicitly
+labeled synthetic snapshot with no production recall; the operator can supply a captured or edited
+snapshot through the advanced input editor. A draft with a zero paid limit is deliberately not
+executable with live adapters. Template retrieval itself performs no provider request.
+
+A saved execution and its component inputs remain immutable. **Edit whole input** copies the saved
+input and configuration into a new composer draft. **Edit component input** opens a separate draft
+for exactly the selected node. **Rerun with the same input** creates a new standalone experiment
+from that node's recorded typed input; it does not invoke upstream or downstream nodes. An input
+without executable standalone settings requires explicit configuration rather than guessed values.
+
+The DAG represents data dependencies: Cognition supplies context to every contributor and directly
+to Decision, contributors supply their contributions to Decision, Decision supplies selected actions
+to Action Execution, and Cognition directly supplies Action Execution with available actions and
+action context. Contributor nodes come from the actual execution, not a fixed illustrative list.
+Node selection is independent of recorded completion status. Component inspection shows only that
+component's inputs and observations. Decision's reply payload displays operation, motive, focus
+target, and aim; the target is not a recipient identifier.
+
+## Whole Experiment Boundary
+
+Application orchestration owns `POST /admin/thought-process/experiments/full` and the read-only
+`GET /admin/thought-process/experiments/template`. The request supplies a complete cognition input
+and explicit contributor, Decision, and Action Execution adapter configurations. The response
+contains one `full_experiment` execution record and ordered component envelopes. Execution detail
+uses the same persisted component-call and provider-usage contracts as standalone experiments.
+This is an isolated experiment capability, not a restoration of the legacy runtime full-run or
+dry-run-commit endpoint.
+
+Whole experiments reuse cognition composition, contributor/Decision rendering and validation, and
+action dispatch/ordering. Every live adapter shares one atomic paid-provider-request allowance;
+each component's declared paid limit must agree with that whole-run limit. Per-component adapter
+invocation accounting remains separate. Fixture-only runs have no provider allowance and make no
+paid requests. A failure stops dependent work and retains the completed component observations.
+
+Action Execution realizes responses through tool-free adapters and the shared inspect path. It
+cannot publish messages or invoke external tools. Its recorded reusable action input includes the
+realized boundary responses as explicit effect fixtures, so standalone replay uses the existing
+isolated action contract. A full-run live action may generate text; a node replay of its recorded
+effects is explicitly fixture execution. Neither path appends canonical history or production
+usage, and snapshot cognition has no production memory or embedding capability.
+
 ## Responsibility Boundaries
 
 An event execution is owned by application orchestration. It records why work was observed, which

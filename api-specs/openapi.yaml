@@ -377,6 +377,63 @@ paths:
         '500':
           $ref: '#/components/responses/ErrorText'
 
+  /admin/thought-process/experiments/template:
+    get:
+      tags: [Admin]
+      summary: Prepare an explicit whole-experiment draft from effective runtime settings
+      description: |
+        Read-only template retrieval. Does not call providers or read production memory. Cognition
+        starts with a synthetic empty-memory snapshot. Live paid limits are zero until the operator
+        explicitly chooses an allowance; this draft is not a valid live execution request yet.
+      operationId: adminGetFullExperimentTemplate
+      security:
+        - AdminSessionAuth: []
+      responses:
+        '200':
+          description: Editable whole-experiment draft.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FullExperimentTemplate'
+        '401':
+          $ref: '#/components/responses/ErrorText'
+        '500':
+          $ref: '#/components/responses/ErrorText'
+
+  /admin/thought-process/experiments/full:
+    post:
+      tags: [Admin]
+      summary: Run and persist an isolated whole experiment
+      description: |
+        Runs snapshot Cognition, configured contributors, Decision, and tool-free Action Execution
+        under one shared paid-request allowance. No canonical append, production memory mutation,
+        external tools/messages, or production usage writes. A failed component stops dependent work.
+        One full_experiment record and component observations remain inspectable. Completed runs,
+        component failures and budget stops return 200; invalid configuration returns 400, and
+        persistence/orchestration failures return 500.
+      operationId: adminRunFullExperiment
+      security:
+        - AdminSessionAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FullExperimentRunRequest'
+      responses:
+        '200':
+          description: Persisted terminal execution and component envelopes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FullExperimentRunResponse'
+        '400':
+          $ref: '#/components/responses/ErrorText'
+        '401':
+          $ref: '#/components/responses/ErrorText'
+        '500':
+          $ref: '#/components/responses/ErrorText'
+
   /admin/thought-process/experiments/decision:
     post:
       tags: [Admin]
@@ -1524,6 +1581,148 @@ components:
             - $ref: '#/components/schemas/ComponentExperimentFailure'
         memory_observations: { $ref: '#/components/schemas/MemoryObservations' }
         memory_changes: { $ref: '#/components/schemas/MemoryChanges' }
+
+    FullExperimentContributorConfig:
+      type: object
+      additionalProperties: false
+      required: [name, context_template, configuration]
+      properties:
+        name: { type: string, minLength: 1 }
+        context_template: { type: string, minLength: 1 }
+        configuration: { $ref: '#/components/schemas/ComponentExperimentConfig' }
+
+    FullExperimentConfig:
+      type: object
+      additionalProperties: false
+      required: [contributors, decision, action_execution, paid_provider_request_limit]
+      properties:
+        contributors:
+          type: array
+          description: Explicit unique contributor names; an empty list explicitly runs no contributors.
+          items: { $ref: '#/components/schemas/FullExperimentContributorConfig' }
+        decision: { $ref: '#/components/schemas/ComponentExperimentConfig' }
+        action_execution: { $ref: '#/components/schemas/ComponentExperimentConfig' }
+        paid_provider_request_limit:
+          type: integer
+          minimum: 0
+          description: Shared aggregate allowance. Live adapters require a positive matching limit.
+
+    FullExperimentRunRequest:
+      type: object
+      additionalProperties: false
+      required: [input, configuration]
+      properties:
+        input: { $ref: '#/components/schemas/CognitionComponentInput' }
+        configuration: { $ref: '#/components/schemas/FullExperimentConfig' }
+
+    FullActionExperimentEnvelope:
+      description: |
+        Action observation for a whole experiment. Unlike standalone fixture action execution,
+        this may include a tool-free live adapter and prompt. The reusable input contains realized
+        effect fixtures for later isolated replay through the standalone action endpoint.
+      type: object
+      additionalProperties: false
+      required: [component, input, state, duration_ms, adapter_invocations, provider_request_budget, calls, output, error, memory_observations, memory_changes]
+      properties:
+        component: { type: string, enum: [action_execution] }
+        input: { $ref: '#/components/schemas/ActionComponentInput' }
+        configuration: { $ref: '#/components/schemas/ComponentExperimentConfig' }
+        rendered_prompt: { type: string }
+        state: { type: string, enum: [completed, failed, budget_stopped] }
+        duration_ms: { type: integer, minimum: 0 }
+        adapter_invocations: { $ref: '#/components/schemas/AdapterInvocationAccounting' }
+        provider_request_budget:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ProviderRequestBudgetSnapshot'
+        calls:
+          type: array
+          items: { $ref: '#/components/schemas/ComponentExperimentCall' }
+        output:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ActionComponentOutput'
+        error:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ComponentExperimentFailure'
+        memory_observations: { $ref: '#/components/schemas/MemoryObservations' }
+        memory_changes: { $ref: '#/components/schemas/MemoryChanges' }
+
+    FullExperimentResult:
+      type: object
+      additionalProperties: false
+      required: [components, provider_request_budget]
+      properties:
+        components:
+          type: array
+          items:
+            anyOf:
+              - $ref: '#/components/schemas/CognitionExperimentEnvelope'
+              - $ref: '#/components/schemas/ContributorExperimentEnvelope'
+              - $ref: '#/components/schemas/DecisionExperimentEnvelope'
+              - $ref: '#/components/schemas/FullActionExperimentEnvelope'
+        provider_request_budget:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ProviderRequestBudgetSnapshot'
+
+    FullExperimentRunResponse:
+      type: object
+      additionalProperties: false
+      required: [execution, result]
+      properties:
+        execution: { $ref: '#/components/schemas/ExecutionRecord' }
+        result: { $ref: '#/components/schemas/FullExperimentResult' }
+
+    DraftResponseApiExperimentAdapterConfig:
+      description: Editable template settings; zero paid allowance must be replaced before live execution.
+      type: object
+      additionalProperties: false
+      required: [kind, model, instructions, paid_provider_request_limit]
+      properties:
+        kind: { type: string, enum: [response_api] }
+        model: { type: string }
+        instructions: { type: string }
+        temperature: { type: number, format: float, nullable: true }
+        max_output_tokens: { type: integer, minimum: 0, maximum: 4294967295, nullable: true }
+        paid_provider_request_limit: { type: integer, minimum: 0 }
+
+    DraftComponentExperimentConfig:
+      type: object
+      additionalProperties: false
+      required: [adapter, adapter_invocation_limit]
+      properties:
+        adapter:
+          oneOf:
+            - $ref: '#/components/schemas/FixtureExperimentAdapterConfig'
+            - $ref: '#/components/schemas/DraftResponseApiExperimentAdapterConfig'
+        adapter_invocation_limit: { $ref: '#/components/schemas/AdapterInvocationLimit' }
+
+    FullExperimentTemplate:
+      type: object
+      additionalProperties: false
+      required: [input, configuration]
+      properties:
+        input: { $ref: '#/components/schemas/CognitionComponentInput' }
+        configuration:
+          type: object
+          additionalProperties: false
+          required: [contributors, decision, action_execution, paid_provider_request_limit]
+          properties:
+            contributors:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [name, context_template, configuration]
+                properties:
+                  name: { type: string, minLength: 1 }
+                  context_template: { type: string, minLength: 1 }
+                  configuration: { $ref: '#/components/schemas/DraftComponentExperimentConfig' }
+            decision: { $ref: '#/components/schemas/DraftComponentExperimentConfig' }
+            action_execution: { $ref: '#/components/schemas/DraftComponentExperimentConfig' }
+            paid_provider_request_limit: { type: integer, minimum: 0 }
 
     DecisionExperimentRunRequest:
       type: object
