@@ -35,7 +35,7 @@ use crate::app_state::{
 use crate::application::component_experiment_service::ComponentExperimentPersistenceRequest;
 use crate::application::event_service::record_event;
 use crate::application::full_experiment_service::{
-    execute_persisted_full_experiment, full_experiment_template,
+    execute_persisted_full_experiment, full_experiment_template, preflight_full_experiment,
 };
 use crate::application::history_service::latest_events;
 use crate::application::module_bootstrap::{build_modules, sync_module_registry_from_prompts};
@@ -1514,15 +1514,24 @@ async fn admin_run_full_experiment(
     State(state): State<AppState>,
     Json(payload): Json<FullExperimentRunRequest>,
 ) -> Result<Json<FullExperimentRunResponse>, (StatusCode, String)> {
+    preflight_full_experiment(&payload.input, &payload.configuration)
+        .map_err(full_experiment_preflight_http_error)?;
     let store = ExecutionStore::new(state.services.db.clone());
     let (result, execution) =
         execute_persisted_full_experiment(&store, payload.input, payload.configuration)
             .await
-            .map_err(|error| {
-                eprintln!("FULL_EXPERIMENT_HTTP_FAILED error={error}");
-                (StatusCode::BAD_REQUEST, error)
-            })?;
+            .map_err(full_experiment_execution_http_error)?;
     Ok(Json(FullExperimentRunResponse { execution, result }))
+}
+
+fn full_experiment_preflight_http_error(error: String) -> (StatusCode, String) {
+    eprintln!("FULL_EXPERIMENT_PREFLIGHT_HTTP_FAILED error={error}");
+    (StatusCode::BAD_REQUEST, error)
+}
+
+fn full_experiment_execution_http_error(error: String) -> (StatusCode, String) {
+    eprintln!("FULL_EXPERIMENT_HTTP_FAILED error={error}");
+    (StatusCode::INTERNAL_SERVER_ERROR, error)
 }
 
 async fn admin_run_contributor_experiment(
@@ -2839,10 +2848,12 @@ async fn build_effective_prompts(state: &AppState) -> Result<PromptsPayload, (St
 mod tests {
     use super::{
         build_admin_session_clear_cookie, build_admin_session_cookie, event_has_any_tag,
-        event_has_tag, matches_event_for_requested_tags, normalize_event_tags,
-        parse_events_query_tags, read_spec_info_version, verify_auth,
+        event_has_tag, full_experiment_execution_http_error, full_experiment_preflight_http_error,
+        matches_event_for_requested_tags, normalize_event_tags, parse_events_query_tags,
+        read_spec_info_version, verify_auth,
     };
     use crate::event::contracts::response_text;
+    use axum::http::StatusCode;
 
     #[test]
     fn verify_auth_accepts_valid_user_and_token() {
@@ -2857,6 +2868,18 @@ mod tests {
     #[test]
     fn verify_auth_rejects_missing_user() {
         assert!(!verify_auth(":test-token", "test-token"));
+    }
+
+    #[test]
+    fn full_experiment_http_error_classes_keep_storage_out_of_client_errors() {
+        assert_eq!(
+            full_experiment_preflight_http_error("invalid input".to_string()).0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            full_experiment_execution_http_error("storage unavailable".to_string()).0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 
     #[test]

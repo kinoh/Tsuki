@@ -21,11 +21,12 @@ use crate::{
             execute_isolated_cognition_experiment,
             execute_saved_contributor_experiment_with_adapter,
             execute_saved_decision_experiment_with_adapter, inspect_action_executor_input,
-            inspect_contributor_component, inspect_saved_decision_experiment, ActionComponentInput,
-            ActionComponentOutput, ActionEffectFixture, ActionExecutionService,
-            BasicThoughtProcessConfig, CognitionComponentInput, CognitionSnapshot,
-            ComponentInputOrigin, ContributorComponentInput, DecisionComponentInput,
-            DeliberationOutput, ThoughtProcessRunMode,
+            inspect_contributor_component, inspect_isolated_cognition_experiment,
+            inspect_saved_decision_experiment, ActionComponentInput, ActionComponentOutput,
+            ActionEffectFixture, ActionExecutionService, BasicThoughtProcessConfig,
+            CognitionComponentInput, CognitionSnapshot, ComponentInputOrigin,
+            ContributorComponentInput, DecisionComponentInput, DeliberationOutput,
+            ThoughtProcessRunMode,
         },
     },
     execution_store::{
@@ -88,6 +89,7 @@ struct RecordingActionAdapter {
 
 #[derive(Clone)]
 struct ActionAdapterAttempt {
+    request_input: String,
     elapsed_ms: u128,
     usage: Option<LlmUsage>,
     provider_calls: Vec<crate::llm::LlmProviderCall>,
@@ -125,28 +127,22 @@ impl LlmAdapter for RecordingActionAdapter {
                 self.invocation_limit,
                 ordinal + 1,
             );
-            self.attempts
-                .lock()
-                .expect("action adapter attempt lock poisoned")
-                .push(ActionAdapterAttempt {
-                    elapsed_ms: 0,
-                    usage: None,
-                    provider_calls: Vec::new(),
-                    error: Some(message.clone()),
-                });
             return Err(LlmError::new(message));
         }
+        let request_input = request.input.clone();
         let started = Instant::now();
         let result = self.inner.respond(request).await;
         let elapsed_ms = started.elapsed().as_millis();
         let attempt = match &result {
             Ok(response) => ActionAdapterAttempt {
+                request_input,
                 elapsed_ms,
                 usage: response.usage.clone(),
                 provider_calls: response.provider_calls.clone(),
                 error: None,
             },
             Err(error) => ActionAdapterAttempt {
+                request_input,
                 elapsed_ms,
                 usage: None,
                 provider_calls: error.provider_calls().to_vec(),
@@ -223,9 +219,14 @@ pub(crate) async fn execute_persisted_full_experiment(
     input: CognitionComponentInput,
     configuration: FullExperimentConfig,
 ) -> Result<(FullExperimentResult, ExecutionRecord), String> {
-    validate_full_experiment(&input, &configuration)?;
+    preflight_full_experiment(&input, &configuration)?;
     let created_at_ms = current_epoch_milliseconds()?;
     let execution_id = Uuid::new_v4().to_string();
+    eprintln!(
+        "FULL_EXPERIMENT_START execution_id={} contributors={}",
+        execution_id,
+        configuration.contributors.len()
+    );
     persistence
         .create_execution(NewExecution {
             execution_id: execution_id.clone(),
@@ -235,7 +236,14 @@ pub(crate) async fn execute_persisted_full_experiment(
             config: json_value(&configuration, "full experiment configuration")?,
             created_at_ms,
         })
-        .await?;
+        .await
+        .map_err(|error| {
+            eprintln!(
+                "FULL_EXPERIMENT_END execution_id={} state=failed error={}",
+                execution_id, error
+            );
+            error
+        })?;
     let shared_budget = contains_live_adapter(&configuration).then(|| {
         ProviderRequestBudget::new(ProviderRequestBudgetDeclaration::paid_provider_requests(
             configuration.paid_provider_request_limit,
@@ -247,10 +255,11 @@ pub(crate) async fn execute_persisted_full_experiment(
     let cognition_call =
         start_component(persistence, &execution_id, "cognition", &input, None, None).await?;
     let cognition = execute_isolated_cognition_experiment(input.clone());
-    finish_persisted_component_call(
+    finish_component(
         persistence,
         &execution_id,
         &cognition_call,
+        "cognition",
         &cognition,
         current_epoch_milliseconds()?,
     )
@@ -275,7 +284,7 @@ pub(crate) async fn execute_persisted_full_experiment(
     }
     let context = cognition_context.expect("completed cognition must produce a context");
 
-    // Validate every concrete downstream input before any adapter is invoked.
+    // Inputs were fully validated by preflight before this execution existed.
     let contributor_inputs = configuration
         .contributors
         .iter()
@@ -318,10 +327,11 @@ pub(crate) async fn execute_persisted_full_experiment(
             budget,
         )
         .await;
-        finish_persisted_component_call(
+        finish_component(
             persistence,
             &execution_id,
             &call_id,
+            &result.component,
             &result,
             current_epoch_milliseconds()?,
         )
@@ -375,10 +385,11 @@ pub(crate) async fn execute_persisted_full_experiment(
         decision_budget,
     )
     .await;
-    finish_persisted_component_call(
+    finish_component(
         persistence,
         &execution_id,
         &decision_call,
+        "decision",
         &decision,
         current_epoch_milliseconds()?,
     )
@@ -456,7 +467,23 @@ pub(crate) async fn execute_persisted_full_experiment(
             },
             current_epoch_milliseconds()?,
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            eprintln!(
+                "FULL_EXPERIMENT_END execution_id={} state=failed error={}",
+                execution_id, error
+            );
+            error
+        })?;
+    eprintln!(
+        "FULL_EXPERIMENT_END execution_id={} state={} error=none",
+        execution_id,
+        if no_action {
+            "completed_no_action"
+        } else {
+            "completed"
+        }
+    );
     Ok((result, record))
 }
 
@@ -508,30 +535,22 @@ async fn run_full_action(
         )
         .await
         .map_err(|error| format!("full action experiment execution failed: {error}"))?;
-    let mut prior = Vec::new();
-    let mut effects = Vec::new();
-    for (index, (action, result)) in selected_actions.iter().zip(&run.action_results).enumerate() {
-        let (_, rendered_input) =
-            inspect_action_executor_input(action, &context.action_context, &prior)?;
-        effects.push(ActionEffectFixture {
-            action_index: index,
-            action_name: action.name.clone(),
-            expected_rendered_input: Some(rendered_input),
-            output: result.ok.then(|| result.output.clone()),
-            error: (!result.ok).then(|| {
-                result
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "action failed without an error".to_string())
-            }),
-        });
-        prior.push(result.clone());
-    }
-    let failures = run
+    let mut failures = run
         .action_results
         .iter()
         .filter_map(|result| result.error.clone())
         .collect::<Vec<_>>();
+    let replay_input = if failures.is_empty() {
+        match capture_action_replay_input(&initial_input, &run.action_results) {
+            Ok(input) => Some(input),
+            Err(error) => {
+                failures.push(format!("full action replay capture failed: {error}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
     let budget_stopped = failures
         .iter()
         .any(|error| error.contains("provider request budget refused before transport"));
@@ -554,6 +573,7 @@ async fn run_full_action(
         }
     });
     let attempts = adapter.attempts();
+    let rendered_prompt = render_recorded_action_prompts(&attempts);
     let calls = attempts
         .into_iter()
         .enumerate()
@@ -568,15 +588,11 @@ async fn run_full_action(
         })
         .collect::<Vec<_>>();
     let adapter_invocations = calls.len();
-    let replay_input = ActionComponentInput {
-        fixture_effects: effects,
-        ..initial_input.clone()
-    };
     let result = ComponentExperimentEnvelope {
         component: "action_execution".to_string(),
         input: initial_input,
         configuration: Some(configuration.clone()),
-        rendered_prompt: None,
+        rendered_prompt,
         state,
         duration_ms: run.timings.iter().map(|timing| timing.elapsed_ms).sum(),
         adapter_invocations: AdapterInvocationAccounting {
@@ -600,17 +616,77 @@ async fn run_full_action(
         memory_observations: Default::default(),
         memory_changes: Default::default(),
     };
-    finish_persisted_component_call(
+    finish_component(
         persistence,
         execution_id,
         &call_id,
+        "action_execution",
         &result,
         current_epoch_milliseconds()?,
     )
     .await?;
-    let replay_input =
-        (result.state == ComponentExperimentState::Completed).then_some(replay_input);
+    let replay_input = (result.state == ComponentExperimentState::Completed)
+        .then_some(replay_input)
+        .flatten();
     Ok((result, replay_input))
+}
+
+fn capture_action_replay_input(
+    initial_input: &ActionComponentInput,
+    action_results: &[crate::application::thought_process_service::ActionResult],
+) -> Result<ActionComponentInput, String> {
+    let mut prior = Vec::new();
+    let mut effects = Vec::with_capacity(initial_input.selected_actions.len());
+    for (index, (action, result)) in initial_input
+        .selected_actions
+        .iter()
+        .zip(action_results)
+        .enumerate()
+    {
+        let (_, rendered_input) =
+            inspect_action_executor_input(action, &initial_input.action_context, &prior)?;
+        effects.push(ActionEffectFixture {
+            action_index: index,
+            action_name: action.name.clone(),
+            expected_rendered_input: Some(rendered_input),
+            output: result.ok.then(|| result.output.clone()),
+            error: (!result.ok).then(|| {
+                result
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "action failed without an error".to_string())
+            }),
+        });
+        prior.push(result.clone());
+    }
+    if effects.len() != initial_input.selected_actions.len() {
+        return Err(format!(
+            "action result count={} does not match selected action count={}",
+            action_results.len(),
+            initial_input.selected_actions.len()
+        ));
+    }
+    Ok(ActionComponentInput {
+        fixture_effects: effects,
+        ..initial_input.clone()
+    })
+}
+
+fn render_recorded_action_prompts(attempts: &[ActionAdapterAttempt]) -> Option<String> {
+    (!attempts.is_empty()).then(|| {
+        attempts
+            .iter()
+            .enumerate()
+            .map(|(index, attempt)| {
+                format!(
+                    "<adapter_attempt ordinal=\"{}\">\n{}\n</adapter_attempt>",
+                    index + 1,
+                    attempt.request_input
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    })
 }
 
 async fn start_component<I: Serialize>(
@@ -622,6 +698,10 @@ async fn start_component<I: Serialize>(
     rendered_prompt: Option<&str>,
 ) -> Result<String, String> {
     let id = format!("full-experiment:{}", Uuid::new_v4());
+    eprintln!(
+        "FULL_EXPERIMENT_COMPONENT_START execution_id={} component_call_id={} component={}",
+        execution_id, id, component
+    );
     persistence
         .start_component_call(NewComponentCall {
             component_call_id: id.clone(),
@@ -635,8 +715,42 @@ async fn start_component<I: Serialize>(
             settings: json_value(&configuration, "full experiment component settings")?,
             started_at_ms: current_epoch_milliseconds()?,
         })
-        .await?;
+        .await
+        .map_err(|error| {
+            eprintln!(
+                "FULL_EXPERIMENT_COMPONENT_START_FAILED execution_id={} component_call_id={} component={} error={}",
+                execution_id, id, component, error
+            );
+            error
+        })?;
     Ok(id)
+}
+
+async fn finish_component<I, O>(
+    persistence: &dyn ComponentExperimentPersistence,
+    execution_id: &str,
+    component_call_id: &str,
+    component: &str,
+    result: &ComponentExperimentEnvelope<I, O>,
+    finished_at_ms: i64,
+) -> Result<(), String>
+where
+    I: Serialize,
+    O: Serialize,
+{
+    let error = envelope_error(result).unwrap_or_else(|| "none".to_string());
+    eprintln!(
+        "FULL_EXPERIMENT_COMPONENT_END execution_id={} component_call_id={} component={} state={:?} error={}",
+        execution_id, component_call_id, component, result.state, error
+    );
+    finish_persisted_component_call(
+        persistence,
+        execution_id,
+        component_call_id,
+        result,
+        finished_at_ms,
+    )
+    .await
 }
 
 async fn finish_terminal(
@@ -653,6 +767,10 @@ async fn finish_terminal(
     };
     let error =
         error.unwrap_or_else(|| "full experiment component failed without an error".to_string());
+    eprintln!(
+        "FULL_EXPERIMENT_END execution_id={} state={:?} error={}",
+        execution_id, state, error
+    );
     let outcome = if state == ComponentExperimentState::BudgetStopped {
         ExecutionTerminalOutcome::BudgetStopped { error }
     } else {
@@ -664,7 +782,10 @@ async fn finish_terminal(
     Ok((result, record))
 }
 
-fn validate_full_experiment(
+/// Validates external full-experiment input without allocating persistence or
+/// constructing provider adapters. HTTP uses this to classify caller errors;
+/// the execution service invokes it again for non-HTTP callers.
+pub(crate) fn preflight_full_experiment(
     input: &CognitionComponentInput,
     config: &FullExperimentConfig,
 ) -> Result<(), String> {
@@ -728,6 +849,28 @@ fn validate_full_experiment(
             "full experiment contributor adapter invocation limit must be positive".to_string(),
         );
     }
+    let cognition = inspect_isolated_cognition_experiment(input)
+        .map_err(|error| format!("full experiment cognition input invalid: {error}"))?;
+    let contributor_inputs = config
+        .contributors
+        .iter()
+        .map(|contributor| ContributorComponentInput {
+            origin: input.origin.clone(),
+            contributor_name: contributor.name.clone(),
+            context: cognition.context.clone(),
+            context_template: contributor.context_template.clone(),
+        })
+        .collect::<Vec<_>>();
+    for contributor in contributor_inputs {
+        inspect_contributor_component(contributor)
+            .map_err(|error| format!("full experiment contributor input invalid: {error}"))?;
+    }
+    inspect_saved_decision_experiment(DecisionComponentInput {
+        origin: input.origin.clone(),
+        context: cognition.context,
+        contributions: DeliberationOutput::default(),
+    })
+    .map_err(|error| format!("full experiment decision input invalid: {error}"))?;
     Ok(())
 }
 
@@ -769,6 +912,7 @@ mod tests {
         application::component_experiment_service::{
             ComponentExperimentPersistence, FixtureResponse,
         },
+        application::thought_process_service::AvailableAction,
         execution_store::{CallUsageRecord, ComponentCallOutcome, ExecutionStatus},
     };
 
@@ -783,6 +927,16 @@ mod tests {
     #[derive(Default)]
     struct Persistence {
         calls: Mutex<Calls>,
+        create_error: Option<String>,
+    }
+
+    impl Persistence {
+        fn with_create_error(error: &str) -> Self {
+            Self {
+                calls: Mutex::new(Calls::default()),
+                create_error: Some(error.to_string()),
+            }
+        }
     }
 
     fn execution_record(execution: &NewExecution, status: ExecutionStatus) -> ExecutionRecord {
@@ -808,6 +962,9 @@ mod tests {
             &self,
             execution: NewExecution,
         ) -> Result<ExecutionRecord, String> {
+            if let Some(error) = &self.create_error {
+                return Err(error.clone());
+            }
             let record = execution_record(&execution, ExecutionStatus::Started);
             self.calls.lock().unwrap().executions.push(execution);
             Ok(record)
@@ -935,6 +1092,10 @@ mod tests {
             action["replay_input"]["fixture_effects"][0]["output"],
             "reply fixture"
         );
+        assert!(action["rendered_prompt"]
+            .as_str()
+            .unwrap()
+            .contains("<adapter_attempt ordinal=\"1\">"));
     }
 
     #[tokio::test]
@@ -1010,9 +1171,93 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("invocation limit exhausted"));
+        assert_eq!(action["adapter_invocations"]["consumed"], 0);
+        assert_eq!(action["calls"], json!([]));
         let calls = persistence.calls.lock().unwrap();
         assert_eq!(calls.started.len(), 4);
         assert_eq!(calls.started.last().unwrap().component, "action_execution");
+    }
+
+    #[tokio::test]
+    async fn action_limit_after_one_actual_call_preserves_only_the_actual_attempt() {
+        let persistence = Persistence::default();
+        let decision = json!({
+            "actions":[
+                {"name":"user_reply","payload":{"operation":"add","motive":"play","target":"one","aim":"continue"}},
+                {"name":"user_reply","payload":{"operation":"add","motive":"play","target":"two","aim":"continue"}}
+            ],
+            "reason":"two replies"
+        })
+        .to_string();
+        let mut configuration = configuration(&decision);
+        configuration
+            .action_execution
+            .adapter_invocation_limit
+            .limit = 1;
+        let (result, record) =
+            execute_persisted_full_experiment(&persistence, input(), configuration)
+                .await
+                .unwrap();
+        assert_eq!(record.status, ExecutionStatus::Failed);
+        let action = result.components.last().unwrap();
+        assert_eq!(action["adapter_invocations"]["consumed"], 1);
+        assert_eq!(action["calls"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unsupported_available_action_finishes_failed_action_without_replay_capture_error() {
+        let persistence = Persistence::default();
+        let decision = json!({
+            "actions":[{"name":"unsupported","payload":{"task":"fixture task"}}],
+            "reason":"exercise missing executor"
+        })
+        .to_string();
+        let mut full_input = input();
+        full_input.snapshot.available_actions.push(AvailableAction {
+            name: "unsupported".to_string(),
+            description: "fixture-only unsupported action".to_string(),
+            payload_description: "{\"task\":\"string\"}".to_string(),
+        });
+        let (result, record) =
+            execute_persisted_full_experiment(&persistence, full_input, configuration(&decision))
+                .await
+                .unwrap();
+        assert_eq!(record.status, ExecutionStatus::Failed);
+        let action = result.components.last().unwrap();
+        assert_eq!(action["state"], "failed");
+        assert!(action.get("replay_input").is_none());
+        assert!(action["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing executor"));
+    }
+
+    #[tokio::test]
+    async fn invalid_complete_input_is_rejected_before_persistence() {
+        let persistence = Persistence::default();
+        let mut full_input = input();
+        full_input
+            .snapshot
+            .available_actions
+            .push(full_input.snapshot.available_actions[0].clone());
+        let error =
+            execute_persisted_full_experiment(&persistence, full_input, configuration("{}"))
+                .await
+                .unwrap_err();
+        assert!(error.contains("duplicate action"));
+        let calls = persistence.calls.lock().unwrap();
+        assert!(calls.executions.is_empty());
+        assert!(calls.started.is_empty());
+    }
+
+    #[tokio::test]
+    async fn persistence_failure_is_propagated_after_preflight_not_reclassified_as_input_error() {
+        let persistence = Persistence::with_create_error("storage unavailable");
+        let error = execute_persisted_full_experiment(&persistence, input(), configuration("{}"))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "storage unavailable");
+        assert!(persistence.calls.lock().unwrap().executions.is_empty());
     }
 
     #[tokio::test]

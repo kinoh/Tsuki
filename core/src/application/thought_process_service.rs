@@ -494,9 +494,18 @@ pub(crate) fn execute_isolated_cognition_experiment(
     input: CognitionComponentInput,
 ) -> ComponentExperimentEnvelope<CognitionComponentInput, CognitionComponentOutput> {
     let started = Instant::now();
-    let output = compose_cognition_decision_context(input.snapshot.clone())
-        .map(|context| CognitionComponentOutput { context });
+    let output = inspect_isolated_cognition_experiment(&input);
     isolated_component_envelope("cognition", input, started, output)
+}
+
+/// Validates and composes the same explicit snapshot used by isolated
+/// cognition. Full experiments call this during preflight so invalid external
+/// input cannot create an execution record first.
+pub(crate) fn inspect_isolated_cognition_experiment(
+    input: &CognitionComponentInput,
+) -> Result<CognitionComponentOutput, String> {
+    compose_cognition_decision_context(input.snapshot.clone())
+        .map(|context| CognitionComponentOutput { context })
 }
 
 /// Runs selected actions through the same `ActionExecutionService` dispatch as
