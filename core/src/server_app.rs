@@ -34,6 +34,9 @@ use crate::app_state::{
 };
 use crate::application::component_experiment_service::ComponentExperimentPersistenceRequest;
 use crate::application::event_service::record_event;
+use crate::application::full_experiment_service::{
+    execute_persisted_full_experiment, full_experiment_template,
+};
 use crate::application::history_service::latest_events;
 use crate::application::module_bootstrap::{build_modules, sync_module_registry_from_prompts};
 use crate::application::skill_admin_service::{
@@ -45,7 +48,8 @@ use crate::application::state_record_admin_service::{
     StateRecordListItem, StateRecordUpsertPayload,
 };
 use crate::application::thought_process_service::{
-    execute_persisted_isolated_action_experiment, execute_persisted_isolated_cognition_experiment,
+    capture_basic_thought_process_config, execute_persisted_isolated_action_experiment,
+    execute_persisted_isolated_cognition_experiment,
     execute_persisted_saved_contributor_experiment, execute_persisted_saved_decision_experiment,
 };
 use crate::clock::now_iso8601;
@@ -63,7 +67,8 @@ use crate::debug_api::{
     ContributorExperimentRunResponse, DebugImproveProposalRequest, DebugImproveResponse,
     DebugImproveReviewRequest, DebugTriggerRequest, DebugTriggerResponse,
     DecisionExperimentRunRequest, DecisionExperimentRunResponse, ExecutionDetailResponse,
-    ExecutionListResponse, ExecutionProjectionInspection, ProjectionInspectionResponse,
+    ExecutionListResponse, ExecutionProjectionInspection, FullExperimentRunRequest,
+    FullExperimentRunResponse, FullExperimentTemplateResponse, ProjectionInspectionResponse,
     ProjectionRepairListResponse, ProjectionRetryOutcome, ProjectionRetryResponse,
     ThoughtProcessEventHistoryRequest, ThoughtProcessEventHistoryResponse,
 };
@@ -552,6 +557,14 @@ pub(crate) async fn run_server() {
         .route(
             "/thought-process/experiments/decision",
             post(admin_run_decision_experiment),
+        )
+        .route(
+            "/thought-process/experiments/template",
+            get(admin_get_full_experiment_template),
+        )
+        .route(
+            "/thought-process/experiments/full",
+            post(admin_run_full_experiment),
         )
         .route(
             "/thought-process/experiments/contributor",
@@ -1472,6 +1485,44 @@ async fn admin_run_decision_experiment(
         (StatusCode::INTERNAL_SERVER_ERROR, error)
     })?;
     Ok(Json(DecisionExperimentRunResponse { execution, result }))
+}
+
+async fn admin_get_full_experiment_template(
+    State(state): State<AppState>,
+) -> Result<Json<FullExperimentTemplateResponse>, (StatusCode, String)> {
+    let overrides = state.prompts.overrides.read().await;
+    let base = state.prompts.base_or_default(&overrides);
+    let decision = state.prompts.decision_or_default(&overrides);
+    let action_execution = state.prompts.action_execution_or_default(&overrides);
+    drop(overrides);
+    let runtime = capture_basic_thought_process_config(
+        &state,
+        &state.runtime.modules.runtime,
+        &base,
+        &decision,
+        &action_execution,
+    )
+    .await
+    .map_err(|error| {
+        eprintln!("FULL_EXPERIMENT_TEMPLATE_FAILED error={error}");
+        (StatusCode::INTERNAL_SERVER_ERROR, error)
+    })?;
+    Ok(Json(full_experiment_template(&runtime).into()))
+}
+
+async fn admin_run_full_experiment(
+    State(state): State<AppState>,
+    Json(payload): Json<FullExperimentRunRequest>,
+) -> Result<Json<FullExperimentRunResponse>, (StatusCode, String)> {
+    let store = ExecutionStore::new(state.services.db.clone());
+    let (result, execution) =
+        execute_persisted_full_experiment(&store, payload.input, payload.configuration)
+            .await
+            .map_err(|error| {
+                eprintln!("FULL_EXPERIMENT_HTTP_FAILED error={error}");
+                (StatusCode::BAD_REQUEST, error)
+            })?;
+    Ok(Json(FullExperimentRunResponse { execution, result }))
 }
 
 async fn admin_run_contributor_experiment(

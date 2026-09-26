@@ -214,6 +214,17 @@ impl LlmAdapter for FixtureAdapter {
 pub(crate) fn build_experiment_adapter(
     config: &ComponentExperimentConfig,
 ) -> Result<(Arc<dyn LlmAdapter>, Option<ProviderRequestBudget>), ComponentExperimentFailure> {
+    build_experiment_adapter_with_provider_request_budget(config, None)
+}
+
+/// Builds a tool-free adapter for an experiment. A full experiment supplies
+/// one shared budget so every chargeable component reserves from the same
+/// allowance; standalone component experiments retain their own budget.
+pub(crate) fn build_experiment_adapter_with_provider_request_budget(
+    config: &ComponentExperimentConfig,
+    shared_provider_request_budget: Option<ProviderRequestBudget>,
+) -> Result<(Arc<dyn LlmAdapter>, Option<ProviderRequestBudget>), ComponentExperimentFailure> {
+    validate_experiment_adapter_config(config)?;
     match &config.adapter {
         ExperimentAdapterConfig::Fixture { response } => Ok((
             Arc::new(FixtureAdapter {
@@ -228,29 +239,13 @@ pub(crate) fn build_experiment_adapter(
             max_output_tokens,
             paid_provider_request_limit,
         } => {
-            if model.trim().is_empty() {
-                return Err(ComponentExperimentFailure::Configuration {
-                    message: "component experiment response_api model must not be empty"
-                        .to_string(),
-                });
-            }
-            if instructions.trim().is_empty() {
-                return Err(ComponentExperimentFailure::Configuration {
-                    message: "component experiment response_api instructions must not be empty"
-                        .to_string(),
-                });
-            }
-            if *paid_provider_request_limit == 0 {
-                return Err(ComponentExperimentFailure::Configuration {
-                    message: "component experiment paid provider request limit must be positive"
-                        .to_string(),
-                });
-            }
-            let provider_request_budget = ProviderRequestBudget::new(
-                ProviderRequestBudgetDeclaration::paid_provider_requests(
-                    *paid_provider_request_limit,
-                ),
-            );
+            let provider_request_budget = shared_provider_request_budget.unwrap_or_else(|| {
+                ProviderRequestBudget::new(
+                    ProviderRequestBudgetDeclaration::paid_provider_requests(
+                        *paid_provider_request_limit,
+                    ),
+                )
+            });
             let adapter = build_experiment_response_api_llm(
                 ResponseApiConfig {
                     model: model.clone(),
@@ -268,6 +263,37 @@ pub(crate) fn build_experiment_adapter(
             Ok((adapter, Some(provider_request_budget)))
         }
     }
+}
+
+pub(crate) fn validate_experiment_adapter_config(
+    config: &ComponentExperimentConfig,
+) -> Result<(), ComponentExperimentFailure> {
+    if let ExperimentAdapterConfig::ResponseApi {
+        model,
+        instructions,
+        paid_provider_request_limit,
+        ..
+    } = &config.adapter
+    {
+        if model.trim().is_empty() {
+            return Err(ComponentExperimentFailure::Configuration {
+                message: "component experiment response_api model must not be empty".to_string(),
+            });
+        }
+        if instructions.trim().is_empty() {
+            return Err(ComponentExperimentFailure::Configuration {
+                message: "component experiment response_api instructions must not be empty"
+                    .to_string(),
+            });
+        }
+        if *paid_provider_request_limit == 0 {
+            return Err(ComponentExperimentFailure::Configuration {
+                message: "component experiment paid provider request limit must be positive"
+                    .to_string(),
+            });
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn execute_component_experiment<I, O, F>(
@@ -654,6 +680,58 @@ where
     let execution_id = &persisted.execution_id;
     let full_output = serde_json::to_value(execution)
         .map_err(|error| format!("component experiment output serialization failed: {error}"))?;
+    finish_persisted_component_call(
+        persistence,
+        execution_id,
+        &persisted.component_call_id,
+        execution,
+        finished_at_ms,
+    )
+    .await?;
+    let error = execution
+        .error
+        .as_ref()
+        .map(ComponentExperimentFailure::message);
+    let require_error = || {
+        error.clone().ok_or_else(|| format!(
+            "component experiment failure is missing its required error: execution_id={execution_id} component_call_id={}",
+            persisted.component_call_id,
+        ))
+    };
+    let terminal = match execution.state {
+        ComponentExperimentState::Completed if completed_no_action => {
+            ExecutionTerminalOutcome::CompletedNoAction {
+                output: Some(full_output),
+            }
+        }
+        ComponentExperimentState::Completed => ExecutionTerminalOutcome::Completed {
+            output: full_output,
+        },
+        ComponentExperimentState::BudgetStopped => ExecutionTerminalOutcome::BudgetStopped {
+            error: require_error()?,
+        },
+        ComponentExperimentState::Failed => ExecutionTerminalOutcome::Failed {
+            error: require_error()?,
+        },
+    };
+    persistence
+        .finish_execution(execution_id, terminal, finished_at_ms)
+        .await
+}
+
+/// Finishes one component call without changing the enclosing execution. Full
+/// experiments use this to retain a single execution record across their DAG.
+pub(crate) async fn finish_persisted_component_call<I, O>(
+    persistence: &dyn ComponentExperimentPersistence,
+    execution_id: &str,
+    component_call_id: &str,
+    execution: &ComponentExperimentEnvelope<I, O>,
+    finished_at_ms: i64,
+) -> Result<(), String>
+where
+    I: Serialize,
+    O: Serialize,
+{
     let typed_output = execution
         .output
         .as_ref()
@@ -668,8 +746,7 @@ where
         .map(ComponentExperimentFailure::message);
     let require_error = || {
         error.clone().ok_or_else(|| format!(
-            "component experiment failure is missing its required error: execution_id={execution_id} component_call_id={}",
-            persisted.component_call_id,
+            "component experiment failure is missing its required error: execution_id={execution_id} component_call_id={component_call_id}",
         ))
     };
     let component_outcome = match execution.state {
@@ -702,7 +779,7 @@ where
     persistence
         .finish_component_call(
             execution_id,
-            &persisted.component_call_id,
+            component_call_id,
             component_outcome,
             finished_at_ms,
         )
@@ -712,18 +789,18 @@ where
             let usage = provider_call.usage.as_ref();
             let elapsed_ms = i64::try_from(provider_call.elapsed_ms).map_err(|_| {
                 format!(
-                    "component experiment provider elapsed time exceeds signed 64-bit range: component_call_id={} provider_ordinal={} elapsed_ms={}",
-                    persisted.component_call_id, provider_call.ordinal, provider_call.elapsed_ms
+                        "component experiment provider elapsed time exceeds signed 64-bit range: component_call_id={} provider_ordinal={} elapsed_ms={}",
+                    component_call_id, provider_call.ordinal, provider_call.elapsed_ms
                 )
             })?;
             persistence
                 .record_call_usage(CallUsageRecord {
                     call_id: format!(
                         "{}:adapter:{}:provider:{}",
-                        persisted.component_call_id, call.ordinal, provider_call.ordinal
+                        component_call_id, call.ordinal, provider_call.ordinal
                     ),
-                    execution_id: execution_id.clone(),
-                    component_call_id: Some(persisted.component_call_id.clone()),
+                    execution_id: execution_id.to_string(),
+                    component_call_id: Some(component_call_id.to_string()),
                     provider_call_id: provider_call.provider_response_id.clone(),
                     kind: PaidCallKind::Llm,
                     model: execution
@@ -743,25 +820,7 @@ where
                 .await?;
         }
     }
-    let terminal = match execution.state {
-        ComponentExperimentState::Completed if completed_no_action => {
-            ExecutionTerminalOutcome::CompletedNoAction {
-                output: Some(full_output),
-            }
-        }
-        ComponentExperimentState::Completed => ExecutionTerminalOutcome::Completed {
-            output: full_output,
-        },
-        ComponentExperimentState::BudgetStopped => ExecutionTerminalOutcome::BudgetStopped {
-            error: require_error()?,
-        },
-        ComponentExperimentState::Failed => ExecutionTerminalOutcome::Failed {
-            error: require_error()?,
-        },
-    };
-    persistence
-        .finish_execution(execution_id, terminal, finished_at_ms)
-        .await
+    Ok(())
 }
 
 fn system_epoch_milliseconds() -> Result<i64, String> {

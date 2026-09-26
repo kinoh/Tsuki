@@ -5,6 +5,9 @@ use crate::{
     application::component_experiment_service::{
         ComponentExperimentConfig, ComponentExperimentEnvelope,
     },
+    application::full_experiment_service::{
+        FullExperimentConfig, FullExperimentResult, FullExperimentTemplate,
+    },
     application::thought_process_service::{
         ActionComponentInput, ActionComponentOutput, CognitionComponentInput,
         CognitionComponentOutput, ContributorComponentInput, ContributorComponentOutput,
@@ -131,6 +134,34 @@ pub(crate) struct ContributorExperimentRunResponse {
     pub(crate) execution: ExecutionRecord,
     pub(crate) result:
         ComponentExperimentEnvelope<ContributorComponentInput, ContributorComponentOutput>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FullExperimentRunRequest {
+    pub(crate) input: CognitionComponentInput,
+    pub(crate) configuration: FullExperimentConfig,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct FullExperimentTemplateResponse {
+    pub(crate) input: CognitionComponentInput,
+    pub(crate) configuration: FullExperimentConfig,
+}
+
+impl From<FullExperimentTemplate> for FullExperimentTemplateResponse {
+    fn from(template: FullExperimentTemplate) -> Self {
+        Self {
+            input: template.input,
+            configuration: template.configuration,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct FullExperimentRunResponse {
+    pub(crate) execution: ExecutionRecord,
+    pub(crate) result: FullExperimentResult,
 }
 
 #[derive(Debug, Deserialize)]

@@ -6,6 +6,7 @@ pub mod debug_service;
 pub mod event_service;
 pub mod execution_lifecycle_service;
 pub mod execution_service;
+pub mod full_experiment_service;
 pub mod history_service;
 pub mod improve_approval_service;
 pub mod improve_service;
