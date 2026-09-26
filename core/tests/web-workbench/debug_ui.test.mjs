@@ -5,12 +5,19 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-const testDirectory = dirname(fileURLToPath(import.meta.url));
-const debugUiPath = join(testDirectory, "../../static/debug_ui.html");
-const fixtureDirectory = join(testDirectory, "../fixtures/component-experiments");
-const debugUiHtml = await readFile(debugUiPath, "utf8");
-const savedDecisionInput = JSON.parse(await readFile(join(fixtureDirectory, "decision-input.json"), "utf8"));
-const savedContributorInput = JSON.parse(await readFile(join(fixtureDirectory, "contributor-input.json"), "utf8"));
+const directory = dirname(fileURLToPath(import.meta.url));
+const uiPath = join(directory, "../../static/debug_ui.html");
+const fixtureDirectory = join(directory, "../fixtures/component-experiments");
+const html = await readFile(uiPath, "utf8");
+const cognitionInput = JSON.parse(
+  await readFile(join(fixtureDirectory, "cognition-input.json"), "utf8"),
+);
+const decisionInput = JSON.parse(
+  await readFile(join(fixtureDirectory, "decision-input.json"), "utf8"),
+);
+const actionInput = JSON.parse(
+  await readFile(join(fixtureDirectory, "action-execution-input.json"), "utf8"),
+);
 
 class ClassList {
   #classes = new Set();
@@ -19,7 +26,6 @@ class ClassList {
     const enabled = force === undefined ? !this.#classes.has(name) : force;
     if (enabled) this.#classes.add(name);
     else this.#classes.delete(name);
-    return enabled;
   }
 
   has(name) {
@@ -32,50 +38,13 @@ class Element {
     this.id = id;
     this.tagName = tagName.toUpperCase();
     this.children = [];
-    this.classList = new ClassList();
     this.listeners = new Map();
-    this.disabled = false;
+    this.classList = new ClassList();
+    this.value = "";
+    this.textContent = "";
     this.hidden = false;
-    this.readOnly = false;
-    this.selected = false;
+    this.disabled = false;
     this.files = [];
-    this._value = "";
-    this._textContent = "";
-  }
-
-  get options() {
-    return this.children;
-  }
-
-  get value() {
-    if (this.tagName !== "SELECT") return this._value;
-    return this.children.find((option) => option.selected)?.value || this._value;
-  }
-
-  set value(value) {
-    this._value = String(value ?? "");
-    if (this.tagName === "SELECT") {
-      for (const option of this.children) option.selected = option.value === this._value;
-    }
-  }
-
-  get selectedIndex() {
-    return this.children.findIndex((option) => option.selected);
-  }
-
-  set selectedIndex(index) {
-    this.children.forEach((option, optionIndex) => {
-      option.selected = optionIndex === index;
-    });
-  }
-
-  get textContent() {
-    return this._textContent;
-  }
-
-  set textContent(value) {
-    this._textContent = String(value ?? "");
-    if (this.tagName === "SELECT") this.children = [];
   }
 
   appendChild(child) {
@@ -88,6 +57,7 @@ class Element {
   }
 
   click() {}
+  focus() {}
 }
 
 function response(body, ok = true) {
@@ -99,520 +69,366 @@ function response(body, ok = true) {
   };
 }
 
-async function loadWorkbench(route = async () => response({})) {
-  const html = await readFile(debugUiPath, "utf8");
-  const script = html.match(/<script>\s*([\s\S]*?)\s*<\/script>/)?.[1];
-  assert.ok(script, "debug UI has an inline script");
+const fixtureConfig = (text) => ({
+  adapter: { kind: "fixture", response: { text, usage: null } },
+  adapter_invocation_limit: { limit: 1 },
+});
 
+const responseApiConfig = (limit) => ({
+  adapter: {
+    kind: "response_api",
+    model: "checked-in-test-model",
+    instructions: "checked-in test instructions",
+    temperature: null,
+    max_output_tokens: null,
+    paid_provider_request_limit: limit,
+  },
+  adapter_invocation_limit: { limit: 1 },
+});
+
+function fullConfig({
+  decision = fixtureConfig('{"actions":[],"reason":"fixture"}'),
+} = {}) {
+  return {
+    contributors: [
+      {
+        name: "curiosity",
+        context_template: "Context: {{decision_context}}",
+        configuration: fixtureConfig("curiosity fixture"),
+      },
+    ],
+    decision,
+    action_execution: fixtureConfig("action fixture"),
+    paid_provider_request_limit: 0,
+  };
+}
+
+function template() {
+  const input = structuredClone(cognitionInput);
+  input.snapshot.latest_input = "";
+  input.snapshot.recent_event_history = "";
+  return { input, configuration: fullConfig() };
+}
+
+function executionDetail(call, id = "execution-1", overrides = {}) {
+  return {
+    execution: {
+      execution_id: id,
+      execution_kind: "full_experiment",
+      status: "completed",
+      finished_at_ms: 1_789_049_072_100,
+      ...overrides,
+    },
+    component_calls: [call],
+    call_usage: [
+      {
+        component_call_id: call.component_call_id,
+        total_tokens: null,
+        elapsed_ms: null,
+      },
+    ],
+    event_references: [],
+    projections: [],
+  };
+}
+
+async function loadWorkbench(route) {
+  const script = html.match(/<script>\s*([\s\S]*?)\s*<\/script>/)?.[1];
+  assert.ok(script, "workbench has an inline script");
   const elements = new Map();
-  for (const [, id] of html.matchAll(/\bid="([^"]+)"/g)) {
-    const selectPattern = new RegExp(`<select[^>]*\\bid="${id}"`, "i");
-    elements.set(id, new Element(id, selectPattern.test(html) ? "select" : "div"));
-  }
+  for (const [, id] of html.matchAll(/\bid="([^"]+)"/g))
+    elements.set(id, new Element(id));
   const requests = [];
-  const localStorage = new Map();
-  let exportedBlob = null;
-  class TestBlob {
+  let exportedBlob;
+  const document = {
+    createElement: (tagName) => new Element("", tagName),
+    getElementById: (id) => {
+      const element = elements.get(id);
+      assert.ok(element, `missing element ${id}`);
+      return element;
+    },
+  };
+  class Blob {
     constructor(parts) {
       this.text = parts.join("");
       exportedBlob = this;
     }
   }
-  const document = {
-    body: new Element("body"),
-    createElement: (tagName) => new Element("", tagName),
-    getElementById: (id) => {
-      const element = elements.get(id);
-      assert.ok(element, `missing test DOM element: ${id}`);
-      return element;
-    },
-  };
   const context = vm.createContext({
-    Blob: TestBlob,
-    URL: {
-      createObjectURL: () => "blob:test",
-      revokeObjectURL: () => {},
-    },
-    URLSearchParams,
+    Array,
+    Blob,
+    Date,
     JSON,
     Number,
     Object,
-    Array,
-    String,
     Promise,
+    String,
+    URLSearchParams,
     console,
-    clearTimeout,
     document,
+    location: { origin: "https://workbench.example.test" },
+    URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
     fetch: async (url, options = {}) => {
       requests.push({ url, options });
       return route(url, options);
     },
-    localStorage: {
-      getItem: (key) => localStorage.get(key) || null,
-      removeItem: (key) => localStorage.delete(key),
-      setItem: (key, value) => localStorage.set(key, value),
-    },
-    setTimeout,
-    window: { location: { href: "", search: "" } },
   });
   vm.runInContext(
-    `${script}\nglobalThis.__workbench = { state, componentExperimentInput, exportComponentExperiment, importComponentExperiment, loadPersistedComponentInput, refreshEventHistoryPreview, renderExecutionDetail, renderInspection, runComponent, setInspecting };`,
+    `${script}\nglobalThis.__workbench = { state, refreshExecutions, loadExecution, selectInspection, renderAll, fullRequest, runFull, editSavedWhole, beginNodeEdit, replaySavedNode, runNode, exportNode, importNode };`,
     context,
-    { filename: debugUiPath },
+    { filename: uiPath },
   );
   await new Promise((resolve) => setImmediate(resolve));
   requests.length = 0;
   return {
     element: (id) => document.getElementById(id),
-    exportedBlob: () => exportedBlob,
     requests,
-    trigger: (id, eventName) => document.getElementById(id).listeners.get(eventName)?.(),
+    exportedBlob: () => exportedBlob,
     workbench: context.__workbench,
   };
 }
 
-const embeddedFixtureResponse = {
-  text: '{"actions":[],"reason":"fixture response"}',
-  usage: {
-    input_tokens: null,
-    output_tokens: null,
-    total_tokens: null,
-    reasoning_tokens: null,
-    cached_input_tokens: null,
-  },
-};
-
-function configureFixture(ui, responseValue = embeddedFixtureResponse) {
-  ui.element("experimentAdapter").value = "fixture";
-  ui.element("adapterInvocationLimit").value = "1";
-  ui.element("fixtureResponse").value = JSON.stringify(responseValue);
+function defaultRoute(url) {
+  if (url === "/admin/thought-process/experiments/template")
+    return response(template());
+  if (url === "/admin/executions?limit=100") return response({ items: [] });
+  return response({});
 }
 
-function decisionInput() {
-  return structuredClone(savedDecisionInput);
-}
-
-function cognitionInput() {
-  return {
-    origin: { kind: "captured", source_event_ids: ["evt-1"] },
-    event_history: [{ event_id: "evt-1", source: "user", payload: { text: "hello" } }],
-    snapshot: {
-      fixed_time_context: "<time_context>now</time_context>",
-      recent_event_history: "user: hello",
-      latest_input: "hello",
-      symbolized_input: "greeting",
-      concept_candidate_source: "text",
-      concept_candidates: ["greeting"],
-      active_concepts_and_arousal: "greeting:0.8",
-      recalled_history: "none",
-      deliberation_contributors: ["curiosity"],
-      available_actions: [],
-    },
-  };
-}
-
-function actionInput() {
-  return {
-    origin: { kind: "imported", source_record_id: "saved-1" },
-    available_actions: [{ name: "user_reply", description: "Reply", payload_description: "FocusPragmaticIntent" }],
-    selected_actions: [{
-      name: "user_reply",
-      payload: {
-        operation: "add",
-        motive: "epistemic",
-        target: "component contract",
-        aim: "state the boundary clearly",
-      },
-    }],
-    action_context: {
-      recent_event_history: "user: hello",
-      recalled_history: "none",
-      latest_input: "hello",
-    },
-    fixture_effects: [{
-      action_index: 0,
-      action_name: "user_reply",
-      expected_rendered_input: "component contract",
-      output: "fixture realization",
-      error: null,
-    }],
-  };
-}
-
-function experimentEnvelope(component, state = "completed", overrides = {}) {
-  return {
-    component,
-    input: {},
-    state,
-    duration_ms: 0,
-    calls: [],
-    output: state === "completed" ? {} : null,
-    error: state === "failed" ? { message: "fixture failure" } : null,
-    adapter_invocations: [],
-    provider_request_budget: null,
-    memory_observations: { reads: [] },
-    memory_changes: { changes: [] },
-    ...overrides,
-  };
-}
-
-function experimentResponse(component, state = "completed", resultOverrides = {}, executionOverrides = {}) {
-  return {
-    execution: {
-      execution_id: `execution-${component}-${state}`,
-      execution_kind: `component_experiment:${component}`,
-      status: state,
-      started_at_ms: 10,
-      finished_at_ms: 11,
-      ...executionOverrides,
-    },
-    result: experimentEnvelope(component, state, resultOverrides),
-  };
-}
-
-function inspectionFor(component) {
-  if (component === "deliberation") {
-    return { kind: "contributor", name: "curiosity", component: null };
-  }
-  const names = {
-    cognition: "Cognition",
-    decision: "Decision",
-    action_execution: "Action Execution",
-  };
-  return { kind: "component", name: names[component], component };
-}
-
-test("execution inspection exposes observations, not queue or operator-disposition controls", () => {
-  assert.match(debugUiHtml, /finish not observed/);
+test("reviewed UI uses connected direct DAG paths and progressive disclosure", () => {
+  assert.match(html, /class="dag-paths"/);
+  assert.match(html, /M 150 66 C 235 8, 365 8, 445 66/);
+  assert.match(html, /M 150 78 C 290 142, 510 142, 630 78/);
+  assert.match(html, /完全なスナップショット入力を編集/);
+  assert.match(html, /replayNode/);
   assert.doesNotMatch(
-    debugUiHtml,
-    /completion-unknown|unknownDisposition|unknownReason|resolveUnknown|resolveCompletionUnknown|execution\.attempt_count/,
+    html,
+    /thought-process\/run|dry-run-events\/commit|completion-unknown/,
   );
 });
 
-test("fixture configuration embeds its response and never serializes a server-local path", () => {
-  assert.match(debugUiHtml, /Embedded Fixture Response JSON/);
-  assert.doesNotMatch(debugUiHtml, /fixturePath|fixture_path|server-local fixture path/);
-});
-
-test("a named contributor runs directly with the same typed input as the CLI", async () => {
-  const ui = await loadWorkbench(async (url) => {
-    if (url === "/admin/thought-process/experiments/contributor") {
-      return response(experimentResponse("deliberation:curiosity"));
-    }
-    return response({ items: [] });
-  });
-  configureFixture(ui, { ...embeddedFixtureResponse, text: "contributor fixture" });
-  ui.workbench.setInspecting(inspectionFor("deliberation"));
-  ui.element("syntheticInput").value = JSON.stringify(savedContributorInput);
-  await ui.workbench.runComponent("deliberation");
-
-  const request = ui.requests.find((item) => item.url === "/admin/thought-process/experiments/contributor");
-  assert.ok(request);
-  assert.deepEqual(JSON.parse(request.options.body).input, savedContributorInput);
-  assert.deepEqual(JSON.parse(request.options.body).configuration.adapter.response, {
-    ...embeddedFixtureResponse,
-    text: "contributor fixture",
-  });
-  assert.equal(ui.requests.filter((item) => String(item.url).includes("/experiments/")).length, 1);
-});
-
-test("direct typed Decision input uses only the isolated experiment contract", async () => {
-  const ui = await loadWorkbench(async (url) => {
-    if (url === "/admin/thought-process/experiments/decision") {
-      return response(experimentResponse("decision", "completed", {
-        adapter_invocations: [{ adapter: "fixture", usage: null }],
-        provider_request_budget: null,
-      }));
-    }
-    if (String(url).startsWith("/admin/executions")) return response({ items: [] });
-    return response({});
-  });
-  const input = decisionInput();
-  configureFixture(ui);
-  ui.workbench.setInspecting(inspectionFor("decision"));
-  ui.element("syntheticInput").value = JSON.stringify(input);
-  ui.workbench.renderInspection();
-
-  await ui.workbench.runComponent("decision");
-
-  const request = ui.requests.find((item) => item.url === "/admin/thought-process/experiments/decision");
-  assert.ok(request);
-  assert.deepEqual(JSON.parse(request.options.body), {
-    input,
-    configuration: {
-      adapter: { kind: "fixture", response: embeddedFixtureResponse },
-      adapter_invocation_limit: { limit: 1 },
-    },
-  });
-  assert.equal("lastRun" in ui.workbench.state, false);
-  const displayed = JSON.parse(ui.element("output").textContent);
-  assert.equal(displayed.execution.execution_id, "execution-decision-completed");
-  assert.deepEqual(displayed.result.adapter_invocations, [{ adapter: "fixture", usage: null }]);
-  assert.equal(displayed.result.provider_request_budget, null);
-  assert.match(ui.element("componentStatus").textContent, /completed/);
-  assert.match(ui.element("componentStatus").textContent, /Adapter invocations:/);
-  assert.equal(ui.element("componentStatus").classList.has("error"), false);
-  assert.equal(ui.requests.some((item) => String(item.url).includes("thought-process/run")), false);
-});
-
-test("cognition and action execution run directly without LLM configuration", async () => {
-  const cases = [
-    ["cognition", "/admin/thought-process/experiments/cognition", cognitionInput()],
-    ["action_execution", "/admin/thought-process/experiments/action-execution", actionInput()],
-  ];
-
-  for (const [component, endpoint, input] of cases) {
-    const ui = await loadWorkbench(async (url) => {
-      if (url === endpoint) return response(experimentResponse(component));
-      if (String(url).startsWith("/admin/executions")) return response({ items: [] });
-      return response({});
-    });
-    ui.workbench.setInspecting(inspectionFor(component));
-    ui.element("syntheticInput").value = JSON.stringify(input);
-    ui.workbench.renderInspection();
-
-    assert.equal(ui.element("llmExperimentConfiguration").hidden, true);
-    await ui.workbench.runComponent(component);
-
-    const request = ui.requests.find((item) => item.url === endpoint);
-    assert.ok(request);
-    assert.deepEqual(JSON.parse(request.options.body), { input });
-    assert.equal(Object.hasOwn(JSON.parse(request.options.body), "configuration"), false);
-    const displayed = JSON.parse(ui.element("output").textContent);
-    assert.equal(displayed.execution.execution_id, `execution-${component}-completed`);
-    assert.equal(displayed.result.provider_request_budget, null);
-    assert.deepEqual(displayed.result.adapter_invocations, []);
-    assert.equal(ui.requests.some((item) => String(item.url).includes("thought-process/run")), false);
-  }
-});
-
-test("history preview sends only read-only request fields", async () => {
-  const ui = await loadWorkbench(async (url) => {
-    if (url === "/admin/thought-process/event-history") return response({ event_history: [] });
-    return response({ items: [] });
-  });
-  ui.element("inputText").value = "preview only";
-  ui.element("historyLimit").value = "7";
-
-  await ui.workbench.refreshEventHistoryPreview();
-
-  const request = ui.requests.find((item) => item.url === "/admin/thought-process/event-history");
-  assert.ok(request);
-  assert.deepEqual(JSON.parse(request.options.body), {
-    input: "preview only",
-    history_limit: 7,
-  });
-});
-
-test("saved component input preserves prompt, nullable usage, memory evidence, and rerun comparison", async () => {
-  const ui = await loadWorkbench(async (url) => {
-    if (url === "/admin/thought-process/experiments/decision") return response(experimentResponse("decision"));
-    if (String(url).startsWith("/admin/executions")) return response({ items: [] });
-    return response({});
-  });
-  const input = decisionInput();
-  const memoryObservations = {
-    reads: [{ kind: "conversation_recall", input: { query: "hello" }, output: { entries: [] }, error: null }],
-  };
-  const memoryChanges = {
-    changes: [
-      {
-        kind: "recall_query",
-        input: { query: "hello" },
-        status: { kind: "intended" },
-      },
-      {
-        kind: "recall_query",
-        input: { query: "hello" },
-        status: { kind: "applied" },
-      },
-      {
-        kind: "recall_query",
-        input: { query: "hello" },
-        status: { kind: "failure", error: "experiment_write_disabled" },
-      },
-      {
-        kind: "recall_query",
-        input: { query: "hello" },
-        status: { kind: "unknown" },
-      },
-    ],
-  };
-  const call = {
-    component_call_id: "call-1",
-    component: "decision",
-    status: "completed",
-    input,
-    rendered_prompt: "captured prompt",
-    output: { actions: [], reason: "no action" },
-    error: null,
-    memory_observations: memoryObservations,
-    memory_changes: memoryChanges,
-    started_at_ms: 10,
-    finished_at_ms: 11,
-  };
-  ui.workbench.state.selectedExecution = {
-    execution: { execution_id: "execution-1" },
-    component_calls: [call],
-    call_usage: [{ component_call_id: "call-1", total_tokens: null, elapsed_ms: null, error: null }],
-  };
-  ui.workbench.renderExecutionDetail();
-  ui.workbench.loadPersistedComponentInput();
-
-  assert.deepEqual(JSON.parse(ui.element("syntheticInput").value), input);
-  assert.match(ui.element("inputOrigin").textContent, /Saved observation/);
-  assert.equal(ui.element("promptEditor").value, "captured prompt");
-  assert.equal(ui.element("promptEditor").readOnly, true);
-  assert.deepEqual(JSON.parse(ui.element("output").textContent), { actions: [], reason: "no action" });
-  const metrics = JSON.parse(ui.element("metricsOutput").textContent);
-  assert.equal(metrics.call_usage[0].total_tokens, null);
-  assert.deepEqual(metrics.component_call.memory_observations, memoryObservations);
-  assert.deepEqual(metrics.component_call.memory_changes, memoryChanges);
+test("inspection is read-only and uses the actual page origin", async () => {
+  const ui = await loadWorkbench(defaultRoute);
+  assert.equal(ui.workbench.state.fullConfig.paid_provider_request_limit, 0);
+  assert.equal(
+    ui.element("connectionLocation").textContent,
+    "https://workbench.example.test",
+  );
+  await ui.workbench.refreshExecutions();
   assert.deepEqual(
-    metrics.component_call.memory_changes.changes.map((change) => change.status.kind),
-    ["intended", "applied", "failure", "unknown"],
+    ui.requests.map((request) => request.url),
+    ["/admin/executions?limit=100"],
   );
-
-  configureFixture(ui);
-  await ui.workbench.runComponent("decision");
-  const comparison = JSON.parse(ui.element("output").textContent);
-  assert.equal(comparison.original.component_call.component_call_id, "call-1");
-  assert.equal(comparison.rerun.execution.execution_id, "execution-decision-completed");
-  assert.equal(comparison.rerun.result.state, "completed");
+  assert.equal(
+    ui.requests.some((request) => request.options.method === "POST"),
+    false,
+  );
 });
 
-test("saved input can select each standalone component without making a request", async () => {
-  const cases = [
-    ["cognition", cognitionInput()],
-    ["decision", decisionInput()],
-    ["deliberation:curiosity", savedContributorInput],
-    ["action_execution", actionInput()],
-  ];
-  for (const [component, input] of cases) {
-    const ui = await loadWorkbench(async () => response({ items: [] }));
-    ui.workbench.state.selectedExecution = {
-      execution: { execution_id: `execution-${component}` },
-      component_calls: [{
-        component_call_id: `call-${component}`,
-        component,
-        status: "completed",
-        input,
-        rendered_prompt: null,
-        output: {},
-        error: null,
-        memory_observations: { reads: [] },
-        memory_changes: { changes: [] },
-        started_at_ms: 10,
-        finished_at_ms: 11,
-      }],
-      call_usage: [],
-    };
-    ui.workbench.renderExecutionDetail();
-    ui.workbench.loadPersistedComponentInput();
+test("global paid limit changes response-api adapters only and keeps fixture configs valid", async () => {
+  const ui = await loadWorkbench(defaultRoute);
+  ui.workbench.state.fullConfig = fullConfig({
+    decision: responseApiConfig(1),
+  });
+  ui.element("draftInput").value = "今日はちょっと疲れた";
+  ui.element("paidLimit").value = "2";
+  const payload = ui.workbench.fullRequest();
 
-    assert.deepEqual(JSON.parse(ui.element("syntheticInput").value), input);
-    assert.match(ui.element("inputOrigin").textContent, /Saved observation/);
-    assert.equal(ui.requests.length, 0);
-  }
+  assert.equal(payload.configuration.paid_provider_request_limit, 2);
+  assert.equal(
+    payload.configuration.decision.adapter.paid_provider_request_limit,
+    2,
+  );
+  assert.equal(
+    Object.hasOwn(
+      payload.configuration.contributors[0].configuration.adapter,
+      "paid_provider_request_limit",
+    ),
+    false,
+  );
+  assert.equal(
+    Object.hasOwn(
+      payload.configuration.action_execution.adapter,
+      "paid_provider_request_limit",
+    ),
+    false,
+  );
 });
 
-test("import and export retain all typed inputs and embedded fixture data without a request", async () => {
-  const cases = [
-    ["cognition", cognitionInput(), null],
-    ["decision", decisionInput(), {
-      adapter: { kind: "fixture", response: embeddedFixtureResponse },
-      adapter_invocation_limit: { limit: 1 },
-    }],
-    ["deliberation:curiosity", savedContributorInput, {
-      adapter: { kind: "fixture", response: embeddedFixtureResponse },
-      adapter_invocation_limit: { limit: 1 },
-    }],
-    ["action_execution", actionInput(), null],
-  ];
-  for (const [component, input, configuration] of cases) {
-    const ui = await loadWorkbench(async () => response({ items: [] }));
-    await ui.workbench.importComponentExperiment({
-      text: async () => JSON.stringify({
-        schema: "tsuki.component_experiment.v1",
-        mode: "experiment",
-        component,
-        input,
-        ...(configuration ? { configuration } : {}),
-      }),
-    });
+test("whole edit clones saved full input/config, labels edited origin, and preserves captured history", async () => {
+  const savedInput = structuredClone(cognitionInput);
+  const savedConfig = fullConfig();
+  const call = {
+    component: "decision",
+    component_call_id: "decision-1",
+    status: "completed",
+    input: decisionInput,
+    settings: savedConfig.decision,
+    output: { actions: [] },
+  };
+  const ui = await loadWorkbench(defaultRoute);
+  ui.workbench.state.selectedExecution = executionDetail(call, "saved-full", {
+    input: savedInput,
+    config: savedConfig,
+  });
+  ui.workbench.state.selectedCall = call;
+  ui.workbench.editSavedWhole();
+  ui.element("draftInput").value = "編集した入力";
+  const payload = ui.workbench.fullRequest();
 
-    ui.workbench.exportComponentExperiment();
-
-    const exported = JSON.parse(ui.exportedBlob().text);
-    assert.equal(exported.component, component);
-    assert.deepEqual(exported.input, input);
-    assert.deepEqual(exported.configuration, configuration ?? undefined);
-    assert.match(ui.element("inputOrigin").textContent, /Imported/);
-    assert.equal(ui.requests.length, 0);
-  }
+  assert.deepEqual(ui.workbench.state.fullConfig, savedConfig);
+  assert.equal(
+    payload.input.snapshot.recent_event_history,
+    savedInput.snapshot.recent_event_history,
+  );
+  assert.equal(
+    JSON.stringify(payload.input.origin),
+    JSON.stringify({
+      kind: "edited",
+      source_record_id: "saved-full",
+      description: "saved full execution edited in workbench",
+    }),
+  );
+  assert.equal(payload.input.snapshot.latest_input, "編集した入力");
 });
 
-test("browser edits are labeled synthetic without rewriting the supplied typed input", async () => {
-  const ui = await loadWorkbench(async () => response({ items: [] }));
-  const input = actionInput();
-  ui.workbench.setInspecting(inspectionFor("action_execution"));
-  ui.element("syntheticInput").value = JSON.stringify(input);
-  ui.trigger("syntheticInput", "input");
-
-  assert.match(ui.element("inputOrigin").textContent, /synthetic experiment input/);
-  assert.deepEqual(JSON.parse(ui.element("syntheticInput").value), input);
-  assert.equal(ui.requests.length, 0);
-});
-
-test("budget-stopped and request failures remain visible without falling back to a legacy route", async () => {
-  let experimentAttempt = 0;
-  const ui = await loadWorkbench(async (url) => {
-    if (url === "/admin/thought-process/experiments/decision") {
-      experimentAttempt += 1;
-      if (experimentAttempt === 1) return response(experimentResponse("decision", "budget_stopped"));
-      return response("fixture missing", false);
-    }
-    if (String(url).startsWith("/admin/executions")) return response({ items: [] });
+test("selected Decision same-input replay posts exact saved typed input/config and does not run downstream", async () => {
+  const configuration = fixtureConfig('{"actions":[],"reason":"fixture"}');
+  const call = {
+    component: "decision",
+    component_call_id: "decision-1",
+    status: "completed",
+    input: decisionInput,
+    settings: configuration,
+    output: { actions: [] },
+  };
+  const ui = await loadWorkbench((url) => {
+    if (url === "/admin/thought-process/experiments/template")
+      return response(template());
+    if (url === "/admin/thought-process/experiments/decision")
+      return response({ execution: { execution_id: "replay-1" } });
+    if (url === "/admin/executions?limit=100") return response({ items: [] });
+    if (url === "/admin/executions/replay-1")
+      return response(executionDetail(call, "replay-1"));
     return response({});
   });
-  ui.element("experimentAdapter").value = "response_api";
-  ui.element("experimentModel").value = "mock-model";
-  ui.element("experimentInstructions").value = "test instructions";
-  ui.element("adapterInvocationLimit").value = "1";
-  ui.element("providerRequestBudget").value = "0";
-  ui.workbench.setInspecting(inspectionFor("decision"));
-  ui.element("syntheticInput").value = JSON.stringify(decisionInput());
-  ui.workbench.renderInspection();
+  ui.workbench.state.selectedExecution = executionDetail(call);
+  ui.workbench.state.selectedCall = call;
+  ui.workbench.renderAll();
+  await ui.workbench.replaySavedNode();
 
-  await ui.workbench.runComponent("decision");
-  assert.match(ui.element("componentStatus").textContent, /budget_stopped/);
-  assert.match(ui.element("componentStatus").textContent, /usage remains unknown/);
-  assert.equal(ui.element("componentStatus").classList.has("error"), false);
-
-  await ui.workbench.runComponent("decision");
-  assert.match(ui.element("componentStatus").textContent, /fixture missing/);
-  assert.equal(ui.element("componentStatus").classList.has("error"), true);
-  assert.equal(ui.requests.some((item) => String(item.url).includes("dry-run-events/commit")), false);
+  const request = ui.requests.find(
+    (item) => item.url === "/admin/thought-process/experiments/decision",
+  );
+  assert.deepEqual(JSON.parse(request.options.body), {
+    input: decisionInput,
+    configuration,
+  });
+  assert.equal(
+    ui.requests.some(
+      (item) => item.url === "/admin/thought-process/experiments/full",
+    ),
+    false,
+  );
+  assert.match(ui.element("nodeStatus").textContent, /下流は実行していない/);
 });
 
-test("failed paid-provider experiments are not reported as free fixture runs", async () => {
-  const ui = await loadWorkbench(async (url) => {
-    if (url === "/admin/thought-process/experiments/decision") {
-      return response(experimentResponse("decision", "failed", { error: { message: "provider observation unavailable" } }));
-    }
-    return response({ items: [] });
+test("edited node input records edited origin with its saved component-call source", async () => {
+  const configuration = fixtureConfig('{"actions":[],"reason":"fixture"}');
+  const call = {
+    component: "decision",
+    component_call_id: "decision-edited",
+    status: "completed",
+    input: decisionInput,
+    settings: configuration,
+    output: { actions: [] },
+  };
+  const ui = await loadWorkbench((url) => {
+    if (url === "/admin/thought-process/experiments/template")
+      return response(template());
+    if (url === "/admin/thought-process/experiments/decision")
+      return response({ execution: { execution_id: "edited-1" } });
+    if (url === "/admin/executions?limit=100") return response({ items: [] });
+    if (url === "/admin/executions/edited-1")
+      return response(executionDetail(call, "edited-1"));
+    return response({});
   });
-  ui.element("experimentAdapter").value = "response_api";
-  ui.element("experimentModel").value = "mock-model";
-  ui.element("experimentInstructions").value = "test instructions";
-  ui.element("adapterInvocationLimit").value = "1";
-  ui.element("providerRequestBudget").value = "1";
-  ui.workbench.setInspecting(inspectionFor("decision"));
-  ui.element("syntheticInput").value = JSON.stringify(decisionInput());
-  await ui.workbench.runComponent("decision");
+  ui.workbench.state.selectedExecution = executionDetail(call);
+  ui.workbench.state.selectedCall = call;
+  ui.workbench.beginNodeEdit();
+  const edited = structuredClone(decisionInput);
+  edited.context.action_context.latest_input = "edited latest input";
+  ui.element("nodeInputJson").value = JSON.stringify(edited);
+  await ui.workbench.runNode();
 
-  assert.match(ui.element("componentStatus").textContent, /failed/);
-  assert.match(ui.element("componentStatus").textContent, /Provider usage is shown only in calls/);
-  assert.doesNotMatch(ui.element("componentStatus").textContent, /Embedded fixture response/);
+  const request = ui.requests.find(
+    (item) => item.url === "/admin/thought-process/experiments/decision",
+  );
+  assert.deepEqual(JSON.parse(request.options.body).input.origin, {
+    kind: "edited",
+    source_record_id: "decision-edited",
+    description: "saved component input edited in workbench",
+  });
+});
+
+test("full Action replay uses captured replay_input and never rewrites immutable call.input", async () => {
+  const immutableInput = structuredClone(actionInput);
+  immutableInput.fixture_effects = [];
+  const replayInput = structuredClone(actionInput);
+  const call = {
+    component: "action_execution",
+    component_call_id: "action-1",
+    status: "completed",
+    input: immutableInput,
+    settings: fixtureConfig("action fixture"),
+    output: { action_results: [] },
+  };
+  const fullOutput = {
+    components: [{ component: "action_execution", replay_input: replayInput }],
+  };
+  const ui = await loadWorkbench((url) => {
+    if (url === "/admin/thought-process/experiments/template")
+      return response(template());
+    if (url === "/admin/thought-process/experiments/action-execution")
+      return response({ execution: { execution_id: "action-replay" } });
+    if (url === "/admin/executions?limit=100") return response({ items: [] });
+    if (url === "/admin/executions/action-replay")
+      return response(executionDetail(call, "action-replay"));
+    return response({});
+  });
+  ui.workbench.state.selectedExecution = executionDetail(call, "full-1", {
+    output: fullOutput,
+  });
+  ui.workbench.state.selectedCall = call;
+  ui.workbench.beginNodeEdit();
+  assert.deepEqual(JSON.parse(ui.element("nodeInputJson").value), replayInput);
+  assert.deepEqual(call.input, immutableInput);
+  await ui.workbench.replaySavedNode();
+  const request = ui.requests.find(
+    (item) =>
+      item.url === "/admin/thought-process/experiments/action-execution",
+  );
+  assert.deepEqual(JSON.parse(request.options.body), { input: replayInput });
+});
+
+test("unrecorded full Action effects fail clearly until an authored fixture input is supplied", async () => {
+  const immutableInput = structuredClone(actionInput);
+  immutableInput.fixture_effects = [];
+  const call = {
+    component: "action_execution",
+    component_call_id: "action-1",
+    status: "completed",
+    input: immutableInput,
+    settings: fixtureConfig("action fixture"),
+    output: null,
+  };
+  const ui = await loadWorkbench(defaultRoute);
+  ui.workbench.state.selectedExecution = executionDetail(call, "full-1", {
+    output: { components: [{ component: "action_execution" }] },
+  });
+  ui.workbench.state.selectedCall = call;
+  ui.workbench.beginNodeEdit();
+  await ui.workbench.runNode();
+  assert.match(ui.element("nodeStatus").textContent, /fixture_effects/);
+  assert.equal(ui.requests.length, 0);
 });
