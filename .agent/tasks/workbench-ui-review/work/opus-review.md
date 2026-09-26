@@ -23,4 +23,4 @@ No dependencies on other workers. Escalate ambiguity or scope changes directly t
 
 ## Execution state
 
-Prepared by director; session not yet launched.
+Launched as `opus-ui-review` in Herdr pane `w4:pB`, explicit Opus 5.5 confirmed by terminal banner. Assignment submitted and working state verified. Reviewer is reading the assigned records; result pending. Director owns durable status updates.
