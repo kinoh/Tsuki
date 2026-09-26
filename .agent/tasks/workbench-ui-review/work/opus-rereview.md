@@ -16,4 +16,4 @@ Report in Japanese in this session: which prior findings are resolved or remain;
 
 ## State
 
-Assignment submitted to `opus-ui-review`; working state and receipt verified. Result pending. Independent of other work.
+Completed and collected; see `../rereview.md`. Image inspection confirmed, no mutations or live tests. Reviewer supports the overall visual direction with three concrete refinements. Director retains integration responsibility.
