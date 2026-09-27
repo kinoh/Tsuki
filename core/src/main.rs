@@ -130,7 +130,7 @@ fn component_experiment_config(
     configuration: cli::ComponentExperimentCliConfig,
 ) -> Result<application::component_experiment_service::ComponentExperimentConfig, String> {
     use application::component_experiment_service::{
-        AdapterInvocationLimit, ComponentExperimentConfig, ExperimentAdapterConfig,
+        ComponentExperimentConfig, ExperimentAdapterConfig,
     };
 
     let adapter = match configuration.adapter {
@@ -144,21 +144,14 @@ fn component_experiment_config(
             instructions,
             temperature,
             max_output_tokens,
-            paid_provider_request_limit,
         } => ExperimentAdapterConfig::ResponseApi {
             model,
             instructions,
             temperature,
             max_output_tokens,
-            paid_provider_request_limit,
         },
     };
-    Ok(ComponentExperimentConfig {
-        adapter,
-        adapter_invocation_limit: AdapterInvocationLimit {
-            limit: configuration.adapter_invocation_limit,
-        },
-    })
+    Ok(ComponentExperimentConfig { adapter })
 }
 
 fn load_component_json<T: serde::de::DeserializeOwned>(
@@ -211,7 +204,6 @@ mod assembly_tests {
         let expected: serde_json::Value = load_component_json(&path).unwrap();
         let configuration = component_experiment_config(cli::ComponentExperimentCliConfig {
             adapter: cli::ComponentExperimentAdapterCli::Fixture { fixture_path: path },
-            adapter_invocation_limit: 1,
         })
         .unwrap();
         let value = serde_json::to_value(configuration).unwrap();
@@ -228,7 +220,6 @@ mod assembly_tests {
             adapter: cli::ComponentExperimentAdapterCli::Fixture {
                 fixture_path: path.clone(),
             },
-            adapter_invocation_limit: 1,
         })
         .unwrap_err();
         assert!(error.contains("component JSON read failed"));

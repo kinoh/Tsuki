@@ -333,7 +333,7 @@ mod tests {
             assert_eq!(response["result"]["state"], "completed");
             assert_eq!(response["execution"]["status"], "completed");
             assert_eq!(response["execution"]["mode"], "experiment");
-            assert!(response["result"]["provider_request_budget"].is_null());
+            assert!(response["result"].get("provider_request_budget").is_none());
             assert_eq!(response["result"]["calls"], json!([]));
             assert!(response["result"].get("configuration").is_none());
             assert!(response["result"].get("rendered_prompt").is_none());

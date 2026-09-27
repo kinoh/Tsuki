@@ -40,7 +40,6 @@ pub(crate) enum CliCommand {
 #[derive(Debug, Clone)]
 pub(crate) struct ComponentExperimentCliConfig {
     pub(crate) adapter: ComponentExperimentAdapterCli,
-    pub(crate) adapter_invocation_limit: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -53,7 +52,6 @@ pub(crate) enum ComponentExperimentAdapterCli {
         instructions: String,
         temperature: Option<f32>,
         max_output_tokens: Option<u32>,
-        paid_provider_request_limit: usize,
     },
 }
 
@@ -178,8 +176,6 @@ fn parse_run_component_command(args: &[String], contributor: bool) -> Result<Cli
     let mut instructions = None;
     let mut temperature = None;
     let mut max_output_tokens = None;
-    let mut adapter_invocation_limit = None;
-    let mut provider_request_budget = None;
     let mut idx = 0usize;
     while idx < args.len() {
         let option = &args[idx];
@@ -206,39 +202,19 @@ fn parse_run_component_command(args: &[String], contributor: bool) -> Result<Cli
                         .map_err(|err| format!("invalid --max-output-tokens: {}", err))?,
                 )
             }
-            "--adapter-invocation-limit" => {
-                adapter_invocation_limit = Some(
-                    value
-                        .parse::<usize>()
-                        .map_err(|err| format!("invalid --adapter-invocation-limit: {}", err))?,
-                )
-            }
-            "--provider-request-budget" => {
-                provider_request_budget = Some(
-                    value
-                        .parse::<usize>()
-                        .map_err(|err| format!("invalid --provider-request-budget: {}", err))?,
-                )
-            }
             _ => return Err(format!("unknown option for {}: {}", command, option)),
         }
         idx += 2;
     }
     let input_path = input_path.ok_or_else(|| format!("{} requires --input PATH", command))?;
-    let adapter_invocation_limit = adapter_invocation_limit
-        .ok_or_else(|| format!("{} requires --adapter-invocation-limit N", command))?;
     let adapter = match adapter.as_deref() {
         Some("fixture") => {
             if model.is_some()
                 || instructions.is_some()
                 || temperature.is_some()
                 || max_output_tokens.is_some()
-                || provider_request_budget.is_some()
             {
-                return Err(
-                    "fixture adapter accepts --fixture and --adapter-invocation-limit only"
-                        .to_string(),
-                );
+                return Err("fixture adapter accepts --fixture only".to_string());
             }
             ComponentExperimentAdapterCli::Fixture {
                 fixture_path: fixture_path.ok_or("fixture adapter requires --fixture PATH")?,
@@ -254,8 +230,6 @@ fn parse_run_component_command(args: &[String], contributor: bool) -> Result<Cli
                     .ok_or("response-api adapter requires --instructions TEXT")?,
                 temperature,
                 max_output_tokens,
-                paid_provider_request_limit: provider_request_budget
-                    .ok_or("response-api adapter requires --provider-request-budget N")?,
             }
         }
         Some(other) => return Err(format!("unknown component adapter: {}", other)),
@@ -266,10 +240,7 @@ fn parse_run_component_command(args: &[String], contributor: bool) -> Result<Cli
             ))
         }
     };
-    let configuration = ComponentExperimentCliConfig {
-        adapter,
-        adapter_invocation_limit,
-    };
+    let configuration = ComponentExperimentCliConfig { adapter };
     if contributor {
         Ok(CliCommand::RunContributor {
             input_path,
@@ -306,10 +277,14 @@ fn print_usage() {
     println!("  tsuki-core-rust component run-cognition --input PATH");
     println!("  tsuki-core-rust component inspect-action-execution --input PATH");
     println!("  tsuki-core-rust component run-action-execution --input PATH");
-    println!("  tsuki-core-rust component run-decision --input PATH --adapter fixture --fixture PATH --adapter-invocation-limit N");
-    println!("  tsuki-core-rust component run-contributor --input PATH --adapter fixture --fixture PATH --adapter-invocation-limit N");
-    println!("  tsuki-core-rust component run-decision --input PATH --adapter response-api --model NAME --instructions TEXT [--temperature N] [--max-output-tokens N] --provider-request-budget N --adapter-invocation-limit N");
-    println!("  tsuki-core-rust component run-contributor --input PATH --adapter response-api --model NAME --instructions TEXT [--temperature N] [--max-output-tokens N] --provider-request-budget N --adapter-invocation-limit N");
+    println!(
+        "  tsuki-core-rust component run-decision --input PATH --adapter fixture --fixture PATH"
+    );
+    println!(
+        "  tsuki-core-rust component run-contributor --input PATH --adapter fixture --fixture PATH"
+    );
+    println!("  tsuki-core-rust component run-decision --input PATH --adapter response-api --model NAME --instructions TEXT [--temperature N] [--max-output-tokens N]");
+    println!("  tsuki-core-rust component run-contributor --input PATH --adapter response-api --model NAME --instructions TEXT [--temperature N] [--max-output-tokens N]");
 }
 
 #[cfg(test)]
@@ -334,8 +309,8 @@ mod tests {
     }
 
     #[test]
-    fn component_run_requires_explicit_adapter_invocation_limit() {
-        let error = parse_cli_args(vec![
+    fn component_run_parses_fixture_adapter_without_limit_flags() {
+        let command = parse_cli_args(vec![
             "component".to_string(),
             "run-decision".to_string(),
             "--input".to_string(),
@@ -345,14 +320,23 @@ mod tests {
             "--fixture".to_string(),
             "fixture.json".to_string(),
         ])
-        .expect_err("adapter invocation limit must be explicit");
+        .expect("fixture adapter must not require a limit flag");
 
-        assert_eq!(error, "run-decision requires --adapter-invocation-limit N");
+        assert!(matches!(
+            command,
+            CliCommand::RunDecision { input_path, configuration }
+                if input_path == PathBuf::from("saved.json")
+                    && matches!(
+                        &configuration.adapter,
+                        ComponentExperimentAdapterCli::Fixture { fixture_path }
+                            if fixture_path == &PathBuf::from("fixture.json")
+                    )
+        ));
     }
 
     #[test]
-    fn component_run_parses_explicit_fixture_adapter() {
-        let command = parse_cli_args(vec![
+    fn component_run_rejects_removed_limit_flags() {
+        let error = parse_cli_args(vec![
             "component".to_string(),
             "run-decision".to_string(),
             "--input".to_string(),
@@ -364,26 +348,17 @@ mod tests {
             "--adapter-invocation-limit".to_string(),
             "0".to_string(),
         ])
-        .expect("must parse");
+        .expect_err("removed limit flag must fail fast");
 
-        assert!(matches!(
-            command,
-            CliCommand::RunDecision {
-                input_path,
-                configuration,
-            } if input_path == PathBuf::from("saved.json")
-                && matches!(
-                    &configuration.adapter,
-                    ComponentExperimentAdapterCli::Fixture { fixture_path }
-                        if fixture_path == &PathBuf::from("fixture.json")
-                )
-                && configuration.adapter_invocation_limit == 0
-        ));
+        assert_eq!(
+            error,
+            "unknown option for run-decision: --adapter-invocation-limit"
+        );
     }
 
     #[test]
-    fn response_api_run_requires_provider_request_budget() {
-        let error = parse_cli_args(vec![
+    fn response_api_run_parses_without_provider_budget() {
+        let command = parse_cli_args(vec![
             "component".to_string(),
             "run-contributor".to_string(),
             "--input".to_string(),
@@ -394,14 +369,13 @@ mod tests {
             "test-model".to_string(),
             "--instructions".to_string(),
             "test instructions".to_string(),
-            "--adapter-invocation-limit".to_string(),
-            "1".to_string(),
         ])
-        .expect_err("provider request budget must be explicit");
+        .expect("response API adapter must not require a provider budget");
 
-        assert_eq!(
-            error,
-            "response-api adapter requires --provider-request-budget N"
-        );
+        assert!(matches!(
+            command,
+            CliCommand::RunContributor { configuration, .. }
+                if matches!(configuration.adapter, ComponentExperimentAdapterCli::ResponseApi { .. })
+        ));
     }
 }

@@ -1,6 +1,6 @@
 # Agent Tasks
 
-- [Workbench without call limits](tasks/workbench-no-limits/brief.md): active; remove imposed experiment caps and preserve usage observations.
+- [Workbench without call limits](tasks/workbench-no-limits/brief.md): complete; removed imposed experiment caps, preserved usage observations, Rust173/Web17/API/browser verification passed.
 
 - [Workbench implementation](tasks/workbench-implementation/brief.md): complete; reviewed UI, isolated full-run API, and fixture/browser verification. Existing local backend requires restart to load new routes; see task status.
 

@@ -558,12 +558,7 @@ fn isolated_component_envelope<I, O>(
             rendered_prompt: None,
             state: ComponentExperimentState::Completed,
             duration_ms: started.elapsed().as_millis(),
-            adapter_invocations: AdapterInvocationAccounting {
-                limit: 0,
-                consumed: 0,
-                remaining: 0,
-            },
-            provider_request_budget: None,
+            adapter_invocations: AdapterInvocationAccounting { consumed: 0 },
             calls: Vec::new(),
             output: Some(output),
             error: None,
@@ -577,12 +572,7 @@ fn isolated_component_envelope<I, O>(
             rendered_prompt: None,
             state: ComponentExperimentState::Failed,
             duration_ms: started.elapsed().as_millis(),
-            adapter_invocations: AdapterInvocationAccounting {
-                limit: 0,
-                consumed: 0,
-                remaining: 0,
-            },
-            provider_request_budget: None,
+            adapter_invocations: AdapterInvocationAccounting { consumed: 0 },
             calls: Vec::new(),
             output: None,
             error: Some(ComponentExperimentFailure::Configuration { message }),
@@ -2205,37 +2195,28 @@ pub(crate) async fn execute_saved_decision_experiment(
             message,
         );
     }
-    let (adapter, provider_request_budget) =
-        match crate::application::component_experiment_service::build_experiment_adapter(
-            &configuration,
-        ) {
-            Ok(adapter) => adapter,
-            Err(error) => {
-                return reject_component_experiment(
-                    "decision",
-                    input,
-                    configuration,
-                    rendered_prompt,
-                    error.message(),
-                )
-            }
-        };
-    execute_saved_decision_experiment_with_adapter(
-        input,
-        configuration,
-        adapter,
-        provider_request_budget,
-    )
-    .await
+    let adapter = match crate::application::component_experiment_service::build_experiment_adapter(
+        &configuration,
+    ) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            return reject_component_experiment(
+                "decision",
+                input,
+                configuration,
+                rendered_prompt,
+                error.message(),
+            )
+        }
+    };
+    execute_saved_decision_experiment_with_adapter(input, configuration, adapter).await
 }
 
-/// Runs a validated saved Decision input using a caller-supplied tool-free
-/// adapter. Full experiments use this to share one provider-request budget.
+/// Runs a validated saved Decision input using a caller-supplied tool-free adapter.
 pub(crate) async fn execute_saved_decision_experiment_with_adapter(
     input: DecisionComponentInput,
     configuration: ComponentExperimentConfig,
     adapter: Arc<dyn LlmAdapter>,
-    provider_request_budget: Option<crate::provider_request_budget::ProviderRequestBudget>,
 ) -> ComponentExperimentEnvelope<DecisionComponentInput, DecisionOutput> {
     let rendered_prompt = render_decision_input(&input.context, &input.contributions);
     if let Err(message) = validate_decision_component_input(&input) {
@@ -2253,7 +2234,6 @@ pub(crate) async fn execute_saved_decision_experiment_with_adapter(
         rendered_prompt,
         configuration,
         adapter,
-        provider_request_budget,
         move |response| decode_decision_output(&input, response).map_err(|error| error.message()),
     )
     .await
@@ -2273,37 +2253,28 @@ pub(crate) async fn execute_saved_contributor_experiment(
             message,
         );
     }
-    let (adapter, provider_request_budget) =
-        match crate::application::component_experiment_service::build_experiment_adapter(
-            &configuration,
-        ) {
-            Ok(adapter) => adapter,
-            Err(error) => {
-                return reject_component_experiment(
-                    format!("deliberation:{}", input.contributor_name),
-                    input,
-                    configuration,
-                    rendered_prompt,
-                    error.message(),
-                )
-            }
-        };
-    execute_saved_contributor_experiment_with_adapter(
-        input,
-        configuration,
-        adapter,
-        provider_request_budget,
-    )
-    .await
+    let adapter = match crate::application::component_experiment_service::build_experiment_adapter(
+        &configuration,
+    ) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            return reject_component_experiment(
+                format!("deliberation:{}", input.contributor_name),
+                input,
+                configuration,
+                rendered_prompt,
+                error.message(),
+            )
+        }
+    };
+    execute_saved_contributor_experiment_with_adapter(input, configuration, adapter).await
 }
 
-/// Runs a validated saved contributor input using a caller-supplied tool-free
-/// adapter. Full experiments use this to share one provider-request budget.
+/// Runs a validated saved contributor input using a caller-supplied tool-free adapter.
 pub(crate) async fn execute_saved_contributor_experiment_with_adapter(
     input: ContributorComponentInput,
     configuration: ComponentExperimentConfig,
     adapter: Arc<dyn LlmAdapter>,
-    provider_request_budget: Option<crate::provider_request_budget::ProviderRequestBudget>,
 ) -> ComponentExperimentEnvelope<ContributorComponentInput, ContributorComponentOutput> {
     let rendered_prompt = render_contributor_input(&input.context_template, &input.context);
     if let Err(message) = validate_contributor_component_input(&input) {
@@ -2322,7 +2293,6 @@ pub(crate) async fn execute_saved_contributor_experiment_with_adapter(
         rendered_prompt,
         configuration,
         adapter,
-        provider_request_budget,
         move |response| {
             Ok(contributor_output_from_response(
                 &contributor_name,

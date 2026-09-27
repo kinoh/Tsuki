@@ -11,36 +11,15 @@ use crate::execution_store::{
     ExecutionTerminalOutcome, NewComponentCall, NewExecution, PaidCallKind,
 };
 use crate::llm::{
-    build_experiment_response_api_llm, LlmAdapter, LlmError, LlmProviderCall, LlmRequest,
-    LlmResponse, LlmUsage, ResponseApiConfig,
-};
-use crate::provider_request_budget::{
-    ProviderRequestBudget, ProviderRequestBudgetDeclaration, ProviderRequestBudgetSnapshot,
+    build_response_api_llm, LlmAdapter, LlmError, LlmProviderCall, LlmRequest, LlmResponse,
+    LlmUsage, ResponseApiConfig,
 };
 
 pub(crate) const COMPONENT_EXPERIMENT_EXECUTION_KIND: &str = "component_experiment";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AdapterInvocationLimit {
-    pub(crate) limit: usize,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct AdapterInvocationAccounting {
-    pub(crate) limit: usize,
     pub(crate) consumed: usize,
-    pub(crate) remaining: usize,
-}
-
-impl AdapterInvocationLimit {
-    pub(crate) fn initial_accounting(&self) -> AdapterInvocationAccounting {
-        AdapterInvocationAccounting {
-            limit: self.limit,
-            consumed: 0,
-            remaining: self.limit,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,7 +33,6 @@ pub(crate) enum ExperimentAdapterConfig {
         instructions: String,
         temperature: Option<f32>,
         max_output_tokens: Option<u32>,
-        paid_provider_request_limit: usize,
     },
 }
 
@@ -71,7 +49,6 @@ impl ExperimentAdapterConfig {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ComponentExperimentConfig {
     pub(crate) adapter: ExperimentAdapterConfig,
-    pub(crate) adapter_invocation_limit: AdapterInvocationLimit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -79,7 +56,6 @@ pub(crate) struct ComponentExperimentConfig {
 pub(crate) enum ComponentExperimentState {
     Completed,
     Failed,
-    BudgetStopped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -88,7 +64,6 @@ pub(crate) enum ComponentExperimentFailure {
     Configuration { message: String },
     Fixture { message: String },
     Adapter { message: String },
-    ProviderRequestBudget { message: String },
     Output { message: String },
 }
 
@@ -98,7 +73,6 @@ impl ComponentExperimentFailure {
             Self::Configuration { message }
             | Self::Fixture { message }
             | Self::Adapter { message }
-            | Self::ProviderRequestBudget { message }
             | Self::Output { message } => message.clone(),
         }
     }
@@ -162,7 +136,6 @@ pub(crate) struct ComponentExperimentEnvelope<I, O> {
     pub(crate) state: ComponentExperimentState,
     pub(crate) duration_ms: u128,
     pub(crate) adapter_invocations: AdapterInvocationAccounting,
-    pub(crate) provider_request_budget: Option<ProviderRequestBudgetSnapshot>,
     pub(crate) calls: Vec<ComponentExperimentCall>,
     pub(crate) output: Option<O>,
     pub(crate) error: Option<ComponentExperimentFailure>,
@@ -213,55 +186,28 @@ impl LlmAdapter for FixtureAdapter {
 
 pub(crate) fn build_experiment_adapter(
     config: &ComponentExperimentConfig,
-) -> Result<(Arc<dyn LlmAdapter>, Option<ProviderRequestBudget>), ComponentExperimentFailure> {
-    build_experiment_adapter_with_provider_request_budget(config, None)
-}
-
-/// Builds a tool-free adapter for an experiment. A full experiment supplies
-/// one shared budget so every chargeable component reserves from the same
-/// allowance; standalone component experiments retain their own budget.
-pub(crate) fn build_experiment_adapter_with_provider_request_budget(
-    config: &ComponentExperimentConfig,
-    shared_provider_request_budget: Option<ProviderRequestBudget>,
-) -> Result<(Arc<dyn LlmAdapter>, Option<ProviderRequestBudget>), ComponentExperimentFailure> {
+) -> Result<Arc<dyn LlmAdapter>, ComponentExperimentFailure> {
     validate_experiment_adapter_config(config)?;
     match &config.adapter {
-        ExperimentAdapterConfig::Fixture { response } => Ok((
-            Arc::new(FixtureAdapter {
-                fixture: response.clone(),
-            }),
-            None,
-        )),
+        ExperimentAdapterConfig::Fixture { response } => Ok(Arc::new(FixtureAdapter {
+            fixture: response.clone(),
+        })),
         ExperimentAdapterConfig::ResponseApi {
             model,
             instructions,
             temperature,
             max_output_tokens,
-            paid_provider_request_limit,
-        } => {
-            let provider_request_budget = shared_provider_request_budget.unwrap_or_else(|| {
-                ProviderRequestBudget::new(
-                    ProviderRequestBudgetDeclaration::paid_provider_requests(
-                        *paid_provider_request_limit,
-                    ),
-                )
-            });
-            let adapter = build_experiment_response_api_llm(
-                ResponseApiConfig {
-                    model: model.clone(),
-                    instructions: instructions.clone(),
-                    temperature: *temperature,
-                    max_output_tokens: *max_output_tokens,
-                    tools: Vec::new(),
-                    tool_handler: None,
-                    usage_recorder: None,
-                    usage_context: None,
-                    max_tool_rounds: 0,
-                },
-                provider_request_budget.clone(),
-            );
-            Ok((adapter, Some(provider_request_budget)))
-        }
+        } => Ok(build_response_api_llm(ResponseApiConfig {
+            model: model.clone(),
+            instructions: instructions.clone(),
+            temperature: *temperature,
+            max_output_tokens: *max_output_tokens,
+            tools: Vec::new(),
+            tool_handler: None,
+            usage_recorder: None,
+            usage_context: None,
+            max_tool_rounds: 0,
+        })),
     }
 }
 
@@ -271,7 +217,6 @@ pub(crate) fn validate_experiment_adapter_config(
     if let ExperimentAdapterConfig::ResponseApi {
         model,
         instructions,
-        paid_provider_request_limit,
         ..
     } = &config.adapter
     {
@@ -283,12 +228,6 @@ pub(crate) fn validate_experiment_adapter_config(
         if instructions.trim().is_empty() {
             return Err(ComponentExperimentFailure::Configuration {
                 message: "component experiment response_api instructions must not be empty"
-                    .to_string(),
-            });
-        }
-        if *paid_provider_request_limit == 0 {
-            return Err(ComponentExperimentFailure::Configuration {
-                message: "component experiment paid provider request limit must be positive"
                     .to_string(),
             });
         }
@@ -307,17 +246,14 @@ where
     I: Clone,
     F: FnOnce(&LlmResponse) -> Result<O, String>,
 {
-    let (adapter, provider_request_budget) = match build_experiment_adapter(&configuration) {
+    let adapter = match build_experiment_adapter(&configuration) {
         Ok(value) => value,
         Err(error) => {
-            let adapter_invocations = configuration.adapter_invocation_limit.initial_accounting();
             return failed_experiment(
                 component.into(),
                 input,
                 configuration,
                 rendered_prompt,
-                adapter_invocations,
-                None,
                 0,
                 error,
             );
@@ -329,7 +265,6 @@ where
         rendered_prompt,
         configuration,
         adapter,
-        provider_request_budget,
         decode,
     )
     .await
@@ -341,7 +276,6 @@ pub(crate) async fn execute_component_experiment_with_adapter<I, O, F>(
     rendered_prompt: String,
     configuration: ComponentExperimentConfig,
     adapter: Arc<dyn LlmAdapter>,
-    provider_request_budget: Option<ProviderRequestBudget>,
     decode: F,
 ) -> ComponentExperimentEnvelope<I, O>
 where
@@ -350,30 +284,7 @@ where
 {
     let component = component.into();
     let started = Instant::now();
-    let mut adapter_invocations = configuration.adapter_invocation_limit.initial_accounting();
-    let provider_request_budget_snapshot = || {
-        provider_request_budget
-            .as_ref()
-            .map(ProviderRequestBudget::snapshot)
-    };
-    if adapter_invocations.remaining == 0 {
-        return failed_experiment(
-            component,
-            input,
-            configuration,
-            rendered_prompt,
-            adapter_invocations,
-            provider_request_budget_snapshot(),
-            started.elapsed().as_millis(),
-            ComponentExperimentFailure::Configuration {
-                message:
-                    "component experiment adapter invocation limit exhausted before adapter call"
-                        .to_string(),
-            },
-        );
-    }
-    adapter_invocations.consumed += 1;
-    adapter_invocations.remaining -= 1;
+    let adapter_invocations = AdapterInvocationAccounting { consumed: 1 };
     let call_started = Instant::now();
     let response = adapter
         .respond(LlmRequest {
@@ -391,7 +302,6 @@ where
                 state: ComponentExperimentState::Completed,
                 duration_ms: started.elapsed().as_millis(),
                 adapter_invocations,
-                provider_request_budget: provider_request_budget_snapshot(),
                 calls: vec![ComponentExperimentCall {
                     ordinal: 1,
                     elapsed_ms,
@@ -412,7 +322,6 @@ where
                 state: ComponentExperimentState::Failed,
                 duration_ms: started.elapsed().as_millis(),
                 adapter_invocations,
-                provider_request_budget: provider_request_budget_snapshot(),
                 calls: vec![ComponentExperimentCall {
                     ordinal: 1,
                     elapsed_ms,
@@ -428,41 +337,24 @@ where
         },
         Err(error) => {
             let message = error.to_string();
-            let budget_stopped =
-                message.contains("provider request budget refused before transport");
-            let state = if budget_stopped {
-                ComponentExperimentState::BudgetStopped
-            } else {
-                ComponentExperimentState::Failed
-            };
-            let failure = if budget_stopped {
-                ComponentExperimentFailure::ProviderRequestBudget {
-                    message: message.clone(),
-                }
-            } else {
-                ComponentExperimentFailure::Adapter {
-                    message: message.clone(),
-                }
-            };
             let calls = vec![ComponentExperimentCall {
                 ordinal: 1,
                 elapsed_ms,
                 usage: None,
                 provider_calls: error.provider_calls().to_vec(),
-                error: Some(message),
+                error: Some(message.clone()),
             }];
             ComponentExperimentEnvelope {
                 component,
                 input,
                 configuration: Some(configuration),
                 rendered_prompt: Some(rendered_prompt),
-                state,
+                state: ComponentExperimentState::Failed,
                 duration_ms: started.elapsed().as_millis(),
                 adapter_invocations,
-                provider_request_budget: provider_request_budget_snapshot(),
                 calls,
                 output: None,
-                error: Some(failure),
+                error: Some(ComponentExperimentFailure::Adapter { message }),
                 memory_observations: ComponentMemoryObservations::default(),
                 memory_changes: ComponentMemoryChanges::default(),
             }
@@ -475,8 +367,6 @@ fn failed_experiment<I, O>(
     input: I,
     configuration: ComponentExperimentConfig,
     rendered_prompt: String,
-    adapter_invocations: AdapterInvocationAccounting,
-    provider_request_budget: Option<ProviderRequestBudgetSnapshot>,
     duration_ms: u128,
     error: ComponentExperimentFailure,
 ) -> ComponentExperimentEnvelope<I, O> {
@@ -487,8 +377,7 @@ fn failed_experiment<I, O>(
         rendered_prompt: Some(rendered_prompt),
         state: ComponentExperimentState::Failed,
         duration_ms,
-        adapter_invocations,
-        provider_request_budget,
+        adapter_invocations: AdapterInvocationAccounting { consumed: 0 },
         calls: Vec::new(),
         output: None,
         error: Some(error),
@@ -504,14 +393,11 @@ pub(crate) fn reject_component_experiment<I, O>(
     rendered_prompt: String,
     message: impl Into<String>,
 ) -> ComponentExperimentEnvelope<I, O> {
-    let adapter_invocations = configuration.adapter_invocation_limit.initial_accounting();
     failed_experiment(
         component.into(),
         input,
         configuration,
         rendered_prompt,
-        adapter_invocations,
-        None,
         0,
         ComponentExperimentFailure::Configuration {
             message: message.into(),
@@ -707,9 +593,6 @@ where
         ComponentExperimentState::Completed => ExecutionTerminalOutcome::Completed {
             output: full_output,
         },
-        ComponentExperimentState::BudgetStopped => ExecutionTerminalOutcome::BudgetStopped {
-            error: require_error()?,
-        },
         ComponentExperimentState::Failed => ExecutionTerminalOutcome::Failed {
             error: require_error()?,
         },
@@ -768,9 +651,6 @@ where
                     format!("component experiment memory changes serialization failed: {error}")
                 },
             )?),
-        },
-        ComponentExperimentState::BudgetStopped => ComponentCallOutcome::BudgetStopped {
-            error: require_error()?,
         },
         ComponentExperimentState::Failed => ComponentCallOutcome::Failed {
             error: require_error()?,
@@ -962,20 +842,6 @@ mod tests {
                     usage: None,
                 },
             },
-            adapter_invocation_limit: AdapterInvocationLimit { limit: 1 },
-        }
-    }
-
-    fn response_api_configuration(provider_request_limit: usize) -> ComponentExperimentConfig {
-        ComponentExperimentConfig {
-            adapter: ExperimentAdapterConfig::ResponseApi {
-                model: "test-model".to_string(),
-                instructions: "test instructions".to_string(),
-                temperature: None,
-                max_output_tokens: None,
-                paid_provider_request_limit: provider_request_limit,
-            },
-            adapter_invocation_limit: AdapterInvocationLimit { limit: 1 },
         }
     }
 
@@ -989,7 +855,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fixture_execution_reports_usage_without_provider_budget_or_calls() {
+    async fn fixture_execution_reports_usage_and_exact_invocation_count() {
         let mut configuration = fixture_configuration("fixture output");
         if let ExperimentAdapterConfig::Fixture { response } = &mut configuration.adapter {
             response.usage = Some(FixtureUsage {
@@ -1010,7 +876,6 @@ mod tests {
         .await;
         assert_eq!(execution.state, ComponentExperimentState::Completed);
         assert_eq!(execution.adapter_invocations.consumed, 1);
-        assert!(execution.provider_request_budget.is_none());
         assert_eq!(execution.calls.len(), 1);
         assert!(execution.calls[0].provider_calls.is_empty());
         assert_eq!(
@@ -1031,70 +896,31 @@ mod tests {
     fn fixture_configuration_requires_embedded_response_and_rejects_legacy_path() {
         assert!(serde_json::from_value::<ComponentExperimentConfig>(json!({
             "adapter": {"kind":"fixture","fixture_path":"/not-read"},
-            "adapter_invocation_limit":{"limit":1}
         }))
         .is_err());
         assert!(serde_json::from_value::<ComponentExperimentConfig>(json!({
             "adapter": {"kind":"fixture","response":{"usage":null}},
-            "adapter_invocation_limit":{"limit":1}
         }))
         .is_err());
     }
 
-    #[tokio::test]
-    async fn response_api_zero_provider_budget_is_rejected_before_adapter_construction() {
-        let execution = execute_component_experiment(
-            "decision",
-            json!({"origin": "synthetic"}),
-            "rendered prompt".to_string(),
-            response_api_configuration(0),
-            |response| Ok::<_, String>(response.text.clone()),
-        )
-        .await;
-
-        assert_eq!(execution.state, ComponentExperimentState::Failed);
-        assert_eq!(execution.adapter_invocations.consumed, 0);
-        assert!(execution.calls.is_empty());
-        assert!(matches!(
-            execution.error,
-            Some(ComponentExperimentFailure::Configuration { .. })
-        ));
-    }
-
-    #[tokio::test]
-    async fn exhausted_explicit_provider_budget_stops_before_transport() {
-        let configuration = response_api_configuration(1);
-        let (adapter, budget) = build_experiment_adapter(&configuration).unwrap();
-        budget.as_ref().unwrap().reserve().unwrap();
-        let execution = execute_component_experiment_with_adapter(
-            "decision",
-            json!({"origin":"synthetic"}),
-            "rendered prompt".into(),
-            configuration,
-            adapter,
-            budget,
-            |response| Ok::<_, String>(response.text.clone()),
-        )
-        .await;
-
-        assert_eq!(execution.state, ComponentExperimentState::BudgetStopped);
-        assert_eq!(execution.adapter_invocations.consumed, 1);
-        assert_eq!(execution.calls.len(), 1);
-        assert_eq!(execution.calls[0].provider_calls.len(), 1);
-        assert!(execution.calls[0].provider_calls[0]
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("before transport")));
-        assert_eq!(
-            execution.provider_request_budget,
-            Some(ProviderRequestBudgetSnapshot {
-                unit:
-                    crate::provider_request_budget::ProviderRequestBudgetUnit::PaidProviderRequest,
-                limit: 1,
-                consumed: 1,
-                remaining: 0,
-            })
-        );
+    #[test]
+    fn configuration_rejects_removed_limit_fields() {
+        for field in [
+            json!({"adapter_invocation_limit": {"limit": 1}}),
+            json!({"adapter": {"kind": "response_api", "model": "test", "instructions": "test", "paid_provider_request_limit": 1}}),
+        ] {
+            let mut configuration = json!({
+                "adapter": {"kind": "fixture", "response": {"text": "fixture", "usage": null}}
+            });
+            if let Some(object) = field.as_object() {
+                configuration
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(object.clone());
+            }
+            assert!(serde_json::from_value::<ComponentExperimentConfig>(configuration).is_err());
+        }
     }
 
     #[tokio::test]
@@ -1140,7 +966,6 @@ mod tests {
                     usage_stat_id: None,
                 },
             }),
-            None,
             |response| Ok::<_, String>(response.text.clone()),
         )
         .await;
@@ -1196,7 +1021,6 @@ mod tests {
                     usage_stat_id: None,
                 },
             }),
-            None,
             |_response| Err::<String, _>("invalid output".to_string()),
         )
         .await;

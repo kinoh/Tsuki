@@ -205,21 +205,6 @@ impl ResponseApiAdapter {
         }
     }
 
-    /// Builds an adapter for an explicit live experiment with a finite shared
-    /// paid-provider-request allowance. Ordinary runtime adapters stay unbudgeted.
-    pub fn new_for_experiment(
-        config: ResponseApiConfig,
-        provider_request_budget: ProviderRequestBudget,
-    ) -> Self {
-        Self {
-            transport: Arc::new(OpenAiResponseApiTransport {
-                client: Client::new(),
-            }),
-            config,
-            provider_request_budget: Some(provider_request_budget),
-        }
-    }
-
     #[cfg(test)]
     fn with_transport(config: ResponseApiConfig, transport: Arc<dyn ResponseApiTransport>) -> Self {
         Self {
@@ -245,18 +230,6 @@ impl ResponseApiAdapter {
 
 pub fn build_response_api_llm(config: ResponseApiConfig) -> Arc<dyn LlmAdapter> {
     Arc::new(ResponseApiAdapter::new(config))
-}
-
-/// Builds an LLM adapter for a live experiment. The caller must provide the
-/// finite budget shared by every chargeable provider path in that experiment.
-pub fn build_experiment_response_api_llm(
-    config: ResponseApiConfig,
-    provider_request_budget: ProviderRequestBudget,
-) -> Arc<dyn LlmAdapter> {
-    Arc::new(ResponseApiAdapter::new_for_experiment(
-        config,
-        provider_request_budget,
-    ))
 }
 
 #[async_trait]

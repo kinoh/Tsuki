@@ -10,10 +10,9 @@ use uuid::Uuid;
 use crate::{
     application::{
         component_experiment_service::{
-            build_experiment_adapter_with_provider_request_budget, current_epoch_milliseconds,
-            finish_persisted_component_call, validate_experiment_adapter_config,
-            AdapterInvocationAccounting, AdapterInvocationLimit, ComponentExperimentConfig,
-            ComponentExperimentEnvelope, ComponentExperimentFailure,
+            build_experiment_adapter, current_epoch_milliseconds, finish_persisted_component_call,
+            validate_experiment_adapter_config, AdapterInvocationAccounting,
+            ComponentExperimentConfig, ComponentExperimentEnvelope, ComponentExperimentFailure,
             ComponentExperimentPersistence, ComponentExperimentState, ExperimentAdapterConfig,
         },
         thought_process_service::{
@@ -33,9 +32,6 @@ use crate::{
         ExecutionMode, ExecutionRecord, ExecutionTerminalOutcome, NewComponentCall, NewExecution,
     },
     llm::{LlmAdapter, LlmError, LlmRequest, LlmResponse, LlmUsage},
-    provider_request_budget::{
-        ProviderRequestBudget, ProviderRequestBudgetDeclaration, ProviderRequestBudgetSnapshot,
-    },
 };
 
 pub(crate) const FULL_EXPERIMENT_EXECUTION_KIND: &str = "full_experiment";
@@ -54,7 +50,6 @@ pub(crate) struct FullExperimentConfig {
     pub(crate) contributors: Vec<FullExperimentContributorConfig>,
     pub(crate) decision: ComponentExperimentConfig,
     pub(crate) action_execution: ComponentExperimentConfig,
-    pub(crate) paid_provider_request_limit: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,7 +58,6 @@ pub(crate) struct FullExperimentResult {
     /// heterogeneous Rust vector is intentionally erased only at this API
     /// boundary; no kind/result wrapper changes the public contract.
     pub(crate) components: Vec<Value>,
-    pub(crate) provider_request_budget: Option<ProviderRequestBudgetSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -83,7 +77,6 @@ struct FullActionExperimentEnvelope {
 #[derive(Clone)]
 struct RecordingActionAdapter {
     inner: Arc<dyn LlmAdapter>,
-    invocation_limit: usize,
     attempts: Arc<Mutex<Vec<ActionAdapterAttempt>>>,
 }
 
@@ -97,10 +90,9 @@ struct ActionAdapterAttempt {
 }
 
 impl RecordingActionAdapter {
-    fn new(inner: Arc<dyn LlmAdapter>, invocation_limit: usize) -> Self {
+    fn new(inner: Arc<dyn LlmAdapter>) -> Self {
         Self {
             inner,
-            invocation_limit,
             attempts: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -116,19 +108,6 @@ impl RecordingActionAdapter {
 #[async_trait]
 impl LlmAdapter for RecordingActionAdapter {
     async fn respond(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
-        let ordinal = self
-            .attempts
-            .lock()
-            .expect("action adapter attempt lock poisoned")
-            .len();
-        if ordinal >= self.invocation_limit {
-            let message = format!(
-                "full action experiment adapter invocation limit exhausted before adapter call: limit={} attempted={}",
-                self.invocation_limit,
-                ordinal + 1,
-            );
-            return Err(LlmError::new(message));
-        }
         let request_input = request.input.clone();
         let started = Instant::now();
         let result = self.inner.respond(request).await;
@@ -166,9 +145,7 @@ pub(crate) fn full_experiment_template(
             instructions,
             temperature: runtime.temperature,
             max_output_tokens: runtime.max_output_tokens,
-            paid_provider_request_limit: 0,
         },
-        adapter_invocation_limit: AdapterInvocationLimit { limit: 1 },
     };
     let contributors = runtime
         .active_deliberation_modules
@@ -209,7 +186,6 @@ pub(crate) fn full_experiment_template(
                 &runtime.decision_action_planning_instructions,
             )),
             action_execution: component(runtime.action_execution_instructions.clone()),
-            paid_provider_request_limit: 0,
         },
     }
 }
@@ -244,11 +220,6 @@ pub(crate) async fn execute_persisted_full_experiment(
             );
             error
         })?;
-    let shared_budget = contains_live_adapter(&configuration).then(|| {
-        ProviderRequestBudget::new(ProviderRequestBudgetDeclaration::paid_provider_requests(
-            configuration.paid_provider_request_limit,
-        ))
-    });
     let mut components = Vec::new();
 
     // Cognition has no provider capability, but it is still a durable DAG node.
@@ -272,15 +243,7 @@ pub(crate) async fn execute_persisted_full_experiment(
         .map(|output| output.context.clone());
     components.push(json_value(&cognition, "cognition component result")?);
     if cognition_failed {
-        return finish_terminal(
-            persistence,
-            execution_id,
-            components,
-            shared_budget,
-            cognition.state,
-            cognition_error,
-        )
-        .await;
+        return finish_terminal(persistence, execution_id, components, cognition_error).await;
     }
     let context = cognition_context.expect("completed cognition must produce a context");
 
@@ -315,16 +278,12 @@ pub(crate) async fn execute_persisted_full_experiment(
             Some(&inspection.rendered_prompt),
         )
         .await?;
-        let (adapter, budget) = build_experiment_adapter_with_provider_request_budget(
-            &contributor.configuration,
-            shared_budget.clone(),
-        )
-        .map_err(|error| error.message())?;
+        let adapter = build_experiment_adapter(&contributor.configuration)
+            .map_err(|error| error.message())?;
         let result = execute_saved_contributor_experiment_with_adapter(
             inspection.input,
             contributor.configuration.clone(),
             adapter,
-            budget,
         )
         .await;
         finish_component(
@@ -340,19 +299,10 @@ pub(crate) async fn execute_persisted_full_experiment(
             contributions.contributions.push(output.clone());
         }
         let failed = result.state != ComponentExperimentState::Completed;
-        let state = result.state.clone();
         let error = envelope_error(&result);
         components.push(json_value(&result, "contributor component result")?);
         if failed {
-            return finish_terminal(
-                persistence,
-                execution_id,
-                components,
-                shared_budget,
-                state,
-                error,
-            )
-            .await;
+            return finish_terminal(persistence, execution_id, components, error).await;
         }
     }
 
@@ -372,17 +322,12 @@ pub(crate) async fn execute_persisted_full_experiment(
         Some(&inspection.rendered_prompt),
     )
     .await?;
-    let (decision_adapter, decision_budget) =
-        build_experiment_adapter_with_provider_request_budget(
-            &configuration.decision,
-            shared_budget.clone(),
-        )
-        .map_err(|error| error.message())?;
+    let decision_adapter =
+        build_experiment_adapter(&configuration.decision).map_err(|error| error.message())?;
     let decision = execute_saved_decision_experiment_with_adapter(
         inspection.input,
         configuration.decision.clone(),
         decision_adapter,
-        decision_budget,
     )
     .await;
     finish_component(
@@ -395,20 +340,11 @@ pub(crate) async fn execute_persisted_full_experiment(
     )
     .await?;
     let decision_failed = decision.state != ComponentExperimentState::Completed;
-    let decision_state = decision.state.clone();
     let decision_error = envelope_error(&decision);
     let decision_output = decision.output.clone();
     components.push(json_value(&decision, "decision component result")?);
     if decision_failed {
-        return finish_terminal(
-            persistence,
-            execution_id,
-            components,
-            shared_budget,
-            decision_state,
-            decision_error,
-        )
-        .await;
+        return finish_terminal(persistence, execution_id, components, decision_error).await;
     }
 
     let (action, replay_input) = run_full_action(
@@ -420,11 +356,9 @@ pub(crate) async fn execute_persisted_full_experiment(
             .expect("completed decision must produce output")
             .actions,
         configuration.action_execution.clone(),
-        shared_budget.clone(),
     )
     .await?;
     let action_failed = action.state != ComponentExperimentState::Completed;
-    let action_state = action.state.clone();
     let action_error = envelope_error(&action);
     let no_action = action
         .output
@@ -438,21 +372,10 @@ pub(crate) async fn execute_persisted_full_experiment(
         "action component result",
     )?);
     if action_failed {
-        return finish_terminal(
-            persistence,
-            execution_id,
-            components,
-            shared_budget,
-            action_state,
-            action_error,
-        )
-        .await;
+        return finish_terminal(persistence, execution_id, components, action_error).await;
     }
 
-    let result = FullExperimentResult {
-        components,
-        provider_request_budget: shared_budget.as_ref().map(ProviderRequestBudget::snapshot),
-    };
+    let result = FullExperimentResult { components };
     let record = persistence
         .finish_execution(
             &execution_id,
@@ -494,7 +417,6 @@ async fn run_full_action(
     context: crate::application::thought_process_service::DecisionContext,
     selected_actions: Vec<crate::application::thought_process_service::Action>,
     configuration: ComponentExperimentConfig,
-    shared_budget: Option<ProviderRequestBudget>,
 ) -> Result<
     (
         ComponentExperimentEnvelope<ActionComponentInput, ActionComponentOutput>,
@@ -519,11 +441,8 @@ async fn run_full_action(
         None,
     )
     .await?;
-    let (adapter, budget) =
-        build_experiment_adapter_with_provider_request_budget(&configuration, shared_budget)
-            .map_err(|error| error.message())?;
-    let adapter =
-        RecordingActionAdapter::new(adapter, configuration.adapter_invocation_limit.limit);
+    let adapter = build_experiment_adapter(&configuration).map_err(|error| error.message())?;
+    let adapter = RecordingActionAdapter::new(adapter);
     let run = ActionExecutionService::with_isolated_experiment_adapter(Arc::new(adapter.clone()))
         .execute(
             &context.available_actions,
@@ -551,26 +470,13 @@ async fn run_full_action(
     } else {
         None
     };
-    let budget_stopped = failures
-        .iter()
-        .any(|error| error.contains("provider request budget refused before transport"));
     let state = if failures.is_empty() {
         ComponentExperimentState::Completed
-    } else if budget_stopped {
-        ComponentExperimentState::BudgetStopped
     } else {
         ComponentExperimentState::Failed
     };
-    let error = (!failures.is_empty()).then(|| {
-        if budget_stopped {
-            ComponentExperimentFailure::ProviderRequestBudget {
-                message: failures.join("; "),
-            }
-        } else {
-            ComponentExperimentFailure::Adapter {
-                message: failures.join("; "),
-            }
-        }
+    let error = (!failures.is_empty()).then(|| ComponentExperimentFailure::Adapter {
+        message: failures.join("; "),
     });
     let attempts = adapter.attempts();
     let rendered_prompt = render_recorded_action_prompts(&attempts);
@@ -596,14 +502,8 @@ async fn run_full_action(
         state,
         duration_ms: run.timings.iter().map(|timing| timing.elapsed_ms).sum(),
         adapter_invocations: AdapterInvocationAccounting {
-            limit: configuration.adapter_invocation_limit.limit,
             consumed: adapter_invocations,
-            remaining: configuration
-                .adapter_invocation_limit
-                .limit
-                .saturating_sub(adapter_invocations),
         },
-        provider_request_budget: budget.as_ref().map(ProviderRequestBudget::snapshot),
         calls,
         output: if failures.is_empty() {
             Some(ActionComponentOutput {
@@ -757,27 +657,21 @@ async fn finish_terminal(
     persistence: &dyn ComponentExperimentPersistence,
     execution_id: String,
     components: Vec<Value>,
-    budget: Option<ProviderRequestBudget>,
-    state: ComponentExperimentState,
     error: Option<String>,
 ) -> Result<(FullExperimentResult, ExecutionRecord), String> {
-    let result = FullExperimentResult {
-        components,
-        provider_request_budget: budget.as_ref().map(ProviderRequestBudget::snapshot),
-    };
+    let result = FullExperimentResult { components };
     let error =
         error.unwrap_or_else(|| "full experiment component failed without an error".to_string());
     eprintln!(
-        "FULL_EXPERIMENT_END execution_id={} state={:?} error={}",
-        execution_id, state, error
+        "FULL_EXPERIMENT_END execution_id={} state=failed error={}",
+        execution_id, error
     );
-    let outcome = if state == ComponentExperimentState::BudgetStopped {
-        ExecutionTerminalOutcome::BudgetStopped { error }
-    } else {
-        ExecutionTerminalOutcome::Failed { error }
-    };
     let record = persistence
-        .finish_execution(&execution_id, outcome, current_epoch_milliseconds()?)
+        .finish_execution(
+            &execution_id,
+            ExecutionTerminalOutcome::Failed { error },
+            current_epoch_milliseconds()?,
+        )
         .await?;
     Ok((result, record))
 }
@@ -807,47 +701,13 @@ pub(crate) fn preflight_full_experiment(
             ));
         }
     }
-    let components = config
+    for component in config
         .contributors
         .iter()
         .map(|item| &item.configuration)
-        .chain([&config.decision, &config.action_execution]);
-    let live = components
-        .filter(|component| {
-            matches!(
-                component.adapter,
-                ExperimentAdapterConfig::ResponseApi { .. }
-            )
-        })
-        .collect::<Vec<_>>();
-    if !live.is_empty() && config.paid_provider_request_limit == 0 {
-        return Err("full experiment paid_provider_request_limit must be positive when a live adapter is configured".to_string());
-    }
-    for component in live {
-        if let ExperimentAdapterConfig::ResponseApi {
-            paid_provider_request_limit,
-            ..
-        } = &component.adapter
-        {
-            if *paid_provider_request_limit != config.paid_provider_request_limit {
-                return Err(format!("full experiment live component paid_provider_request_limit={} must equal shared paid_provider_request_limit={}", paid_provider_request_limit, config.paid_provider_request_limit));
-            }
-        }
-        validate_experiment_adapter_config(component).map_err(|error| error.message())?;
-    }
-    if config.decision.adapter_invocation_limit.limit == 0 {
-        return Err(
-            "full experiment decision adapter invocation limit must be positive".to_string(),
-        );
-    }
-    if config
-        .contributors
-        .iter()
-        .any(|item| item.configuration.adapter_invocation_limit.limit == 0)
+        .chain([&config.decision, &config.action_execution])
     {
-        return Err(
-            "full experiment contributor adapter invocation limit must be positive".to_string(),
-        );
+        validate_experiment_adapter_config(component).map_err(|error| error.message())?;
     }
     let cognition = inspect_isolated_cognition_experiment(input)
         .map_err(|error| format!("full experiment cognition input invalid: {error}"))?;
@@ -872,21 +732,6 @@ pub(crate) fn preflight_full_experiment(
     })
     .map_err(|error| format!("full experiment decision input invalid: {error}"))?;
     Ok(())
-}
-
-fn contains_live_adapter(config: &FullExperimentConfig) -> bool {
-    config.contributors.iter().any(|item| {
-        matches!(
-            item.configuration.adapter,
-            ExperimentAdapterConfig::ResponseApi { .. }
-        )
-    }) || matches!(
-        config.decision.adapter,
-        ExperimentAdapterConfig::ResponseApi { .. }
-    ) || matches!(
-        config.action_execution.adapter,
-        ExperimentAdapterConfig::ResponseApi { .. }
-    )
 }
 
 fn envelope_error<I, O>(envelope: &ComponentExperimentEnvelope<I, O>) -> Option<String> {
@@ -1045,7 +890,6 @@ mod tests {
                     usage: None,
                 },
             },
-            adapter_invocation_limit: AdapterInvocationLimit { limit: 2 },
         }
     }
 
@@ -1058,7 +902,6 @@ mod tests {
             }],
             decision: fixture(decision),
             action_execution: fixture("reply fixture"),
-            paid_provider_request_limit: 0,
         }
     }
 
@@ -1149,37 +992,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn action_invocation_limit_refusal_finishes_started_call_as_failed() {
-        let persistence = Persistence::default();
-        let decision = json!({
-            "actions":[{"name":"user_reply","payload":{"operation":"add","motive":"play","target":"hello","aim":"continue"}}],
-            "reason":"reply"
-        }).to_string();
-        let mut configuration = configuration(&decision);
-        configuration
-            .action_execution
-            .adapter_invocation_limit
-            .limit = 0;
-        let (result, record) =
-            execute_persisted_full_experiment(&persistence, input(), configuration)
-                .await
-                .unwrap();
-        assert_eq!(record.status, ExecutionStatus::Failed);
-        let action = result.components.last().unwrap();
-        assert_eq!(action["state"], "failed");
-        assert!(action["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("invocation limit exhausted"));
-        assert_eq!(action["adapter_invocations"]["consumed"], 0);
-        assert_eq!(action["calls"], json!([]));
-        let calls = persistence.calls.lock().unwrap();
-        assert_eq!(calls.started.len(), 4);
-        assert_eq!(calls.started.last().unwrap().component, "action_execution");
-    }
-
-    #[tokio::test]
-    async fn action_limit_after_one_actual_call_preserves_only_the_actual_attempt() {
+    async fn two_user_reply_actions_are_fully_recorded_without_refusal() {
         let persistence = Persistence::default();
         let decision = json!({
             "actions":[
@@ -1189,19 +1002,23 @@ mod tests {
             "reason":"two replies"
         })
         .to_string();
-        let mut configuration = configuration(&decision);
-        configuration
-            .action_execution
-            .adapter_invocation_limit
-            .limit = 1;
         let (result, record) =
-            execute_persisted_full_experiment(&persistence, input(), configuration)
+            execute_persisted_full_experiment(&persistence, input(), configuration(&decision))
                 .await
                 .unwrap();
-        assert_eq!(record.status, ExecutionStatus::Failed);
+        assert_eq!(record.status, ExecutionStatus::Completed);
         let action = result.components.last().unwrap();
-        assert_eq!(action["adapter_invocations"]["consumed"], 1);
-        assert_eq!(action["calls"].as_array().unwrap().len(), 1);
+        assert_eq!(action["adapter_invocations"], json!({"consumed": 2}));
+        assert_eq!(action["calls"].as_array().unwrap().len(), 2);
+        assert_eq!(action["calls"][0]["ordinal"], 1);
+        assert_eq!(action["calls"][1]["ordinal"], 2);
+        assert_eq!(
+            action["replay_input"]["fixture_effects"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -1257,27 +1074,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error, "storage unavailable");
-        assert!(persistence.calls.lock().unwrap().executions.is_empty());
-    }
-
-    #[tokio::test]
-    async fn shared_paid_limit_rejection_happens_before_persistence_or_network() {
-        let persistence = Persistence::default();
-        let mut configuration = configuration("{}");
-        configuration.decision = ComponentExperimentConfig {
-            adapter: ExperimentAdapterConfig::ResponseApi {
-                model: "fixture-model".to_string(),
-                instructions: "fixture instructions".to_string(),
-                temperature: None,
-                max_output_tokens: None,
-                paid_provider_request_limit: 0,
-            },
-            adapter_invocation_limit: AdapterInvocationLimit { limit: 1 },
-        };
-        let error = execute_persisted_full_experiment(&persistence, input(), configuration)
-            .await
-            .unwrap_err();
-        assert!(error.contains("paid_provider_request_limit must be positive"));
         assert!(persistence.calls.lock().unwrap().executions.is_empty());
     }
 }

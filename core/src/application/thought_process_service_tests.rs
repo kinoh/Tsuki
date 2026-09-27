@@ -1,7 +1,7 @@
 use super::*;
 use crate::application::component_experiment_service::{
-    AdapterInvocationLimit, ComponentExperimentState, ComponentMemoryChange,
-    ComponentMemoryChangeStatus, ExperimentAdapterConfig,
+    ComponentExperimentState, ComponentMemoryChange, ComponentMemoryChangeStatus,
+    ExperimentAdapterConfig,
 };
 use crate::llm::{LlmError, LlmResponse};
 use std::sync::Mutex;
@@ -688,7 +688,6 @@ fn component_experiment_fixture_config(path: &std::path::Path) -> ComponentExper
         adapter: ExperimentAdapterConfig::Fixture {
             response: serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap(),
         },
-        adapter_invocation_limit: AdapterInvocationLimit { limit: 1 },
     }
 }
 
@@ -1612,7 +1611,6 @@ async fn saved_decision_experiment_preserves_origin_and_runs_fixture_without_pro
     assert_eq!(execution.output.expect("decision output").actions.len(), 0);
     assert_eq!(execution.calls.len(), 1);
     assert!(execution.calls[0].provider_calls.is_empty());
-    assert!(execution.provider_request_budget.is_none());
     let _ = std::fs::remove_file(input_path);
     let _ = std::fs::remove_file(fixture_path);
 }
@@ -1649,6 +1647,5 @@ async fn individual_contributor_experiment_runs_exactly_the_named_contributor() 
     let output = execution.output.expect("contributor output");
 
     assert_eq!(output.source, "curiosity");
-    assert!(execution.provider_request_budget.is_none());
     let _ = std::fs::remove_file(fixture_path);
 }
