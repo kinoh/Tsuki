@@ -6,12 +6,12 @@
 not prerequisites for verification. The narrow sidebar contains saved executions; the composer
 above the execution view owns a new whole-run draft. Selecting history never invokes a provider.
 
-The operator enters test input, reviews the explicit execution settings, chooses a finite paid
-request limit for live adapters, and starts a whole experiment. The initial template comes from
-the effective runtime model, prompts, and active contributor registry. Cognition uses an explicitly
-labeled synthetic snapshot with no production recall; the operator can supply a captured or edited
-snapshot through the advanced input editor. A draft with a zero paid limit is deliberately not
-executable with live adapters. Template retrieval itself performs no provider request.
+The operator enters test input, reviews the execution settings, and starts a whole experiment.
+The initial template comes from the effective runtime model, prompts, and active contributor
+registry; its configuration can be used directly without a call-limit setting. Cognition starts
+with an explicitly labeled synthetic empty-memory snapshot; the operator can supply a captured or
+edited snapshot through the advanced input editor. Template retrieval itself performs no provider
+request. Failed template retrieval is an unknown contributor configuration, never an empty one.
 
 A saved execution and its component inputs remain immutable. **Edit whole input** copies the saved
 input and configuration into a new composer draft. **Edit component input** opens a separate draft
@@ -38,10 +38,12 @@ This is an isolated experiment capability, not a restoration of the legacy runti
 dry-run-commit endpoint.
 
 Whole experiments reuse cognition composition, contributor/Decision rendering and validation, and
-action dispatch/ordering. Every live adapter shares one atomic paid-provider-request allowance;
-each component's declared paid limit must agree with that whole-run limit. Per-component adapter
-invocation accounting remains separate. Fixture-only runs have no provider allowance and make no
-paid requests. A failure stops dependent work and retains the completed component observations.
+action dispatch/ordering. The execution path is finite: each configured contributor runs once,
+Decision runs once, and Action Execution traverses the selected actions once. These adapters have
+no tool loop or automatic retry. No provider-request or adapter-invocation allowance is configured
+or enforced. Actual adapter invocations and provider calls are recorded independently, including
+usage and concrete failure evidence. Fixture-only runs make no provider requests. A failure stops
+dependent work and retains the completed component observations.
 
 Action Execution realizes responses through tool-free adapters and the shared inspect path. It
 cannot publish messages or invoke external tools. Its started input remains immutable; the full
@@ -49,7 +51,7 @@ Action result's separate `replay_input` captures realized boundary responses as 
 fixtures for standalone replay. A failed or incomplete record without this capture requires an
 explicitly authored fixture input. A full-run live action may generate text; a node replay of its
 recorded effects is explicitly fixture execution. Neither path appends canonical history or
-production usage, and snapshot cognition has no production memory or embedding capability.
+normal runtime usage, and snapshot cognition has no memory-search or embedding capability.
 
 ## Responsibility Boundaries
 
@@ -96,7 +98,8 @@ Execution observation statuses are:
 - `completed_no_action`: Decision intentionally selected no action;
 - `failed`: execution reported a concrete error; this does not imply that earlier external effects
   were absent or rolled back;
-- `budget_stopped`: an explicit provider-request allowance prevented another request.
+- `budget_stopped`: a shared observation-store status for a request refused by an explicit
+  allowance; workbench experiments do not produce this status.
 
 Component observations use `started`, `completed`, `failed`, and `budget_stopped`. A recorded start
 without a finish remains unfinished observation. An interrupted paid call or external effect is
@@ -130,17 +133,17 @@ reason). A successful memory mutation is never manufactured from an intention.
 
 ## Experiment Capabilities and Cost
 
-Inspection of a saved execution is read-only and cannot invoke a provider. Live experiments must
-declare a finite `paid_provider_request` budget. One unit is reserved immediately before an actual
-chargeable LLM or paid embedding request. Tool-loop follow-ups each consume a unit, and concurrent
-requests share the same atomic allowance. A refused reservation sends no request.
+Inspection of a saved execution is read-only and cannot invoke a provider. Live experiments use
+the finite execution path described above, without call-limit configuration. Decision output and
+generated token counts can vary; that variability does not create a recursive execution path or
+justify an operator-managed request allowance.
 
-Adapter-invocation counts may also be shown for component diagnostics, but must be labeled as such
-and must not be presented as the paid-request cap. No dollar estimate is derived without an
-explicit pricing source and pricing contract.
+Record actual adapter invocation counts and provider-reported usage for diagnostics. These are
+observations, not limits. No dollar estimate is derived without an explicit pricing source and
+pricing contract.
 
-Experiment capabilities exclude canonical event append, production memory mutation, external
-tools/messages, and production usage persistence. Tool-dependent experiments use explicit fixture
+Experiment capabilities exclude canonical event append, runtime memory mutation, external
+tools/messages, and normal runtime usage persistence. Tool-dependent experiments use explicit fixture
 results; a missing fixture fails rather than falling through to the real tool.
 
 ## Standalone Decision CLI
@@ -155,8 +158,8 @@ cargo run --offline --bin tsuki-core-rust -- \
   --input tests/fixtures/component-experiments/decision-input.json
 ```
 
-The matching fixture run uses the same typed component contract, permits exactly one internal
-adapter invocation, and makes no provider request:
+The matching fixture run uses the same typed component contract, invokes the fixture adapter
+once, and makes no provider request:
 
 ```bash
 cd core
@@ -164,21 +167,17 @@ cargo run --offline --bin tsuki-core-rust -- \
   component run-decision \
   --input tests/fixtures/component-experiments/decision-input.json \
   --adapter fixture \
-  --fixture tests/fixtures/component-experiments/decision-response.json \
-  --adapter-invocation-limit 1
+  --fixture tests/fixtures/component-experiments/decision-response.json
 ```
 
 If pinned Cargo dependencies are not locally cached, run `cargo fetch --locked` once before using
 `--offline`; dependency download is unrelated to an LLM/provider request. The run command emits a
-serializable execution envelope whose provider-request budget is `null` because the fixture
-adapter cannot access a provider. Missing files, invalid JSON, unsupported configuration, and
-exhausted limits fail explicitly.
+serializable execution envelope with observed adapter invocations and calls. The fixture adapter
+cannot access a provider. Missing files, invalid JSON, and unsupported configuration fail explicitly.
 
-A Response API run instead requires all live settings and both independently named limits:
-`--model`, `--instructions`, `--provider-request-budget`, and
-`--adapter-invocation-limit`. The provider-request limit counts each actual initial or tool-loop
-follow-up transport; it is not the adapter-invocation count. The HTTP request carries the fixture
-response itself as `configuration.adapter.response`; it never carries a server-local fixture path.
+A Response API run requires the live `--model` and `--instructions` settings; it does not require
+call-limit flags. The HTTP request carries the fixture response itself as
+`configuration.adapter.response`; it never carries a server-local fixture path.
 
 Contributor inspection and fixture execution use the same standalone contract. The contributor
 input names exactly one contributor and this checked-in fixture response provides one source/text
@@ -194,8 +193,7 @@ cargo run --offline --bin tsuki-core-rust -- \
   component run-contributor \
   --input tests/fixtures/component-experiments/contributor-input.json \
   --adapter fixture \
-  --fixture tests/fixtures/component-experiments/contributor-response.json \
-  --adapter-invocation-limit 1
+  --fixture tests/fixtures/component-experiments/contributor-response.json
 ```
 
 ### Standalone cognition and action execution
@@ -253,8 +251,10 @@ All four experiment POST routes return the existing wrapper:
 
 Decision and contributor requests contain `input` and LLM `configuration`; cognition and
 action-execution requests contain only `input`. Every result envelope retains separate
-`adapter_invocations` and nullable `provider_request_budget` accounting, including cognition and
-action execution (which have no LLM configuration or rendered prompt).
+`adapter_invocations.consumed` and per-call observations, including cognition and standalone
+action execution (which have no LLM configuration or rendered prompt). No remaining allowance
+or budget snapshot is part of an experiment envelope. Full and component configuration reject
+the removed call-limit fields rather than retaining a compatibility layer.
 
 ## Delivery and Configuration
 

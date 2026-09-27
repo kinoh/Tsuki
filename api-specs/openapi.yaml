@@ -383,8 +383,8 @@ paths:
       summary: Prepare an explicit whole-experiment draft from effective runtime settings
       description: |
         Read-only template retrieval. Does not call providers or read production memory. Cognition
-        starts with a synthetic empty-memory snapshot. Live paid limits are zero until the operator
-        explicitly chooses an allowance; this draft is not a valid live execution request yet.
+        starts with a synthetic empty-memory snapshot. The returned configuration is directly usable
+        for execution after the operator supplies test input.
       operationId: adminGetFullExperimentTemplate
       security:
         - AdminSessionAuth: []
@@ -406,10 +406,10 @@ paths:
       summary: Run and persist an isolated whole experiment
       description: |
         Runs snapshot Cognition, configured contributors, Decision, and tool-free Action Execution
-        under one shared paid-request allowance. No canonical append, production memory mutation,
+        through a finite sequence of component calls. No canonical append, production memory mutation,
         external tools/messages, or production usage writes. A failed component stops dependent work.
-        One full_experiment record and component observations remain inspectable. Completed runs,
-        component failures and budget stops return 200; invalid configuration returns 400, and
+        One full_experiment record and component observations remain inspectable. Completed runs and
+        component failures return 200; invalid configuration returns 400, and
         persistence/orchestration failures return 500.
       operationId: adminRunFullExperiment
       security:
@@ -440,8 +440,8 @@ paths:
       summary: Run and persist an isolated Decision experiment
       description: |
         Runs Decision from an explicitly originated typed input. The response always includes the
-        terminal persisted execution and experiment envelope; experiment-level failed and
-        budget-stopped outcomes are returned as `200`, while orchestration/persistence failures are
+        terminal persisted execution and experiment envelope; experiment-level failed
+        outcomes are returned as `200`, while orchestration/persistence failures are
         returned as `500`.
       operationId: adminRunDecisionExperiment
       security:
@@ -472,8 +472,8 @@ paths:
       summary: Run and persist an isolated deliberation-contributor experiment
       description: |
         Runs one named contributor from an explicitly originated typed input. Adapter invocations
-        and actual paid provider requests are accounted for separately. Experiment-level failed and
-        budget-stopped outcomes are returned as `200` with their persisted execution.
+        and actual paid provider requests are accounted for separately. Experiment-level failed
+        outcomes are returned as `200` with their persisted execution.
       operationId: adminRunContributorExperiment
       security:
         - AdminSessionAuth: []
@@ -1261,24 +1261,12 @@ components:
           type: array
           items: { $ref: '#/components/schemas/MemoryChangeObservation' }
 
-    AdapterInvocationLimit:
-      type: object
-      additionalProperties: false
-      required: [limit]
-      properties:
-        limit:
-          type: integer
-          minimum: 0
-          description: Maximum high-level adapter invocations; not a paid-provider-request budget.
-
     AdapterInvocationAccounting:
       type: object
       additionalProperties: false
-      required: [limit, consumed, remaining]
+      required: [consumed]
       properties:
-        limit: { type: integer, minimum: 0 }
         consumed: { type: integer, minimum: 0 }
-        remaining: { type: integer, minimum: 0 }
 
     ExperimentAdapterConfig:
       oneOf:
@@ -1314,37 +1302,20 @@ components:
     ResponseApiExperimentAdapterConfig:
       type: object
       additionalProperties: false
-      required: [kind, model, instructions, paid_provider_request_limit]
+      required: [kind, model, instructions]
       properties:
         kind: { type: string, enum: [response_api] }
         model: { type: string }
         instructions: { type: string }
         temperature: { type: number, format: float, nullable: true }
         max_output_tokens: { type: integer, minimum: 0, maximum: 4294967295, nullable: true }
-        paid_provider_request_limit:
-          type: integer
-          minimum: 1
-          description: Finite limit reserved before each actual chargeable provider request.
 
     ComponentExperimentConfig:
       type: object
       additionalProperties: false
-      required: [adapter, adapter_invocation_limit]
+      required: [adapter]
       properties:
         adapter: { $ref: '#/components/schemas/ExperimentAdapterConfig' }
-        adapter_invocation_limit: { $ref: '#/components/schemas/AdapterInvocationLimit' }
-
-    ProviderRequestBudgetSnapshot:
-      type: object
-      additionalProperties: false
-      required: [unit, limit, consumed, remaining]
-      properties:
-        unit:
-          type: string
-          enum: [paid_provider_request]
-        limit: { type: integer, minimum: 0 }
-        consumed: { type: integer, minimum: 0 }
-        remaining: { type: integer, minimum: 0 }
 
     ExperimentLlmUsage:
       type: object
@@ -1392,7 +1363,7 @@ components:
             - $ref: '#/components/schemas/ExperimentLlmUsage'
         provider_calls:
           type: array
-          description: One observation per provider-request attempt, including tool-loop follow-ups and refusals before transport.
+          description: One observation per provider-request attempt, including concrete failure evidence.
           items: { $ref: '#/components/schemas/ExperimentProviderCall' }
         error: { type: string, nullable: true }
 
@@ -1403,7 +1374,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [configuration, fixture, adapter, provider_request_budget, output]
+          enum: [configuration, fixture, adapter, output]
         message: { type: string }
 
     DecisionExperimentEnvelope:
@@ -1417,7 +1388,6 @@ components:
         - state
         - duration_ms
         - adapter_invocations
-        - provider_request_budget
         - calls
         - output
         - error
@@ -1430,14 +1400,9 @@ components:
         rendered_prompt: { type: string }
         state:
           type: string
-          enum: [completed, failed, budget_stopped]
+          enum: [completed, failed]
         duration_ms: { type: integer, minimum: 0 }
         adapter_invocations: { $ref: '#/components/schemas/AdapterInvocationAccounting' }
-        provider_request_budget:
-          description: Actual paid-request budget snapshot; null for a fixture adapter.
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/ProviderRequestBudgetSnapshot'
         calls:
           type: array
           items: { $ref: '#/components/schemas/ComponentExperimentCall' }
@@ -1463,7 +1428,6 @@ components:
         - state
         - duration_ms
         - adapter_invocations
-        - provider_request_budget
         - calls
         - output
         - error
@@ -1476,14 +1440,9 @@ components:
         rendered_prompt: { type: string }
         state:
           type: string
-          enum: [completed, failed, budget_stopped]
+          enum: [completed, failed]
         duration_ms: { type: integer, minimum: 0 }
         adapter_invocations: { $ref: '#/components/schemas/AdapterInvocationAccounting' }
-        provider_request_budget:
-          description: Actual paid-request budget snapshot; null for a fixture adapter.
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/ProviderRequestBudgetSnapshot'
         calls:
           type: array
           items: { $ref: '#/components/schemas/ComponentExperimentCall' }
@@ -1507,7 +1466,6 @@ components:
         - state
         - duration_ms
         - adapter_invocations
-        - provider_request_budget
         - calls
         - output
         - error
@@ -1518,14 +1476,9 @@ components:
         input: { $ref: '#/components/schemas/CognitionComponentInput' }
         state:
           type: string
-          enum: [completed, failed, budget_stopped]
+          enum: [completed, failed]
         duration_ms: { type: integer, minimum: 0 }
         adapter_invocations: { $ref: '#/components/schemas/AdapterInvocationAccounting' }
-        provider_request_budget:
-          description: Actual paid-request budget snapshot; null when this component has no provider adapter.
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/ProviderRequestBudgetSnapshot'
         calls:
           type: array
           items: { $ref: '#/components/schemas/ComponentExperimentCall' }
@@ -1549,7 +1502,6 @@ components:
         - state
         - duration_ms
         - adapter_invocations
-        - provider_request_budget
         - calls
         - output
         - error
@@ -1560,14 +1512,9 @@ components:
         input: { $ref: '#/components/schemas/ActionComponentInput' }
         state:
           type: string
-          enum: [completed, failed, budget_stopped]
+          enum: [completed, failed]
         duration_ms: { type: integer, minimum: 0 }
         adapter_invocations: { $ref: '#/components/schemas/AdapterInvocationAccounting' }
-        provider_request_budget:
-          description: Actual paid-request budget snapshot; null when this component has no provider adapter.
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/ProviderRequestBudgetSnapshot'
         calls:
           type: array
           items: { $ref: '#/components/schemas/ComponentExperimentCall' }
@@ -1594,7 +1541,7 @@ components:
     FullExperimentConfig:
       type: object
       additionalProperties: false
-      required: [contributors, decision, action_execution, paid_provider_request_limit]
+      required: [contributors, decision, action_execution]
       properties:
         contributors:
           type: array
@@ -1602,10 +1549,6 @@ components:
           items: { $ref: '#/components/schemas/FullExperimentContributorConfig' }
         decision: { $ref: '#/components/schemas/ComponentExperimentConfig' }
         action_execution: { $ref: '#/components/schemas/ComponentExperimentConfig' }
-        paid_provider_request_limit:
-          type: integer
-          minimum: 0
-          description: Shared aggregate allowance. Live adapters require a positive matching limit.
 
     FullExperimentRunRequest:
       type: object
@@ -1622,7 +1565,7 @@ components:
         replay_input separately captures realized effect fixtures for later isolated replay.
       type: object
       additionalProperties: false
-      required: [component, input, state, duration_ms, adapter_invocations, provider_request_budget, calls, output, error, memory_observations, memory_changes]
+      required: [component, input, state, duration_ms, adapter_invocations, calls, output, error, memory_observations, memory_changes]
       properties:
         component: { type: string, enum: [action_execution] }
         input: { $ref: '#/components/schemas/ActionComponentInput' }
@@ -1632,13 +1575,9 @@ components:
             - $ref: '#/components/schemas/ActionComponentInput'
         configuration: { $ref: '#/components/schemas/ComponentExperimentConfig' }
         rendered_prompt: { type: string }
-        state: { type: string, enum: [completed, failed, budget_stopped] }
+        state: { type: string, enum: [completed, failed] }
         duration_ms: { type: integer, minimum: 0 }
         adapter_invocations: { $ref: '#/components/schemas/AdapterInvocationAccounting' }
-        provider_request_budget:
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/ProviderRequestBudgetSnapshot'
         calls:
           type: array
           items: { $ref: '#/components/schemas/ComponentExperimentCall' }
@@ -1656,7 +1595,7 @@ components:
     FullExperimentResult:
       type: object
       additionalProperties: false
-      required: [components, provider_request_budget]
+      required: [components]
       properties:
         components:
           type: array
@@ -1666,10 +1605,6 @@ components:
               - $ref: '#/components/schemas/ContributorExperimentEnvelope'
               - $ref: '#/components/schemas/DecisionExperimentEnvelope'
               - $ref: '#/components/schemas/FullActionExperimentEnvelope'
-        provider_request_budget:
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/ProviderRequestBudgetSnapshot'
 
     FullExperimentRunResponse:
       type: object
@@ -1679,54 +1614,13 @@ components:
         execution: { $ref: '#/components/schemas/ExecutionRecord' }
         result: { $ref: '#/components/schemas/FullExperimentResult' }
 
-    DraftResponseApiExperimentAdapterConfig:
-      description: Editable template settings; zero paid allowance must be replaced before live execution.
-      type: object
-      additionalProperties: false
-      required: [kind, model, instructions, paid_provider_request_limit]
-      properties:
-        kind: { type: string, enum: [response_api] }
-        model: { type: string }
-        instructions: { type: string }
-        temperature: { type: number, format: float, nullable: true }
-        max_output_tokens: { type: integer, minimum: 0, maximum: 4294967295, nullable: true }
-        paid_provider_request_limit: { type: integer, minimum: 0 }
-
-    DraftComponentExperimentConfig:
-      type: object
-      additionalProperties: false
-      required: [adapter, adapter_invocation_limit]
-      properties:
-        adapter:
-          oneOf:
-            - $ref: '#/components/schemas/FixtureExperimentAdapterConfig'
-            - $ref: '#/components/schemas/DraftResponseApiExperimentAdapterConfig'
-        adapter_invocation_limit: { $ref: '#/components/schemas/AdapterInvocationLimit' }
-
     FullExperimentTemplate:
       type: object
       additionalProperties: false
       required: [input, configuration]
       properties:
         input: { $ref: '#/components/schemas/CognitionComponentInput' }
-        configuration:
-          type: object
-          additionalProperties: false
-          required: [contributors, decision, action_execution, paid_provider_request_limit]
-          properties:
-            contributors:
-              type: array
-              items:
-                type: object
-                additionalProperties: false
-                required: [name, context_template, configuration]
-                properties:
-                  name: { type: string, minLength: 1 }
-                  context_template: { type: string, minLength: 1 }
-                  configuration: { $ref: '#/components/schemas/DraftComponentExperimentConfig' }
-            decision: { $ref: '#/components/schemas/DraftComponentExperimentConfig' }
-            action_execution: { $ref: '#/components/schemas/DraftComponentExperimentConfig' }
-            paid_provider_request_limit: { type: integer, minimum: 0 }
+        configuration: { $ref: '#/components/schemas/FullExperimentConfig' }
 
     DecisionExperimentRunRequest:
       type: object

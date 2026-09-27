@@ -202,12 +202,6 @@
         font-size: 13px;
         font-weight: 700;
       }
-      .settings-grid {
-        display: grid;
-        grid-template-columns: 250px minmax(0, 1fr);
-        gap: 10px;
-        align-items: end;
-      }
       .hint,
       .status {
         color: var(--muted);
@@ -531,7 +525,6 @@
         .detail-layout {
           grid-template-columns: 1fr;
         }
-        .settings-grid,
         .edit-grid {
           grid-template-columns: 1fr;
         }
@@ -641,28 +634,7 @@
             ▶ 全体を実行
           </button>
           <details id="executionSettings" class="settings">
-            <summary>
-              実行設定
-              <span id="budgetSummary">LLM API の呼び出し上限を確認中</span>
-            </summary>
-            <div class="settings-grid">
-              <div>
-                <label for="paidLimit">有料リクエスト上限</label
-                ><input
-                  id="paidLimit"
-                  type="number"
-                  min="0"
-                  step="1"
-                  placeholder="0以上の整数"
-                />
-              </div>
-              <p class="hint">
-                Contributor・Decision・Action が外部の LLM API
-                を呼ぶ回数の合計。 金額やトークン数の上限ではない。0回では API
-                を呼べない。 保存された応答だけを使う設定では、API
-                呼び出しは発生しない。
-              </p>
-            </div>
+            <summary>詳細設定</summary>
             <details>
               <summary>詳細: 完全なスナップショット入力を編集（JSON）</summary>
               <p class="hint">
@@ -1352,39 +1324,9 @@
         renderDetail();
         requestAnimationFrame(drawDirectEdges);
       }
-      function setGlobalLimit(value) {
-        function visit(node) {
-          if (!node || typeof node !== "object") return;
-          if (Object.hasOwn(node, "paid_provider_request_limit"))
-            node.paid_provider_request_limit = value;
-          for (const child of Object.values(node)) visit(child);
-        }
-        const configuration = clone(state.fullConfig);
-        configuration.paid_provider_request_limit = value;
-        visit(configuration);
-        return configuration;
-      }
-      function updateBudgetSummary() {
-        const raw = $("paidLimit").value.trim();
-        const limit =
-          raw === ""
-            ? state.fullConfig?.paid_provider_request_limit
-            : Number(raw);
-        $("budgetSummary").textContent =
-          limit == null
-            ? "LLM API の呼び出し上限を取得できていない"
-            : !Number.isSafeInteger(limit) || limit < 0
-              ? "呼び出し上限は0以上の整数で指定"
-              : `LLM API: 最大 ${limit} 回 / 全体実行${limit === 0 ? "（API 呼び出しなし）" : ""}`;
-      }
       function syncWholeEditors() {
         $("wholeInputJson").value = json(state.fullInput);
         $("wholeConfigJson").value = json(state.fullConfig);
-        $("paidLimit").value =
-          state.fullConfig == null
-            ? ""
-            : String(state.fullConfig.paid_provider_request_limit);
-        updateBudgetSummary();
       }
       function syncDraftInput() {
         $("draftInput").value = state.fullInput?.snapshot?.latest_input ?? "";
@@ -1439,7 +1381,6 @@
             `実行設定を取得できない: ${error.message}。接続先の API を確認してから再試行して。`,
             true,
           );
-          updateBudgetSummary();
           renderDag();
         }
       }
@@ -1509,15 +1450,7 @@
             description: "saved full execution edited in workbench",
           };
         }
-        const rawLimit = $("paidLimit").value.trim();
-        let configuration = clone(state.fullConfig);
-        if (rawLimit) {
-          const limit = Number(rawLimit);
-          if (!Number.isSafeInteger(limit) || limit < 0) {
-            throw new Error("LLM API 呼び出し上限（回）は 0 以上の整数。");
-          }
-          configuration = setGlobalLimit(limit);
-        }
+        const configuration = clone(state.fullConfig);
         return { input, configuration };
       }
 
@@ -1657,9 +1590,7 @@
         return (
           !requiresConfiguration(call.component) ||
           Boolean(
-            ["fixture", "response_api"].includes(
-              call.settings?.adapter?.kind,
-            ) && call.settings?.adapter_invocation_limit,
+            ["fixture", "response_api"].includes(call.settings?.adapter?.kind),
           )
         );
       }
@@ -1910,7 +1841,6 @@
           renderTabs();
         });
       }
-      $("paidLimit").addEventListener("input", updateBudgetSummary);
       globalThis.addEventListener("resize", () =>
         requestAnimationFrame(drawDirectEdges),
       );

@@ -271,8 +271,8 @@ def validate_contract(document: dict[str, Any]) -> tuple[int, int, int]:
         require(operation.get("security") == [{"AdminSessionAuth": []}], f"{path} must use admin session auth")
     require(
         set(schemas["FullExperimentConfig"]["required"])
-        == {"contributors", "decision", "action_execution", "paid_provider_request_limit"},
-        "whole experiments must declare all adapters and the shared paid-request allowance",
+        == {"contributors", "decision", "action_execution"},
+        "whole experiments must declare their adapters without call-limit configuration",
     )
 
     execution_statuses = schemas["ExecutionStatus"].get("enum")
@@ -359,7 +359,6 @@ def validate_contract(document: dict[str, Any]) -> tuple[int, int, int]:
                 "state",
                 "duration_ms",
                 "adapter_invocations",
-                "provider_request_budget",
                 "calls",
                 "output",
                 "error",
@@ -373,8 +372,15 @@ def validate_contract(document: dict[str, Any]) -> tuple[int, int, int]:
             set(schemas[request_name].get("properties", {})) == {"input"},
             f"{request_name} must remain input-only",
         )
-    budget_unit = schemas["ProviderRequestBudgetSnapshot"]["properties"]["unit"].get("enum")
-    require(budget_unit == ["paid_provider_request"], "provider budget must use paid_provider_request units")
+    require(
+        set(schemas["AdapterInvocationAccounting"]["properties"]) == {"consumed"},
+        "adapter accounting must retain observed counts without imposing limits",
+    )
+    for name in ("ComponentExperimentConfig", "ResponseApiExperimentAdapterConfig", "FullExperimentConfig"):
+        require(
+            not {"adapter_invocation_limit", "paid_provider_request_limit"} & set(schemas[name]["properties"]),
+            f"{name} must not impose call-limit configuration",
+        )
     usage_schema = schemas["ExperimentLlmUsage"]
     require(
         set(usage_schema.get("required", []))
@@ -481,7 +487,6 @@ def validate_fixtures(document: dict[str, Any]) -> int:
 
     fixture_configuration = {
         "adapter": {"kind": "fixture", "response": decision_fixture},
-        "adapter_invocation_limit": {"limit": 1},
     }
     full_request = {
         "input": load_json(FIXTURE_DIR / "cognition-input.json"),
@@ -489,7 +494,6 @@ def validate_fixtures(document: dict[str, Any]) -> int:
             "contributors": [],
             "decision": fixture_configuration,
             "action_execution": fixture_configuration,
-            "paid_provider_request_limit": 0,
         },
     }
     validate_schema(document, "FullExperimentRunRequest", full_request, "fixture whole experiment")
@@ -499,15 +503,23 @@ def validate_fixtures(document: dict[str, Any]) -> int:
             "kind": "response_api",
             "model": "example-model",
             "instructions": "Example test instructions.",
-            "paid_provider_request_limit": 0,
         }
-    validate_schema(document, "FullExperimentTemplate", draft, "unfunded editable template")
-    try:
-        validate_schema(document, "FullExperimentRunRequest", draft, "unfunded live request")
-    except ValueError:
-        pass
-    else:
-        raise ValueError("a live whole-run request must reject the unfunded draft configuration")
+    validate_schema(document, "FullExperimentTemplate", draft, "editable live template")
+    validate_schema(document, "FullExperimentRunRequest", draft, "live request without call limits")
+    for target, field, value in (
+        (draft["configuration"], "paid_provider_request_limit", 5),
+        (draft["configuration"]["decision"], "adapter_invocation_limit", {"limit": 1}),
+        (draft["configuration"]["decision"]["adapter"], "paid_provider_request_limit", 5),
+    ):
+        target[field] = value
+        try:
+            validate_schema(document, "FullExperimentRunRequest", draft, "removed call-limit field")
+        except ValueError:
+            pass
+        else:
+            raise ValueError(f"removed call-limit field was accepted: {field}")
+        finally:
+            del target[field]
     return len(fixture_names)
 
 

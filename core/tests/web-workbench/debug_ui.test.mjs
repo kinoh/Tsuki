@@ -72,19 +72,16 @@ function response(body, ok = true) {
 
 const fixtureConfig = (text) => ({
   adapter: { kind: "fixture", response: { text, usage: null } },
-  adapter_invocation_limit: { limit: 1 },
 });
 
-const responseApiConfig = (limit) => ({
+const responseApiConfig = () => ({
   adapter: {
     kind: "response_api",
     model: "checked-in-test-model",
     instructions: "checked-in test instructions",
     temperature: null,
     max_output_tokens: null,
-    paid_provider_request_limit: limit,
   },
-  adapter_invocation_limit: { limit: 1 },
 });
 
 function fullConfig({
@@ -100,7 +97,6 @@ function fullConfig({
     ],
     decision,
     action_execution: fixtureConfig("action fixture"),
-    paid_provider_request_limit: 0,
   };
 }
 
@@ -213,7 +209,7 @@ test("reviewed UI uses connected direct DAG paths and progressive disclosure", (
 
 test("inspection is read-only and uses the actual page origin", async () => {
   const ui = await loadWorkbench(defaultRoute);
-  assert.equal(ui.workbench.state.fullConfig.paid_provider_request_limit, 0);
+  assert.ok(ui.workbench.state.fullConfig.decision.adapter);
   assert.equal(
     ui.element("connectionLocation").textContent,
     "https://workbench.example.test",
@@ -229,34 +225,21 @@ test("inspection is read-only and uses the actual page origin", async () => {
   );
 });
 
-test("global paid limit changes response-api adapters only and keeps fixture configs valid", async () => {
+test("whole live configuration is usable without call-limit settings", async () => {
   const ui = await loadWorkbench(defaultRoute);
-  ui.workbench.state.fullConfig = fullConfig({
-    decision: responseApiConfig(1),
-  });
+  const configuration = fullConfig({ decision: responseApiConfig() });
+  ui.workbench.state.fullConfig = configuration;
   ui.element("draftInput").value = "今日はちょっと疲れた";
-  ui.element("paidLimit").value = "2";
   const payload = ui.workbench.fullRequest();
-
-  assert.equal(payload.configuration.paid_provider_request_limit, 2);
-  assert.equal(
-    payload.configuration.decision.adapter.paid_provider_request_limit,
-    2,
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(payload.configuration)),
+    configuration,
   );
-  assert.equal(
-    Object.hasOwn(
-      payload.configuration.contributors[0].configuration.adapter,
-      "paid_provider_request_limit",
-    ),
-    false,
+  assert.doesNotMatch(
+    JSON.stringify(payload),
+    /paid_provider_request_limit|adapter_invocation_limit/,
   );
-  assert.equal(
-    Object.hasOwn(
-      payload.configuration.action_execution.adapter,
-      "paid_provider_request_limit",
-    ),
-    false,
-  );
+  assert.doesNotMatch(html, /paidLimit|budgetSummary/);
 });
 
 test("whole edit clones saved full input/config, labels edited origin, and preserves captured history", async () => {
@@ -657,22 +640,4 @@ test("failed full run keeps configured but unexecuted Contributors in its DAG", 
   assert.equal(node.textContent, "saved_contributor");
   assert.equal(node.children[0].textContent, "実行記録なし");
   assert.equal(node.disabled, true);
-});
-
-test("request budget displays zero explicitly and identifies the unit and scope", async () => {
-  const ui = await loadWorkbench(defaultRoute);
-  assert.equal(ui.element("paidLimit").value, "0");
-  assert.match(
-    ui.element("budgetSummary").textContent,
-    /最大 0 回 \/ 全体実行/,
-  );
-  ui.element("paidLimit").value = "3";
-  ui.element("paidLimit").listeners.get("input")();
-  assert.match(
-    ui.element("budgetSummary").textContent,
-    /最大 3 回 \/ 全体実行/,
-  );
-  ui.element("paidLimit").value = "-1";
-  ui.element("paidLimit").listeners.get("input")();
-  assert.match(ui.element("budgetSummary").textContent, /0以上の整数/);
 });
