@@ -12,8 +12,8 @@
       }
       body {
         margin: 0;
-        background: #f6f6fb;
-        color: #17213f;
+        background: var(--page-bg);
+        color: var(--text);
         font-family:
           "IBM Plex Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP",
           sans-serif;
@@ -24,17 +24,17 @@
         font: inherit;
       }
       button {
-        border: 1px solid #d8daf0;
+        border: 1px solid var(--line);
         border-radius: 8px;
         padding: 8px 12px;
-        background: #fff;
-        color: #27335f;
+        background: var(--surface);
+        color: var(--text);
         cursor: pointer;
         font-weight: 700;
       }
       button:hover:not(:disabled) {
-        border-color: #7349eb;
-        color: #5428d5;
+        border-color: var(--accent-2);
+        color: var(--text);
       }
       button:disabled {
         cursor: not-allowed;
@@ -43,11 +43,11 @@
       input,
       textarea {
         width: 100%;
-        border: 1px solid #d8daf0;
+        border: 1px solid var(--line);
         border-radius: 7px;
         padding: 9px;
-        background: #fff;
-        color: #17213f;
+        background: var(--surface);
+        color: var(--text);
       }
       textarea {
         min-height: 92px;
@@ -56,7 +56,7 @@
       label {
         display: block;
         margin: 9px 0 5px;
-        color: #5d6990;
+        color: var(--muted);
         font-size: 12px;
         font-weight: 700;
       }
@@ -70,36 +70,36 @@
         font-size: 20px;
       }
       h2 {
-        font-size: 18px;
+        font-size: 15px;
       }
       h3 {
         font-size: 15px;
       }
       .app {
-        min-height: 100vh;
+        min-height: calc(100vh - 100px);
         display: grid;
         grid-template-columns: 248px minmax(0, 1fr);
       }
       .sidebar {
         padding: 14px 12px;
-        border-right: 1px solid #e1e3f1;
-        background: #fbfbff;
+        border-right: 1px solid var(--line);
+        background: var(--surface-2);
       }
       .brand {
         display: flex;
         gap: 10px;
         align-items: center;
         padding: 1px 10px 16px;
-        border-bottom: 2px solid #eee9ff;
+        border-bottom: 1px solid var(--line);
       }
       .moon {
-        color: #4d2bbb;
+        color: var(--accent-2);
         font-size: 25px;
         line-height: 1;
       }
       .brand small {
         display: block;
-        color: #66749b;
+        color: var(--muted);
         margin-top: 2px;
       }
       .wide {
@@ -107,9 +107,9 @@
         margin: 12px 0 16px;
       }
       .primary {
-        color: white;
-        border-color: #5930d0;
-        background: linear-gradient(135deg, #7445e8, #4e22c4);
+        color: var(--text);
+        border-color: var(--accent-2);
+        background: rgba(113, 74, 244, 0.22);
       }
       .history-title {
         display: flex;
@@ -118,7 +118,7 @@
         margin: 8px 0;
       }
       .history-title span {
-        color: #66749b;
+        color: var(--muted);
         font-size: 12px;
       }
       #executionList {
@@ -132,13 +132,13 @@
         padding: 10px;
       }
       .execution-item.active {
-        background: #efebff;
-        color: #321186;
+        background: rgba(113, 74, 244, 0.22);
+        color: var(--text);
       }
       .execution-item small {
         display: block;
         margin-top: 4px;
-        color: #66749b;
+        color: var(--muted);
         font-weight: 600;
       }
       .main {
@@ -156,23 +156,22 @@
         margin-bottom: 12px;
       }
       .connection {
-        color: #52618a;
+        color: var(--muted);
         font-size: 12px;
-        background: #eef1f8;
+        background: var(--surface-2);
         border-radius: 20px;
         padding: 6px 12px;
       }
       .dot {
-        color: #0aaf61;
+        color: var(--success);
         margin-right: 4px;
       }
       .card {
         min-width: 0;
-        background: #fff;
-        border: 1px solid #e0e2f1;
+        background: var(--surface);
+        border: 1px solid var(--line);
         border-radius: 10px;
         padding: 14px;
-        box-shadow: 0 1px 3px rgba(38, 42, 91, 0.03);
       }
       .composer {
         display: grid;
@@ -192,14 +191,14 @@
       }
       .settings {
         grid-column: 1/-1;
-        border: 1px solid #e7e8f4;
+        border: 1px solid var(--line);
         border-radius: 7px;
         padding: 8px 10px;
-        background: #fafaff;
+        background: var(--surface-2);
       }
       .settings summary {
         cursor: pointer;
-        color: #495981;
+        color: var(--muted);
         font-size: 13px;
         font-weight: 700;
       }
@@ -211,7 +210,7 @@
       }
       .hint,
       .status {
-        color: #657198;
+        color: var(--muted);
         font-size: 12px;
         line-height: 1.5;
       }
@@ -220,11 +219,11 @@
         margin-top: 8px;
       }
       .status.error {
-        color: #b3264a;
+        color: var(--danger);
       }
       .warning {
-        color: #8a5a00;
-        background: #fff8e7;
+        color: var(--warning);
+        background: rgba(239, 195, 111, 0.12);
         border-radius: 6px;
         padding: 7px 9px;
       }
@@ -236,22 +235,22 @@
         margin-bottom: 12px;
       }
       .saved-meta {
-        color: #657198;
+        color: var(--muted);
         font-size: 13px;
         margin-top: 4px;
       }
       .badge {
         display: inline-block;
-        color: #087843;
-        background: #e5f8ee;
+        color: var(--success);
+        background: rgba(131, 209, 154, 0.12);
         border-radius: 20px;
         padding: 3px 8px;
         font-size: 12px;
         font-weight: 700;
       }
       .badge.neutral {
-        color: #59678d;
-        background: #eef0f7;
+        color: var(--muted);
+        background: var(--surface-2);
       }
       .process {
         margin-bottom: 12px;
@@ -265,7 +264,7 @@
         margin-bottom: 10px;
       }
       .legend {
-        color: #66749b;
+        color: var(--muted);
         font-size: 12px;
       }
       .dag {
@@ -280,33 +279,33 @@
         min-height: 62px;
         text-align: left;
         padding: 10px;
-        border-color: #b8bfd9;
+        border-color: var(--line-strong);
         position: relative;
         z-index: 1;
       }
       .node.active {
-        border: 2px solid #7042eb;
-        background: #f1edff;
-        color: #3e1ca4;
+        border: 2px solid var(--accent-2);
+        background: rgba(113, 74, 244, 0.22);
+        color: var(--text);
       }
       .node small {
         display: block;
-        color: #67749a;
+        color: var(--muted);
         margin-top: 3px;
         font-weight: 600;
       }
       .arrow {
         text-align: center;
-        color: #7582aa;
+        color: var(--muted);
         font-size: 20px;
         position: relative;
         z-index: 1;
       }
       .contributors {
-        border: 1px dashed #c9c5f7;
+        border: 1px dashed var(--line-strong);
         border-radius: 8px;
         padding: 8px;
-        background: #fbfaff;
+        background: var(--surface-2);
         display: grid;
         gap: 6px;
         position: relative;
@@ -325,16 +324,16 @@
       }
       .dag-paths > path {
         fill: none;
-        stroke: #8491bd;
+        stroke: var(--muted);
         stroke-width: 1.25;
         marker-end: url(#dag-arrowhead);
       }
       .direct-edge {
         position: absolute;
-        color: #5a6794;
+        color: var(--muted);
         font-size: 11px;
         white-space: nowrap;
-        background: #fff;
+        background: var(--surface);
         padding: 0 4px;
         z-index: 2;
       }
@@ -359,7 +358,7 @@
         margin-top: 14px;
       }
       .section-label {
-        color: #5f6c92;
+        color: var(--muted);
         font-size: 12px;
         font-weight: 700;
         margin-bottom: 6px;
@@ -367,7 +366,7 @@
       .field-list {
         display: grid;
         grid-template-columns: 145px minmax(0, 1fr);
-        border: 1px solid #e1e4f1;
+        border: 1px solid var(--line);
         border-radius: 8px;
         overflow: hidden;
       }
@@ -375,12 +374,12 @@
       .field-list dd {
         margin: 0;
         padding: 8px 10px;
-        border-bottom: 1px solid #edf0f7;
+        border-bottom: 1px solid var(--line);
         font-size: 13px;
       }
       .field-list dt {
-        background: #fafaff;
-        color: #52608b;
+        background: var(--surface-2);
+        color: var(--muted);
         font-weight: 700;
       }
       .field-list dd {
@@ -393,18 +392,18 @@
       .tabs {
         display: flex;
         gap: 3px;
-        border-bottom: 1px solid #dfe2ef;
+        border-bottom: 1px solid var(--line);
         margin: 12px 0 9px;
       }
       .tab {
         border: 0;
         border-radius: 0;
         padding: 7px 9px;
-        color: #637099;
+        color: var(--muted);
       }
       .tab.active {
-        color: #4d20ca;
-        border-bottom: 2px solid #6839e2;
+        color: var(--text);
+        border-bottom: 2px solid var(--accent-2);
       }
       .tab-panel {
         display: none;
@@ -415,10 +414,10 @@
       pre {
         margin: 0;
         padding: 9px;
-        border: 1px solid #e1e4f1;
+        border: 1px solid var(--line);
         border-radius: 7px;
-        background: #fafaff;
-        color: #374568;
+        background: var(--surface-2);
+        color: var(--text);
         overflow: auto;
         max-height: 300px;
         white-space: pre-wrap;
@@ -428,7 +427,7 @@
           monospace;
       }
       .decision-action {
-        border: 1px solid #e1e4f1;
+        border: 1px solid var(--line);
         border-radius: 8px;
         padding: 10px;
         margin-bottom: 8px;
@@ -438,7 +437,7 @@
         margin-bottom: 7px;
       }
       .empty {
-        color: #66749b;
+        color: var(--muted);
         font-size: 13px;
         padding: 8px 0;
       }
@@ -463,16 +462,16 @@
       .node-controls button small {
         display: block;
         margin-top: 3px;
-        color: #657198;
+        color: var(--muted);
         font-size: 10px;
         font-weight: 600;
       }
       .isolation {
         margin-top: 10px;
         padding: 9px;
-        background: #f6f2ff;
-        border-left: 3px solid #7647eb;
-        color: #4a4375;
+        background: var(--surface-2);
+        border-left: 3px solid var(--accent-2);
+        color: var(--text);
         font-size: 12px;
         line-height: 1.5;
       }
@@ -492,7 +491,7 @@
       }
       .node-state {
         font-size: 11px;
-        color: #5d6990;
+        color: var(--muted);
       }
       @media (max-width: 980px) {
         .topbar,
@@ -523,7 +522,7 @@
         }
         .sidebar {
           border-right: 0;
-          border-bottom: 1px solid #e1e3f1;
+          border-bottom: 1px solid var(--line);
         }
         .main {
           padding: 10px;
@@ -540,9 +539,75 @@
           min-width: 760px;
         }
       }
+      .admin-header {
+        margin: 16px 14px 12px;
+      }
+      .title-right,
+      .top-nav {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .top-nav a {
+        color: var(--muted);
+        font-size: 12px;
+        text-decoration: none;
+        padding-bottom: 2px;
+        border-bottom: 1px solid transparent;
+      }
+      .top-nav a.active {
+        color: var(--text);
+        border-bottom-color: var(--accent);
+      }
+      .logout-btn {
+        background: transparent;
+        color: var(--muted);
+        padding: 4px 8px;
+        font-size: 12px;
+      }
+      .topbar {
+        flex-wrap: wrap;
+      }
+      .connection {
+        background: transparent;
+        padding: 0;
+      }
+      .settings details {
+        margin-top: 12px;
+      }
+      .settings details .hint {
+        margin: 8px 0;
+      }
+      #retryTemplate {
+        margin-top: 8px;
+      }
     </style>
   </head>
   <body>
+    <header class="card admin-header">
+      <div class="topbar">
+        <h1>実行ワークベンチ</h1>
+        <div class="title-right">
+          <nav class="top-nav" aria-label="Admin Pages">
+            <a href="/admin/events">Events</a>
+            <a href="/admin/prompts" class="active" aria-current="page"
+              >Prompts</a
+            >
+            <a href="/admin/skills">Skills</a>
+            <a href="/admin/concept-graph">Concept Graph</a>
+            <a href="/admin/state-records">State</a>
+          </nav>
+          <button id="topLogoutButton" class="logout-btn" type="button">
+            Logout
+          </button>
+        </div>
+      </div>
+      <span class="connection"
+        >接続先: <span id="connectionLocation">確認中</span></span
+      >
+      <div id="logoutStatus" class="status" hidden></div>
+    </header>
     <div class="app">
       <aside class="sidebar" aria-label="実行履歴">
         <div class="brand">
@@ -563,13 +628,6 @@
         <div id="historyStatus" class="status"></div>
       </aside>
       <main class="main">
-        <header class="topbar">
-          <h1>実行ワークベンチ</h1>
-          <span class="connection"
-            ><span class="dot">●</span
-            ><span id="connectionLocation">接続先を確認中</span></span
-          >
-        </header>
         <section class="card composer" aria-labelledby="composerTitle">
           <div>
             <h2 id="composerTitle">検証を始める</h2>
@@ -582,12 +640,10 @@
           <button id="runFull" class="primary" type="button">
             ▶ 全体を実行
           </button>
-          <details class="settings">
+          <details id="executionSettings" class="settings">
             <summary>
               実行設定
-              <span id="budgetSummary"
-                >有料リクエスト上限: 未設定（有料実行不可）</span
-              >
+              <span id="budgetSummary">LLM API の呼び出し上限を確認中</span>
             </summary>
             <div class="settings-grid">
               <div>
@@ -597,16 +653,22 @@
                   type="number"
                   min="0"
                   step="1"
-                  placeholder="有料実行には上限を指定"
+                  placeholder="0以上の整数"
                 />
               </div>
               <p class="hint">
-                空欄はテンプレートの 0
-                を使う。数値を入力すると、全コンポーネントの有料上限へ同じ値を明示的に設定する。
+                Contributor・Decision・Action が外部の LLM API
+                を呼ぶ回数の合計。 金額やトークン数の上限ではない。0回では API
+                を呼べない。 保存された応答だけを使う設定では、API
+                呼び出しは発生しない。
               </p>
             </div>
             <details>
-              <summary>完全なスナップショット入力を編集</summary>
+              <summary>詳細: 完全なスナップショット入力を編集（JSON）</summary>
+              <p class="hint">
+                JSON
+                は項目名と値でデータを表す形式。ここには検証に使う会話履歴・記憶の参照結果・利用可能な行動などが入る。検証する文章は上の入力欄で変えられる。
+              </p>
               <label for="wholeInputJson">全体入力 JSON</label
               ><textarea
                 id="wholeInputJson"
@@ -616,7 +678,11 @@
               ><button id="applyWholeInput" type="button">入力を適用</button>
             </details>
             <details>
-              <summary>完全な実行設定を編集</summary>
+              <summary>詳細: モデル・プロンプトなどの実行設定（JSON）</summary>
+              <p class="hint">
+                各ノードのモデル、指示文、Contributor
+                の構成をまとめた内部設定。接続先から取得した設定を、この検証用に変える場合に使う。
+              </p>
               <label for="wholeConfigJson">全体設定 JSON</label
               ><textarea
                 id="wholeConfigJson"
@@ -627,11 +693,16 @@
             </details>
           </details>
           <p class="hint">
-            これは本番会話や本番メモリを変更せず、メッセージも送信しない検証。Cognition
-            は保存したスナップショットだけを使い、Action
-            は送信せずに文章を生成する。
+            検証結果はこの画面の履歴に保存する。会話履歴への追加・記憶の書き換え・メッセージ送信は行わない。
+            Cognition
+            は入力に含まれる記憶の参照結果を使い、新しく記憶を検索しない。
           </p>
-          <div id="templateStatus" class="status"></div>
+          <div>
+            <div id="templateStatus" class="status" role="status"></div>
+            <button id="retryTemplate" type="button" hidden>
+              実行設定の取得を再試行
+            </button>
+          </div>
         </section>
         <section class="card saved" aria-live="polite">
           <div>
@@ -663,7 +734,7 @@
                   refY="3.5"
                   orient="auto"
                 >
-                  <path d="M 0 0 L 7 3.5 L 0 7 z" fill="#8491bd"></path>
+                  <path d="M 0 0 L 7 3.5 L 0 7 z" fill="var(--muted)"></path>
                 </marker>
               </defs>
               <path id="dagContextEdge"></path>
@@ -780,6 +851,7 @@
     <script>
       const state = {
         template: null,
+        templateState: "loading",
         fullInput: null,
         fullConfig: null,
         draftSourceExecutionId: null,
@@ -933,6 +1005,12 @@
       }
       function contributorNames() {
         if (state.selectedExecution) {
+          const saved = state.selectedExecution.execution;
+          if (
+            saved.execution_kind === "full_experiment" &&
+            Array.isArray(saved.config?.contributors)
+          )
+            return saved.config.contributors.map((entry) => entry.name);
           return state.selectedExecution.component_calls
             .filter((call) => call.component.startsWith("deliberation:"))
             .map((call) => call.component.slice("deliberation:".length));
@@ -975,7 +1053,19 @@
           empty.type = "button";
           empty.className = "node";
           empty.disabled = true;
-          empty.textContent = "Contributor 設定なし";
+          empty.textContent = state.selectedExecution
+            ? state.selectedExecution.execution.execution_kind ===
+                "full_experiment" &&
+              Array.isArray(
+                state.selectedExecution.execution.config?.contributors,
+              )
+              ? "この実行は Contributor なしの構成"
+              : "この記録に Contributor の呼び出しなし"
+            : state.fullConfig
+              ? "この実行設定の Contributor は0件"
+              : state.templateState === "error"
+                ? "Contributor の構成を取得できない"
+                : "Contributor の構成を読み込み中…";
           holder.appendChild(empty);
           return;
         }
@@ -989,6 +1079,11 @@
           badge.textContent = nodeState(component);
           node.appendChild(badge);
           node.classList.toggle("active", state.inspection === component);
+          node.disabled =
+            Boolean(state.selectedExecution) &&
+            !state.selectedExecution.component_calls.some(
+              (call) => call.component === component,
+            );
           node.addEventListener("click", () => selectInspection(component));
           holder.appendChild(node);
         }
@@ -1270,19 +1365,25 @@
         return configuration;
       }
       function updateBudgetSummary() {
+        const raw = $("paidLimit").value.trim();
         const limit =
-          $("paidLimit").value.trim() ||
-          state.fullConfig?.paid_provider_request_limit;
+          raw === ""
+            ? state.fullConfig?.paid_provider_request_limit
+            : Number(raw);
         $("budgetSummary").textContent =
-          `有料リクエスト上限: ${limit || "未設定（有料実行不可）"}`;
+          limit == null
+            ? "LLM API の呼び出し上限を取得できていない"
+            : !Number.isSafeInteger(limit) || limit < 0
+              ? "呼び出し上限は0以上の整数で指定"
+              : `LLM API: 最大 ${limit} 回 / 全体実行${limit === 0 ? "（API 呼び出しなし）" : ""}`;
       }
       function syncWholeEditors() {
         $("wholeInputJson").value = json(state.fullInput);
         $("wholeConfigJson").value = json(state.fullConfig);
         $("paidLimit").value =
-          state.fullConfig?.paid_provider_request_limit > 0
-            ? String(state.fullConfig.paid_provider_request_limit)
-            : "";
+          state.fullConfig == null
+            ? ""
+            : String(state.fullConfig.paid_provider_request_limit);
         updateBudgetSummary();
       }
       function syncDraftInput() {
@@ -1301,15 +1402,23 @@
         }
       }
       async function loadTemplate() {
-        setStatus("templateStatus", "実行テンプレートを読み込み中…");
+        state.templateState = "loading";
+        $("retryTemplate").hidden = true;
+        $("runFull").disabled = true;
+        renderDag();
+        setStatus("templateStatus", "接続先から実行設定を読み込み中…");
         try {
           const template = await requestJson(
             "/admin/thought-process/experiments/template",
           );
-          if (!template?.input || !template?.configuration)
+          if (
+            !template?.input ||
+            !Array.isArray(template?.configuration?.contributors)
+          )
             throw new Error(
-              "テンプレートに input または configuration がない。",
+              "実行設定の応答に input または configuration.contributors の配列がない。",
             );
+          state.templateState = "ready";
           state.template = template;
           state.fullInput = clone(template.input);
           state.fullConfig = clone(template.configuration);
@@ -1319,10 +1428,19 @@
           requestAnimationFrame(drawDirectEdges);
           setStatus(
             "templateStatus",
-            "新しい検証の準備ができた。記憶を参照しないスナップショットを使用。",
+            "実行設定を取得した。新しい検証の記憶・会話履歴は空の状態から始まる。",
           );
+          $("runFull").disabled = false;
         } catch (error) {
-          setStatus("templateStatus", error.message, true);
+          state.templateState = "error";
+          $("retryTemplate").hidden = false;
+          setStatus(
+            "templateStatus",
+            `実行設定を取得できない: ${error.message}。接続先の API を確認してから再試行して。`,
+            true,
+          );
+          updateBudgetSummary();
+          renderDag();
         }
       }
       function applyWholeInput() {
@@ -1396,7 +1514,7 @@
         if (rawLimit) {
           const limit = Number(rawLimit);
           if (!Number.isSafeInteger(limit) || limit < 0) {
-            throw new Error("有料リクエスト上限は 0 以上の整数。");
+            throw new Error("LLM API 呼び出し上限（回）は 0 以上の整数。");
           }
           configuration = setGlobalLimit(limit);
         }
@@ -1754,6 +1872,16 @@
         renderAll();
         $("draftInput").focus();
       }
+      $("retryTemplate").addEventListener("click", loadTemplate);
+      $("topLogoutButton").addEventListener("click", async () => {
+        try {
+          await requestJson("/auth/logout", { method: "POST" });
+          globalThis.location.href = "/admin/login";
+        } catch (error) {
+          $("logoutStatus").hidden = false;
+          setStatus("logoutStatus", `ログアウトに失敗: ${error.message}`, true);
+        }
+      });
       $("newExecution").addEventListener("click", newExecution);
       $("refreshExecutions").addEventListener("click", refreshExecutions);
       $("runFull").addEventListener("click", runFull);

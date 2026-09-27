@@ -586,3 +586,93 @@ test("full Action prompt is read from its matching completed envelope", async ()
     "actual recorded request",
   );
 });
+
+test("template failure is unknown Contributor configuration, and retry restores it", async () => {
+  let available = false;
+  const ui = await loadWorkbench((url) => {
+    if (url.endsWith("/experiments/template") && !available)
+      return { ...response("", false), status: 404, statusText: "Not Found" };
+    return defaultRoute(url);
+  });
+  assert.equal(
+    ui.element("contributorNodes").children.at(-1).textContent,
+    "Contributor の構成を取得できない",
+  );
+  assert.match(ui.element("templateStatus").textContent, /404/);
+  assert.equal(ui.element("runFull").disabled, true);
+  assert.equal(ui.element("retryTemplate").hidden, false);
+  available = true;
+  await ui.element("retryTemplate").listeners.get("click")();
+  assert.equal(
+    ui.element("contributorNodes").children.at(-1).textContent,
+    "curiosity",
+  );
+  assert.equal(ui.element("runFull").disabled, false);
+  assert.equal(ui.element("retryTemplate").hidden, true);
+});
+
+test("Contributor loading, explicit empty configuration, and missing history calls differ", async () => {
+  let finish;
+  const pending = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const ui = await loadWorkbench((url) =>
+    url.endsWith("/experiments/template") ? pending : defaultRoute(url),
+  );
+  assert.match(
+    ui.element("contributorNodes").children.at(-1).textContent,
+    /読み込み中/,
+  );
+  const empty = template();
+  empty.configuration.contributors = [];
+  finish(response(empty));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    ui.element("contributorNodes").children.at(-1).textContent,
+    "この実行設定の Contributor は0件",
+  );
+  ui.workbench.state.selectedExecution = executionDetail(
+    { component: "decision" },
+    "single",
+    { execution_kind: "component_experiment" },
+  );
+  ui.workbench.renderAll();
+  assert.equal(
+    ui.element("contributorNodes").children.at(-1).textContent,
+    "この記録に Contributor の呼び出しなし",
+  );
+});
+
+test("failed full run keeps configured but unexecuted Contributors in its DAG", async () => {
+  const ui = await loadWorkbench(defaultRoute);
+  const config = fullConfig();
+  config.contributors[0].name = "saved_contributor";
+  ui.workbench.state.selectedExecution = executionDetail(
+    { component: "cognition", status: "failed" },
+    "failed",
+    { status: "failed", config },
+  );
+  ui.workbench.renderAll();
+  const node = ui.element("contributorNodes").children.at(-1);
+  assert.equal(node.textContent, "saved_contributor");
+  assert.equal(node.children[0].textContent, "実行記録なし");
+  assert.equal(node.disabled, true);
+});
+
+test("request budget displays zero explicitly and identifies the unit and scope", async () => {
+  const ui = await loadWorkbench(defaultRoute);
+  assert.equal(ui.element("paidLimit").value, "0");
+  assert.match(
+    ui.element("budgetSummary").textContent,
+    /最大 0 回 \/ 全体実行/,
+  );
+  ui.element("paidLimit").value = "3";
+  ui.element("paidLimit").listeners.get("input")();
+  assert.match(
+    ui.element("budgetSummary").textContent,
+    /最大 3 回 \/ 全体実行/,
+  );
+  ui.element("paidLimit").value = "-1";
+  ui.element("paidLimit").listeners.get("input")();
+  assert.match(ui.element("budgetSummary").textContent, /0以上の整数/);
+});
