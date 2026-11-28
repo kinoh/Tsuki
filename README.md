@@ -58,7 +58,7 @@ npx --no-install playwright-core install --with-deps --only-shell chromium
 cp -n config.example.json config.json
 ```
 
-`config.json` の `seedDir` に自分の初期データのディレクトリ、`dataDir` に運用状態の保存先を指定する。相対パスの基準は設定ファイルのディレクトリ。架空データで試す場合は `seedDir` を `test/fixtures/seed`、`dataDir` を `null` にする。
+`config.json` の `seedDir` に自分の初期データのディレクトリを指定する。開発時の既定値は `"dataDir": null`。起動のたびに seed から始まり、画面で時間を進められる。架空データで試す場合は `seedDir` を `test/fixtures/seed` にする。相対パスの基準は設定ファイルのディレクトリ。
 
 ```bash
 task dev                       # http://127.0.0.1:4310/ を認証なしで開く
