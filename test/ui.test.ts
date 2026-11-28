@@ -80,6 +80,22 @@ test("I 欄は起動時から意図を表示し、実行の終了後も表示を
   assert.doesNotMatch(node("intention").text(), /なし/);
 });
 
+test("自発行動はサーバーの値を表示し、保存に失敗したら元に戻す", async () => {
+  const { node, send } = page(async (url, init) => {
+    assert.equal(url, "/mode");
+    assert.deepEqual(JSON.parse(String(init?.body)), { mode: "active" });
+    return new Response(null, { status: 500 });
+  });
+  const toggle = node("spontaneous");
+  send({ type: "mode", mode: "passive" });
+  toggle.checked = true;
+  await toggle.dispatch("change");
+  assert.equal(toggle.checked, false);
+  assert.match(node("mode-error").text(), /500/);
+  send({ type: "mode", mode: "active" });
+  assert.equal(toggle.checked, true);
+});
+
 test("時刻操作は検証モードにだけ表示する", () => {
   const { node, send } = page();
   for (const canAdvance of [false, true]) {

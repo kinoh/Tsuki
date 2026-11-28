@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { dirname, resolve } from "node:path";
 import type { DesireDynamics } from "./agent.ts";
 import { parseDynamics } from "./data.ts";
 import type { ModelConfig } from "./openai-models.ts";
@@ -6,6 +8,8 @@ import type { ModelConfig } from "./openai-models.ts";
 export type Config = {
   mode: "active" | "passive";
   host: string;
+  seedDir: string;
+  dataDir: string | null;
   port: number;
   tickIntervalSeconds: number;
   idleIntentionReviewSeconds: number;
@@ -39,7 +43,13 @@ export function loadConfig(path: string): Config {
     }
     return { model: value.model, reasoningEffort: value.reasoningEffort };
   };
+  const directory = (key: string) => {
+    const value = str(key);
+    return value.trim() ? resolve(dirname(path), value) : fail(key);
+  };
   return {
+    seedDir: directory("seedDir"),
+    dataDir: raw.dataDir === null ? null : directory("dataDir"),
     mode: raw.mode === "active" || raw.mode === "passive" ? raw.mode : fail("mode"),
     host: str("host"),
     port: positive("port"),
@@ -51,4 +61,16 @@ export function loadConfig(path: string): Config {
     initialBeliefs: strings("initialBeliefs"),
     defaultDesireDynamics: parseDynamics(raw.defaultDesireDynamics, path, "defaultDesireDynamics"),
   };
+}
+
+export function saveMode(path: string, mode: Config["mode"]): void {
+  const settings = JSON.parse(readFileSync(path, "utf8"));
+  settings.mode = mode;
+  const temp = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, JSON.stringify(settings, null, 2) + "\n", { flag: "wx", mode: 0o600, flush: true });
+    renameSync(temp, path);
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }

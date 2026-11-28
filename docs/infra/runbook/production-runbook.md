@@ -1,6 +1,22 @@
 # Tsuki の本番運用
 
-本番は単一ユーザー向け。既存の HTTPS 入口からホストの 2953 番へ転送する。アプリは画面、SSE、操作 API、ヘルスチェックに同じ Basic 認証を要求する。ユーザー名は `tsuki`。
+本番の入口は `https://TSUKI_HOST/`。conoha-admin の HTTPS プロキシが Authelia で `kino` のセッションを確認し、`tsuki_default` ネットワークの `tsuki-realtime:4310` に転送する。Tsuki はホストにポートを公開しない。
+
+## 初回の配備順
+
+1. 配備先に以下の設定と初期データを用意する。
+2. conoha-admin の認証付き構成（`compose.auth.yml`）を先に反映する。未ログインのブラウザで Tsuki を開くと `AUTH_HOST` に転送され、セッションのない `GET /events` には 401 が返る。切り替え中は新しいコンテナが起動するまでログイン後の転送先が一時的に利用できない。
+3. Tsuki の Deploy ワークフローを実行する。配備後にログインして画面の「自発行動」を操作し、別タブにも反映されることを確認する。
+
+## サーバー設定
+
+配備先で初回に一度、`config.example.json` から起動設定を作る。UI からの更新は同じディレクトリ内でファイルを置き換えるため、コンテナの UID 1000 にディレクトリの書き込み権限が必要。
+
+```sh
+sudo install -d -m 0700 -o 1000 -g 1000 /etc/tsuki/config
+jq '. + {host:"0.0.0.0", port:4310, seedDir:"/run/tsuki/seed", dataDir:"/data"}' config.example.json |
+  sudo install -m 0600 -o 1000 -g 1000 /dev/stdin /etc/tsuki/config/config.json
+```
 
 ## 初回の配備前に初期データを置く
 
@@ -22,9 +38,9 @@ Compose はこのディレクトリを `/run/tsuki/seed` に読み取り専用�
 ## 配備
 
 - Deploy はイメージのビルド後、同じサービス定義と実行ユーザーで `--check-seed` を実行し、起動時と同じ条件で必要なファイルを確認する。マウントまたは読み込みに失敗したらサービスの切り替え前に停止する。読み込みエラーの詳細は運用ボリュームの `/data/logs/` で確認する。
-- GitHub Actions の Deploy が型チェックとテストを通したコミットを SSH 経由で Compose に配備し、認証付き `GET /health` が 204 を返すまで待つ。
-- GitHub Secrets に `OPENAI_API_KEY`、`ADMIN_AUTH_PASSWORD`、接続用の `SSH_PRIVATE_KEY`、`SERVER_HOST`、`SERVER_USER`、配備記録用の `GRAFANA_HOST`、`GRAFANA_TOKEN` を設定する。
-- 自発行動はリポジトリの `config.json` の `mode` に `active` または `passive` を指定し、再配備して反映する。起動ログの `listening.mode` と画面の「自発行動」で確認できる。
+- GitHub Actions の Deploy が型チェックとテストを通したコミットを SSH 経由で Compose に配備し、コンテナ内の `GET /health` が 204 を返すまで待つ。
+- GitHub Secrets に `OPENAI_API_KEY`、接続用の `SSH_PRIVATE_KEY`、`SERVER_HOST`、`SERVER_USER`、配備記録用の `GRAFANA_HOST`、`GRAFANA_TOKEN` を設定する。
+- 画面で切り替えた「自発行動」は即時に反映され、配備先の `/etc/tsuki/config/config.json` に保存される。通常の再配備でも値を引き継ぐ。
 - Compose の `realtime-data` ボリュームに `/data/state.json` と `/data/logs/` を保存する。初回は非公開の初期データで開始し、次回はこのボリュームから復元する。旧サービスのボリュームは移行対象外。
 
 - ヘッドレス Chromium はビルド時にイメージへ組み込み、`realtime` の node ユーザーで必要なときだけ起動する。公開 HTTPS の資料を読むため、サーバーには DNS と外向き TCP 443 の接続が必要。調査の URL・結果・失敗の原因は内部イベントの tool 詳細で確認できる。

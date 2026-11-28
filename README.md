@@ -41,7 +41,7 @@ B の取り込みは観測内容の記録で、知識の要約・統合・訂正
 ## 時間
 
 アプリケーション内の時間は `Clock`（`src/clock.ts`）だけが持つ。現在時刻、D の回帰、履歴の時刻、
-発話の速度、tick の間隔はすべてこの時計を通る。通常運用（`--data-dir` 指定時）は実時間に同期する。
+発話の速度、tick の間隔はすべてこの時計を通る。通常運用（`dataDir` に保存先を設定したとき）は実時間に同期する。
 指定なしの検証モードでは、従来どおり画面の上部から時間を進められる（戻すことはできない）。
 
 - 進めると D の水準はその分だけ回帰し、期限を過ぎた tick はその場で 1 回だけ発火する
@@ -50,20 +50,25 @@ B の取り込みは観測内容の記録で、知識の要約・統合・訂正
 
 ## 使い方
 
-ローカルの `.env` に `OPENAI_API_KEY` と `ADMIN_AUTH_PASSWORD` を用意する。ブラウザの Basic 認証はユーザー名 `tsuki` とそのパスワードを使う。本番の設定は [運用手順](docs/infra/runbook/production-runbook.md) を参照。
+ローカルの `.env` に `OPENAI_API_KEY` を置く。初回は次の手順で設定する。
 
 ```bash
 npm ci                         # Node.js 24 以上
 npx --no-install playwright-core install --with-deps --only-shell chromium
-# 架空のデータで起動（http://127.0.0.1:4310/）
-node --env-file=.env src/server.ts --seed-dir test/fixtures/seed
-# 運用時は、個人の初期データと更新先を別々に指定する
-node --env-file=.env src/server.ts --seed-dir ~/.local/state/tsuki/private-seed --data-dir ~/.local/state/tsuki/agent
-npm test                       # スタブのモデルで動作を確認する。API は呼ばない
+cp -n config.example.json config.json
 ```
 
-- 設定は `config.json`（モデル、自発行動、tick 間隔、発話速度、判断ルール、D の数値）。
-- 起動ごとに `--seed-dir` の `personality.md` と `identity.json` を読み込む。人格と名前の変更は再起動で反映する。
+`config.json` の `seedDir` に自分の初期データのディレクトリ、`dataDir` に運用状態の保存先を指定する。相対パスの基準は設定ファイルのディレクトリ。架空データで試す場合は `seedDir` を `test/fixtures/seed`、`dataDir` を `null` にする。
+
+```bash
+task dev                       # http://127.0.0.1:4310/ を認証なしで開く
+```
+
+本番の Web 認証は conoha-admin が担当する。[本番運用手順](docs/infra/runbook/production-runbook.md)
+
+- 起動時だけ初期データを変えるには `--seed-dir <path>` を使う。その場合は同時に `--data-dir <path>` を渡したときだけ状態を保存する。
+- 設定は Git 管理外の `config.json`（モデル、自発行動、tick 間隔、発話速度、判断ルール、D の数値）。
+- 起動ごとに `seedDir` の `personality.md` と `identity.json` を読み込む。人格と名前の変更は再起動で反映する。
   - `personality.md` は人格・口調・返答方針として判断と発話の両方に渡す
   - `identity.json` の `subject` / `counterpart` は自分と相手の名前。
 - 運用状態がない場合は、同じディレクトリの初期 `state.json`（version 2）の `beliefs` を初期の B として使う。
@@ -78,9 +83,9 @@ npm test                       # スタブのモデルで動作を確認する�
   - ファイルの欠落・不正な形式・未対応の version・手段・ツールは、起動エラーとしてログに残す
 - version 1 のデータを移行するときは、`version` を2にし、各 I の `tool` を `tools` の配列へ、`arguments.mode` を `modes` へ移す。テスト用データは version 2
 - `config.json` の必須項目 `mode` が `active` なら起動時から定期 tick が動く。画面を閉じても続く。
-  `passive` では定期 tick が止まり、ユーザー入力や実行結果による判断は続く。画面には現在値を表示する。
-- `--data-dir <ディレクトリ>` を指定すると、運用状態をその中の `state.json`（version 4）へ保存し、次回の起動で復元する。相対パスは起動したディレクトリを基準に解決する
-  - 初回は `--seed-dir` 内の `state.json` と `config.json` の初期データから作る。version 1〜3 の運用状態は、初期データにあるブラウザ用の I のうち未登録のものを加えて version 4 に移行する。version 4 の復元時は初期 `state.json` を開かず、保存済みの B・D・I を使う。人格とモデル等の設定は引き続き既存ファイルを読み込む
+  `passive` では定期 tick が止まり、ユーザー入力や実行結果による判断は続く。画面の「自発行動」で切り替えると、サーバーが `POST /mode` の JSON（`{"mode":"active"}` または `{"mode":"passive"}`）を保存してタイマーに即時反映する。接続中の全画面には `/events` の `mode` イベントで現在値が届き、再起動後も設定を引き継ぐ。
+- `dataDir` にディレクトリを指定すると、運用状態をその中の `state.json`（version 4）へ保存し、次回の起動で復元する。
+  - 初回は `seedDir` 内の `state.json` と `config.json` の初期データから作る。version 1〜3 の運用状態は、初期データにあるブラウザ用の I のうち未登録のものを加えて version 4 に移行する。version 4 の復元時は初期 `state.json` を開かず、保存済みの B・D・I を使う。人格とモデル等の設定は引き続き既存ファイルを読み込む
   - B の ID・本文・出典・記録時刻・keys・関連 ID、D の全パラメータ・丸め前の level・updatedAt、I と選択中の I、会話履歴、最後の入力・発話・B 更新の時刻を保存する
   - 旧運用状態（version 1・2）の選択中の I を引き継ぎ、保存時刻を最後の判断時刻にする。version 1 は保存済みの願望パラメータを引き継ぎ、記録から最後の B 更新時刻を復元する。使える時刻がない場合は保存時刻を起点にする。移行はログに記録する
   - BDI の変更と発話の配信ごとに、一時ファイルへの書き込みと同期を終えてから `state.json` を置き換える。初期データは書き換えない
@@ -101,4 +106,4 @@ npm test                       # スタブのモデルで動作を確認する�
 - BDI 要素の既存 UUID を保持し、新しく作る B と ID 未指定の D には UUID を発行する。I はデータにある UUID を保持し、実行によって作り直さない
   - 評価・生成・実行の ID も独立して発行する。BDI と処理・ログの共通カウンターは使わない
   - 評価の `generationId` / `executionId`、生成の `evaluationId` / `executionId`、実行の `evaluationId` / `generationId`、観測後の評価の `causeExecutionId` で関係を記録する。生成失敗でツールを実行しない場合は、実行イベントは作らない
-- `--data-dir` を指定しない場合、実行中の状態はプロセス内にだけあり、ファイルへの書き戻しはしない。再起動で上記ファイルから初期化される
+- `dataDir` が `null` の場合、実行中の状態はプロセス内にだけあり、ファイルへの書き戻しはしない。再起動で上記ファイルから初期化される

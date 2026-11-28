@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { authenticatedFetch, testPassword } from "./http-client.ts";
+import { jsonFetch } from "./http-client.ts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -24,14 +24,16 @@ test("HTTP から判断・評価・失敗の全文を取得し、再接続でも
   assert.ok(address && typeof address !== "string");
   const port = address.port;
   await new Promise<void>((resolve) => portServer.close(() => resolve()));
-  const config = JSON.parse(await readFile(join(root, "config.json"), "utf8"));
+  const config = JSON.parse(await readFile(join(root, "config.example.json"), "utf8"));
   config.host = "127.0.0.1";
   config.port = port;
+  config.seedDir = join(import.meta.dirname, "fixtures/seed");
+  config.dataDir = null;
   config.tickIntervalSeconds = 3600;
   config.outputCharsPerSecond = 10000;
   await writeFile(join(dir, "config.json"), JSON.stringify(config));
-  const child = spawn(process.execPath, ["--import", join(import.meta.dirname, "fixtures/evaluation-fetch.mjs"), "src/server.ts", "--seed-dir", join(import.meta.dirname, "fixtures/seed")], {
-    cwd: dir, env: { ...process.env, OPENAI_API_KEY: "test-secret-never-record", ADMIN_AUTH_PASSWORD: testPassword }, stdio: ["ignore", "pipe", "pipe"],
+  const child = spawn(process.execPath, ["--import", join(import.meta.dirname, "fixtures/evaluation-fetch.mjs"), "src/server.ts"], {
+    cwd: dir, env: { ...process.env, OPENAI_API_KEY: "test-secret-never-record" }, stdio: ["ignore", "pipe", "pipe"],
   });
   let stderr = "";
   child.stderr.on("data", (chunk) => { stderr += chunk; });
@@ -51,7 +53,7 @@ test("HTTP から判断・評価・失敗の全文を取得し、再接続でも
   const abort = new AbortController();
   t.after(() => abort.abort());
   async function* events() {
-    const response = await authenticatedFetch(`${base}/events`, { signal: abort.signal });
+    const response = await jsonFetch(`${base}/events`, { signal: abort.signal });
     const reader = response.body!.getReader();
     let buffer = "";
     const decoder = new TextDecoder();
@@ -76,9 +78,9 @@ test("HTTP から判断・評価・失敗の全文を取得し、再接続でも
     throw new Error(`missing ${type}`);
   }
   const session = await next("internal_session");
-  assert.equal((await authenticatedFetch(`${base}/internal-events/00000000-0000-4000-8000-000000000000`)).status, 404);
+  assert.equal((await jsonFetch(`${base}/internal-events/00000000-0000-4000-8000-000000000000`)).status, 404);
   const text = "入力".repeat(10000) + "入力の末尾";
-  assert.equal((await authenticatedFetch(`${base}/input`, { method: "POST", body: JSON.stringify({ text }) })).status, 204);
+  assert.equal((await jsonFetch(`${base}/input`, { method: "POST", body: JSON.stringify({ text }) })).status, 204);
   async function completed(kind: string) {
     while (true) {
       const event = await next("internal");
@@ -90,7 +92,7 @@ test("HTTP から判断・評価・失敗の全文を取得し、再接続でも
   assert.equal(decision.record.decision, undefined);
   assert.equal(decision.record.id, decision.record.appraisal.id);
   assert.ok(decision.record.appraisal.results.every((result: { before: number; after: number }) => result.after === result.before));
-  const detailResponse = await authenticatedFetch(`${base}/internal-events/${decision.record.id}`);
+  const detailResponse = await jsonFetch(`${base}/internal-events/${decision.record.id}`);
   assert.equal(detailResponse.headers.get("cache-control"), "no-store");
   const trace = await detailResponse.json();
   assert.equal(trace.status, "completed");
@@ -102,29 +104,29 @@ test("HTTP から判断・評価・失敗の全文を取得し、再接続でも
   assert.equal(trace.calls.selection, undefined);
   assert.ok(!JSON.stringify(trace).includes("test-secret-never-record"));
   assert.equal(trace.context.evaluationTraces, undefined);
-  await authenticatedFetch(`${base}/input`, { method: "POST", body: JSON.stringify({ text: "FAIL_EVALUATION" }) });
+  await jsonFetch(`${base}/input`, { method: "POST", body: JSON.stringify({ text: "FAIL_EVALUATION" }) });
   const failure = await completed("evaluation");
-  const failed = await (await authenticatedFetch(`${base}/internal-events/${failure.record.id}`)).json();
+  const failed = await (await jsonFetch(`${base}/internal-events/${failure.record.id}`)).json();
   assert.equal(failed.status, "failed");
   assert.equal(failed.calls.appraisal.httpStatus, 400);
   assert.equal(failed.calls.appraisal.response.extra, "エラー本文の末尾");
   assert.ok(failed.calls.appraisal.request);
   assert.ok(failed.error.message.includes("評価失敗"));
-  assert.deepEqual(await (await authenticatedFetch(`${base}/internal-events/${decision.record.id}`)).json(), trace);
-  await authenticatedFetch(`${base}/input`, { method: "POST", body: JSON.stringify({ text: "GENERATE_REPLY" }) });
+  assert.deepEqual(await (await jsonFetch(`${base}/internal-events/${decision.record.id}`)).json(), trace);
+  await jsonFetch(`${base}/input`, { method: "POST", body: JSON.stringify({ text: "GENERATE_REPLY" }) });
   const generation = await completed("generation");
-  const generated = await (await authenticatedFetch(`${base}/internal-events/${generation.record.id}`)).json();
+  const generated = await (await jsonFetch(`${base}/internal-events/${generation.record.id}`)).json();
   assert.equal(generated.status, "completed");
   assert.equal(generated.request.tool_choice, "required");
   assert.equal(generated.response.extra, "生成応答の末尾");
   assert.equal(generated.response.usage.total_tokens, 24);
   assert.deepEqual(generated.result, { name: "emit_message", arguments: { text: "こんにちは" } });
   const tool = await completed("tool");
-  const executed = await (await authenticatedFetch(`${base}/internal-events/${tool.record.id}`)).json();
+  const executed = await (await jsonFetch(`${base}/internal-events/${tool.record.id}`)).json();
   assert.equal(executed.result.output, "こんにちは");
   assert.equal(executed.generationId, generated.id);
   assert.equal(executed.executionId, generated.executionId);
-  const parentTrace = await (await authenticatedFetch(`${base}/internal-events/${generated.evaluationId}`)).json();
+  const parentTrace = await (await jsonFetch(`${base}/internal-events/${generated.evaluationId}`)).json();
   assert.equal(parentTrace.calls.selection.request.questions[0].name, "action");
   assert.equal(parentTrace.calls.appraisal.request.questions[0].name, "desire_0");
   assert.equal(parentTrace.generationId, generated.id);
@@ -132,21 +134,21 @@ test("HTTP から判断・評価・失敗の全文を取得し、再接続でも
   assert.ok(!JSON.stringify(generated.request).includes(parentTrace.id));
   assert.ok(!JSON.stringify(generated.request).includes(executed.id));
   const followup = await completed("evaluation");
-  const followupTrace = await (await authenticatedFetch(`${base}/internal-events/${followup.record.id}`)).json();
+  const followupTrace = await (await jsonFetch(`${base}/internal-events/${followup.record.id}`)).json();
   assert.equal(followupTrace.causeExecutionId, executed.id);
   assert.equal(followupTrace.decision.decision.action, "hold");
   const elapsed = 6.5 * 3600;
-  assert.equal((await authenticatedFetch(`${base}/clock/advance`, { method: "POST", body: JSON.stringify({ seconds: elapsed }) })).status, 204);
+  assert.equal((await jsonFetch(`${base}/clock/advance`, { method: "POST", body: JSON.stringify({ seconds: elapsed }) })).status, 204);
   const review = await completed("evaluation");
-  const reviewed = await (await authenticatedFetch(`${base}/internal-events/${review.record.id}`)).json();
+  const reviewed = await (await jsonFetch(`${base}/internal-events/${review.record.id}`)).json();
   const reviewInput = reviewed.calls.continuation.request.input[1].content[0].data;
   assert.ok(reviewInput.input.idleReviewAfterSeconds >= elapsed);
   assert.ok(reviewInput.eligible_desires.includes("知識を広げたい"));
   assert.equal(reviewed.decision.decision.action, "finish");
   assert.equal((await next("snapshot")).snapshot.activeIntentionId, null);
-  await authenticatedFetch(`${base}/input`, { method: "POST", body: JSON.stringify({ text: "FAIL_GENERATION" }) });
+  await jsonFetch(`${base}/input`, { method: "POST", body: JSON.stringify({ text: "FAIL_GENERATION" }) });
   const generationFailure = await completed("generation");
-  const failedGeneration = await (await authenticatedFetch(`${base}/internal-events/${generationFailure.record.id}`)).json();
+  const failedGeneration = await (await jsonFetch(`${base}/internal-events/${generationFailure.record.id}`)).json();
   assert.equal(failedGeneration.status, "failed");
   assert.equal(failedGeneration.httpStatus, 502);
   assert.equal(failedGeneration.response, "生成失敗の本文");

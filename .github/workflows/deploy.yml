@@ -49,7 +49,6 @@ jobs:
         env:
           DOCKER_HOST: ssh://${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ADMIN_AUTH_PASSWORD: ${{ secrets.ADMIN_AUTH_PASSWORD }}
         run: task deploy
       - name: Annotate deployment success
         run: |

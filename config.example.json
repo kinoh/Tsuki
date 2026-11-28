@@ -1,5 +1,7 @@
 {
-  "host": "0.0.0.0",
+  "host": "127.0.0.1",
+  "seedDir": "seed",
+  "dataDir": "data",
   "port": 4310,
   "mode": "active",
   "tickIntervalSeconds": 10,

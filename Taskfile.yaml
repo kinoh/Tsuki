@@ -1,14 +1,18 @@
 version: '3'
 
 tasks:
+  dev:
+    desc: Run Tsuki with local config.json
+    cmds:
+      - node --env-file=.env src/server.ts
   deploy:
-    desc: Build and roll out Tsuki from CI, then wait for authenticated health
+    desc: Build and roll out Tsuki from CI, then wait for service health
     requires:
-      vars: [DOCKER_HOST, ADMIN_AUTH_PASSWORD, OPENAI_API_KEY]
+      vars: [DOCKER_HOST, OPENAI_API_KEY]
     cmds:
       - docker compose build realtime
       - |
-        docker compose run --rm --no-deps -T realtime node src/server.ts --seed-dir /run/tsuki/seed --data-dir /data --check-seed >/dev/null || {
+        docker compose run --rm --no-deps -T realtime node src/server.ts --config /etc/tsuki/config.json --check-seed >/dev/null || {
           echo "Startup data check failed. Check the private mount and the startup log under /data/logs." >&2
           exit 1
         }

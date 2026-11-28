@@ -4,12 +4,17 @@ services:
     build: .
     init: true
     environment:
-      ADMIN_AUTH_PASSWORD: ${ADMIN_AUTH_PASSWORD:?required}
       OPENAI_API_KEY: ${OPENAI_API_KEY:?required}
-    ports:
-      - "2953:4310"
+    networks:
+      default:
+        aliases: [tsuki-realtime]
     volumes:
       - realtime-data:/data
+      - type: bind
+        source: /etc/tsuki/config
+        target: /etc/tsuki
+        bind:
+          create_host_path: false
       - type: bind
         source: /srv/tsuki/seed
         target: /run/tsuki/seed
@@ -23,8 +28,7 @@ services:
         - node
         - -e
         - >-
-          fetch('http://127.0.0.1:4310/health', {headers: {authorization: 'Basic ' +
-          Buffer.from('tsuki:' + process.env.ADMIN_AUTH_PASSWORD).toString('base64')}})
+          fetch('http://127.0.0.1:4310/health')
           .then(r => process.exit(r.status === 204 ? 0 : 1)).catch(() => process.exit(1))
       interval: 15s
       timeout: 5s

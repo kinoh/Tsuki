@@ -1,38 +1,42 @@
 import { readFileSync } from "node:fs";
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { browsePage } from "./browser.ts";
 import { Agent, type AgentEvent } from "./agent.ts";
 import { Clock } from "./clock.ts";
-import { loadConfig } from "./config.ts";
+import { loadConfig, saveMode } from "./config.ts";
 import { loadPersona, loadSeedIntentions, loadSeedState } from "./data.ts";
 import { FileLogger } from "./logger.ts";
 import { OpenAIModels } from "./openai-models.ts";
 import { StateStore } from "./state-store.ts";
 
 const root = join(import.meta.dirname, "..");
-const { dataDirectory, seedDirectory, checkSeed, logger } = (() => {
+const { configPath, config, dataDirectory, seedDirectory, checkSeed, logger } = (() => {
   try {
     const { values } = parseArgs({ options: {
+      config: { type: "string", default: join(root, "config.json") },
       "seed-dir": { type: "string" }, "data-dir": { type: "string" }, "check-seed": { type: "boolean" },
     } });
-    if (!values["seed-dir"]?.trim()) throw new Error("--seed-dir is required");
-    const seedDirectory = resolve(values["seed-dir"]);
-    const directory = values["data-dir"];
-    if (directory !== undefined && !directory.trim()) throw new Error("--data-dir must be a non-empty directory path");
-    const dataDirectory = directory === undefined ? null : resolve(directory);
-    if (dataDirectory === seedDirectory) throw new Error("--seed-dir and --data-dir must be different directories");
-    return { dataDirectory, seedDirectory, checkSeed: values["check-seed"], logger: new FileLogger(dataDirectory === null ? undefined : join(dataDirectory, "logs")) };
+    const configPath = resolve(values.config);
+    const config = loadConfig(configPath);
+    const seed = values["seed-dir"];
+    const data = values["data-dir"];
+    if (seed !== undefined && !seed.trim()) throw new Error("--seed-dir requires a path");
+    if (data !== undefined && !data.trim()) throw new Error("--data-dir requires a path");
+    const seedDirectory = seed === undefined ? config.seedDir : resolve(seed);
+    // An explicit seed runs in isolation unless its own state directory is supplied.
+    const dataDirectory = data !== undefined ? resolve(data) : seed === undefined ? config.dataDir : null;
+    if (dataDirectory === seedDirectory) throw new Error("seedDir and dataDir must be different directories");
+    return { configPath, config, dataDirectory, seedDirectory, checkSeed: values["check-seed"], logger: new FileLogger(dataDirectory === null ? undefined : join(dataDirectory, "logs")) };
   } catch (error) {
     console.error(JSON.stringify({ at: new Date().toISOString(), event: "startup_failed", message: error instanceof Error ? error.message : String(error) }));
     process.exit(1);
   }
 })();
-const { config, persona, data, store, restoredState } = (() => {
+const { persona, data, store, restoredState } = (() => {
   try {
-    const config = loadConfig(join(root, "config.json"));
     const persona = loadPersona(seedDirectory);
     const seedPath = join(seedDirectory, "state.json");
     const store = dataDirectory === null ? undefined : new StateStore(dataDirectory, logger);
@@ -42,7 +46,7 @@ const { config, persona, data, store, restoredState } = (() => {
       logger.log("startup_check_passed", { source: restoredState ? "saved_state" : "seed" });
       process.exit(0);
     }
-    return { config, persona, data, store, restoredState };
+    return { persona, data, store, restoredState };
   } catch (error) {
     logger.log("startup_failed", { message: error instanceof Error ? error.message : String(error) });
     process.exit(1);
@@ -57,14 +61,6 @@ if (!apiKey) {
   logger.log("startup_failed", { message: "OPENAI_API_KEY is not set" });
   process.exit(1);
 }
-
-const password = process.env.ADMIN_AUTH_PASSWORD;
-if (!password) {
-  logger.log("startup_failed", { message: "ADMIN_AUTH_PASSWORD is not set" });
-  process.exit(1);
-}
-const digest = (value: string) => createHash("sha256").update(value).digest();
-const credential = digest("Basic " + Buffer.from(`tsuki:${password}`).toString("base64"));
 
 type ServerEvent = AgentEvent | { type: "mode"; mode: typeof config.mode } | { type: "internal_session"; id: string };
 const internalSession = randomUUID();
@@ -103,7 +99,19 @@ try {
   process.exit(1);
 }
 
-const ticker = new AbortController();
+let ticker: AbortController | undefined;
+function applyMode(mode: typeof config.mode): void {
+  config.mode = mode;
+  if (mode === "active" && !ticker) {
+    ticker = new AbortController();
+    void runTicker(ticker.signal);
+    logger.log("tick_started", { intervalSeconds: config.tickIntervalSeconds });
+  } else if (mode === "passive" && ticker) {
+    ticker.abort();
+    ticker = undefined;
+    logger.log("tick_stopped", {});
+  }
+}
 async function runTicker(signal: AbortSignal): Promise<void> {
   while (!signal.aborted) {
     try {
@@ -112,7 +120,7 @@ async function runTicker(signal: AbortSignal): Promise<void> {
       if (!signal.aborted) throw error;
       return;
     }
-    agent.tick();
+    if (!signal.aborted) agent.tick();
   }
 }
 function readJson(req: IncomingMessage, done: (body: Record<string, unknown> | null, raw: string) => void): void {
@@ -132,11 +140,6 @@ function readJson(req: IncomingMessage, done: (body: Record<string, unknown> | n
 }
 
 const server = createServer((req, res) => {
-  if (!timingSafeEqual(digest(req.headers.authorization ?? ""), credential)) {
-    logger.log("authentication_rejected", { method: req.method });
-    res.writeHead(401, { "www-authenticate": 'Basic realm="Tsuki", charset="UTF-8"', "cache-control": "no-store" }).end();
-    return;
-  }
   if (req.method === "POST" && req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
     logger.log("unsupported_content_type", { method: req.method });
     res.writeHead(415).end("application/json required");
@@ -165,6 +168,7 @@ const server = createServer((req, res) => {
       "content-type": "text/event-stream",
       "cache-control": "no-cache",
       connection: "keep-alive",
+      "x-accel-buffering": "no",
     });
     clients.add(res);
     logger.log("client_connected", { clients: clients.size });
@@ -175,6 +179,30 @@ const server = createServer((req, res) => {
     req.on("close", () => {
       clients.delete(res);
       logger.log("client_disconnected", { clients: clients.size });
+    });
+    return;
+  }
+  if (req.method === "POST" && req.url === "/mode") {
+    readJson(req, (body) => {
+      const mode = body?.mode;
+      if (mode !== "active" && mode !== "passive") {
+        logger.log("bad_mode", {});
+        res.writeHead(400).end("mode must be active or passive");
+        return;
+      }
+      if (mode !== config.mode) {
+        try {
+          saveMode(configPath, mode);
+        } catch (error) {
+          logger.log("mode_save_failed", { mode, message: String(error) });
+          res.writeHead(500).end("could not save mode");
+          return;
+        }
+        applyMode(mode);
+        logger.log("mode_changed", { mode });
+        for (const client of clients) send(client, { type: "mode", mode });
+      }
+      res.writeHead(204).end();
     });
     return;
   }
@@ -194,7 +222,7 @@ const server = createServer((req, res) => {
   if (req.method === "POST" && req.url === "/clock/advance") {
     if (!clock.canAdvance) {
       logger.log("clock_advance_rejected", { reason: "persistent_mode" });
-      res.writeHead(403).end("clock advance is only available without --data-dir (debug mode)");
+      res.writeHead(403).end("clock advance requires dataDir: null");
       return;
     }
     readJson(req, (body, raw) => {
@@ -214,7 +242,7 @@ const server = createServer((req, res) => {
 
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.once(signal, () => {
-    ticker.abort();
+    ticker?.abort();
     logger.log("shutdown", { signal });
     store?.save(agent.state());
     process.exit(0);
@@ -227,10 +255,7 @@ server.on("error", (error) => {
 });
 
 server.listen(config.port, config.host, () => {
-  if (config.mode === "active") {
-    void runTicker(ticker.signal);
-    logger.log("tick_started", { intervalSeconds: config.tickIntervalSeconds });
-  }
+  applyMode(config.mode);
   logger.log("listening", {
     mode: config.mode,
     url: `http://${config.host}:${config.port}/`,

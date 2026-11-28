@@ -5,7 +5,6 @@
     "type": "node",
     "request": "launch",
     "program": "${workspaceFolder}/src/server.ts",
-    "args": ["--seed-dir", "${workspaceFolder}/test/fixtures/seed"],
     "envFile": "${workspaceFolder}/.env",
     "console": "integratedTerminal"
   }]

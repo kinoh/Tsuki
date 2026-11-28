@@ -10,7 +10,7 @@ import { loadPersona, loadSeedState } from "../src/data.ts";
 import { OpenAIModels } from "../src/openai-models.ts";
 
 const root = join(import.meta.dirname, "..");
-const config = loadConfig(join(root, "config.json"));
+const config = loadConfig(join(root, "config.example.json"));
 
 function fixture(t: TestContext) {
   const parent = join(homedir(), ".local", "state", "tsuki", "tests");

@@ -2,7 +2,6 @@
 !Dockerfile
 !package.json
 !package-lock.json
-!config.json
 !src/
 !src/**
 !public/

@@ -64,7 +64,8 @@
 </section>
 <section>
   <div id="mode">
-    自発行動 <span id="mode-text"></span>
+    <label><input id="spontaneous" type="checkbox" disabled> 自発行動</label>
+    <span id="mode-error" role="alert"></span>
   </div>
   <div id="clock">
     <span id="clock-now">--:--:--</span>
@@ -369,9 +370,33 @@ function addTickSkipped(event) {
     `${SKIP_REASONS[event.reason]} × ${skipRow.count}（${time(skipRow.first)} 〜 ${time(event.at)}）`;
 }
 
+const spontaneous = $("spontaneous");
+let serverMode = null;
+let savingMode = false;
+function renderMode() {
+  spontaneous.checked = serverMode === "active";
+  spontaneous.disabled = serverMode === null || savingMode;
+}
+spontaneous.addEventListener("change", async () => {
+  const mode = spontaneous.checked ? "active" : "passive";
+  savingMode = true;
+  spontaneous.disabled = true;
+  $("mode-error").textContent = "";
+  try {
+    const res = await fetch("/mode", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode }),
+    });
+    if (res.status !== 204) throw new Error(`HTTP ${res.status}`);
+  } catch (error) {
+    $("mode-error").textContent = `自発行動を保存できなかった（${error.message}）`;
+  } finally {
+    savingMode = false;
+    renderMode();
+  }
+});
 const source = new EventSource("/events");
 source.onopen = () => { $("status").textContent = "接続済み"; };
-source.onerror = () => { $("status").textContent = "切断された。サーバーを確認して再読み込みしてね"; };
+source.onerror = () => { serverMode = null; renderMode(); $("status").textContent = "切断された。サーバーを確認して再読み込みしてね"; };
 source.onmessage = (message) => {
   const event = JSON.parse(message.data);
   if (event.type === "internal_session") {
@@ -396,7 +421,8 @@ source.onmessage = (message) => {
     renderChat();
     renderState();
   } else if (event.type === "mode") {
-    $("mode-text").textContent = event.mode;
+    serverMode = event.mode;
+    renderMode();
   } else if (event.type === "delta") {
     const entry = snapshot.history.find((h) => h.type === "intention" && h.id === event.executionId);
     if (entry) { entry.output += event.delta; renderChat(); }
