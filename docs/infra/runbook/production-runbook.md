@@ -4,18 +4,24 @@
 
 ## 初回の配備前に初期データを置く
 
-配備先ホストの `/srv/tsuki/seed` に `personality.md` と version 2 の `state.json` を置く。SSH/SFTP で所有者だけが読める作業用ディレクトリに転送し、そのディレクトリで次を実行する。コンテナの `node` ユーザーの UID・GID は 1000。
+配備先ホストの `/srv/tsuki/seed` に `personality.md`、`identity.json`、初期 B・D・I の `state.json`（version 2）を置く。名前が旧 seed の `state.json` に入っている場合は、転送前に非公開ディレクトリで次のコマンドを一度実行する。
+
+```sh
+(umask 077; set -C; jq -e '{subject, counterpart} | select(all(.[]; type == "string" and length > 0))' state.json > identity.json)
+```
+
+SSH/SFTP で所有者だけが読める作業用ディレクトリに転送し、そのディレクトリで次を実行する。コンテナの `node` ユーザーの UID・GID は 1000。
 
 ```sh
 sudo install -d -m 0700 -o 1000 -g 1000 /srv/tsuki/seed
-sudo install -m 0400 -o 1000 -g 1000 personality.md state.json /srv/tsuki/seed/
+sudo install -m 0400 -o 1000 -g 1000 personality.md identity.json state.json /srv/tsuki/seed/
 ```
 
-Compose はこのディレクトリを `/run/tsuki/seed` に読み取り専用でマウントする。初期データの用意は初回に一度必要。以降も人格ファイルと初期データは起動時に使う。
+Compose はこのディレクトリを `/run/tsuki/seed` に読み取り専用でマウントする。初期データの用意は初回に一度必要。通常の再起動では人格と名前の2ファイルを読み直し、BDI は運用ボリュームから復元する。初期 `state.json` が必要なのは初期化時と旧形式（version 1〜3）からの移行時。
 
 ## 配備
 
-- Deploy はイメージのビルド後、同じサービス定義と実行ユーザーで `--check-seed` を実行する。マウントまたは読み込みに失敗したらサービスの切り替え前に停止する。読み込みエラーの詳細は運用ボリュームの `/data/logs/` で確認する。
+- Deploy はイメージのビルド後、同じサービス定義と実行ユーザーで `--check-seed` を実行し、起動時と同じ条件で必要なファイルを確認する。マウントまたは読み込みに失敗したらサービスの切り替え前に停止する。読み込みエラーの詳細は運用ボリュームの `/data/logs/` で確認する。
 - GitHub Actions の Deploy が型チェックとテストを通したコミットを SSH 経由で Compose に配備し、認証付き `GET /health` が 204 を返すまで待つ。
 - GitHub Secrets に `OPENAI_API_KEY`、`ADMIN_AUTH_PASSWORD`、接続用の `SSH_PRIVATE_KEY`、`SERVER_HOST`、`SERVER_USER`、配備記録用の `GRAFANA_HOST`、`GRAFANA_TOKEN` を設定する。
 - 自発行動はリポジトリの `config.json` の `mode` に `active` または `passive` を指定し、再配備して反映する。起動ログの `listening.mode` と画面の「自発行動」で確認できる。

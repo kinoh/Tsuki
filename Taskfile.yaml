@@ -9,7 +9,7 @@ tasks:
       - docker compose build realtime
       - |
         docker compose run --rm --no-deps -T realtime node src/server.ts --seed-dir /run/tsuki/seed --data-dir /data --check-seed >/dev/null || {
-          echo "Seed check failed. Check the seed mount and the startup log under /data/logs." >&2
+          echo "Startup data check failed. Check the private mount and the startup log under /data/logs." >&2
           exit 1
         }
       - docker compose up --no-build --detach --remove-orphans --wait --wait-timeout 120

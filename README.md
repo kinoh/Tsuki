@@ -63,9 +63,10 @@ npm test                       # スタブのモデルで動作を確認する�
 ```
 
 - 設定は `config.json`（モデル、自発行動、tick 間隔、発話速度、判断ルール、D の数値）。
-- 起動時に必須の `--seed-dir` から `personality.md` と `state.json`（version 2）を読み込む。変更の反映は再起動後
+- 起動ごとに `--seed-dir` の `personality.md` と `identity.json` を読み込む。人格と名前の変更は再起動で反映する。
   - `personality.md` は人格・口調・返答方針として判断と発話の両方に渡す
-  - `state.json` の `subject` / `counterpart` は自分と相手の名前、`beliefs` は初期の B として使う。
+  - `identity.json` の `subject` / `counterpart` は自分と相手の名前。
+- 運用状態がない場合は、同じディレクトリの初期 `state.json`（version 2）の `beliefs` を初期の B として使う。
     `config.json` の判断ルールと合わせて使う。ID・記録日・keys は保持するが LLM へは渡さない
   - `desires` は D として使い、`activatedBy` / `satisfiedBy` も観測の評価に渡す。
     `satisfiedBy` に `{ "when": "相手が続きを返す", "amount": 0.1 }` の形で条件ごとの減少量（0〜1）を指定できる。文字列の条件には従来どおり D の `satisfyAmount` を使う。
@@ -79,7 +80,7 @@ npm test                       # スタブのモデルで動作を確認する�
 - `config.json` の必須項目 `mode` が `active` なら起動時から定期 tick が動く。画面を閉じても続く。
   `passive` では定期 tick が止まり、ユーザー入力や実行結果による判断は続く。画面には現在値を表示する。
 - `--data-dir <ディレクトリ>` を指定すると、運用状態をその中の `state.json`（version 4）へ保存し、次回の起動で復元する。相対パスは起動したディレクトリを基準に解決する
-  - 初回は `--seed-dir` 内の `state.json` と `config.json` の初期データから作る。version 1〜3 の運用状態は、初期データにあるブラウザ用の I のうち未登録のものを加えて version 4 に移行する。以後は保存済みの B・D・I を復元する。人格とモデル等の設定は引き続き既存ファイルを読み込む
+  - 初回は `--seed-dir` 内の `state.json` と `config.json` の初期データから作る。version 1〜3 の運用状態は、初期データにあるブラウザ用の I のうち未登録のものを加えて version 4 に移行する。version 4 の復元時は初期 `state.json` を開かず、保存済みの B・D・I を使う。人格とモデル等の設定は引き続き既存ファイルを読み込む
   - B の ID・本文・出典・記録時刻・keys・関連 ID、D の全パラメータ・丸め前の level・updatedAt、I と選択中の I、会話履歴、最後の入力・発話・B 更新の時刻を保存する
   - 旧運用状態（version 1・2）の選択中の I を引き継ぎ、保存時刻を最後の判断時刻にする。version 1 は保存済みの願望パラメータを引き継ぎ、記録から最後の B 更新時刻を復元する。使える時刻がない場合は保存時刻を起点にする。移行はログに記録する
   - BDI の変更と発話の配信ごとに、一時ファイルへの書き込みと同期を終えてから `state.json` を置き換える。初期データは書き換えない

@@ -235,12 +235,12 @@ test("旧状態へのブラウザ I の追加は一度だけで、会話や選�
   const f = fixture(t);
   const old = { ...f.create().state(), version: 3, activeIntentionId: "speak" };
   writeFileSync(f.store.path, JSON.stringify(old));
-  const migrated = f.store.load([research])!;
+  const migrated = f.store.load(() => [research])!;
   assert.deepEqual(migrated.intentions, [...old.intentions, research]);
   assert.equal(migrated.activeIntentionId, "speak");
   assert.deepEqual(migrated.history, old.history);
   f.store.save(migrated);
-  assert.deepEqual(f.store.load([research]), migrated);
+  assert.deepEqual(f.store.load(() => [research]), migrated);
 });
 
 test("調査結果は外部の観測として再評価・永続化し、中断後に届いた本文は取り込まない", async (t) => {

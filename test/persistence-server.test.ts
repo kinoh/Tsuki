@@ -19,6 +19,8 @@ async function fixture(t: TestContext) {
   for (const path of ["src", "public", "package.json"]) {
     await cp(join(root, path), join(directory, path), { recursive: true });
   }
+  const seed = join(directory, "seed");
+  await cp(join(import.meta.dirname, "fixtures/seed"), seed, { recursive: true });
   await symlink(join(root, "node_modules"), join(directory, "node_modules"), "dir");
   const portServer = createServer();
   portServer.listen(0, "127.0.0.1");
@@ -35,7 +37,7 @@ async function fixture(t: TestContext) {
   await writeFile(join(directory, "config.json"), JSON.stringify(config));
   const base = `http://127.0.0.1:${port}`;
   function start(args: string[] = []) {
-    const child = spawn(process.execPath, ["--import", join(import.meta.dirname, "fixtures/evaluation-fetch.mjs"), "src/server.ts", "--seed-dir", join(import.meta.dirname, "fixtures/seed"), ...args], {
+    const child = spawn(process.execPath, ["--import", join(import.meta.dirname, "fixtures/evaluation-fetch.mjs"), "src/server.ts", "--seed-dir", seed, ...args], {
       cwd: directory, env: { ...process.env, OPENAI_API_KEY: "test-secret-never-record", ADMIN_AUTH_PASSWORD: testPassword }, stdio: ["ignore", "pipe", "pipe"],
     });
     let stderr = "";
@@ -87,7 +89,7 @@ async function fixture(t: TestContext) {
       }
     } finally { await reader.cancel(); }
   }
-  return { directory, base, start, snapshot };
+  return { directory, seed, base, start, snapshot };
 }
 
 test("指定先へ更新時に保存し、強制終了後も同じ BDI・会話から再開する。指定なしは従来どおり", { timeout: 10000 }, async (t) => {
@@ -216,4 +218,57 @@ test("画面・イベント・操作は同じ認証を要求する", { timeout: 
   assert.equal((await authenticatedFetch(f.base + "/health")).status, 204);
   assert.equal((await authenticatedFetch(f.base + "/mode", { method: "POST", body: '{"mode":"active"}' })).status, 404);
   await server.stop();
+});
+
+test("通常起動と配備前チェックは初期 BDI ファイルがなくても保存状態から続く", { timeout: 10000 }, async (t) => {
+  const f = await fixture(t);
+  const args = ["--data-dir", "agent"];
+  const first = f.start(args);
+  await first.waitLog((log) => log.event === "listening");
+  await authenticatedFetch(f.base + "/input", { method: "POST", body: '{"text":"保存した会話"}' });
+  await first.waitLog((log) => log.event === "evaluation_completed");
+  await first.stop();
+  const stateFile = join(f.directory, "agent", "state.json");
+  const saved = await readFile(stateFile, "utf8");
+  await rm(join(f.seed, "state.json"));
+
+  const check = f.start([...args, "--check-seed"]);
+  assert.equal((await check.exited)[0], 0);
+  assert.ok(check.logs.some((log) => log.event === "startup_check_passed" && log.source === "saved_state"));
+  assert.equal(await readFile(stateFile, "utf8"), saved);
+  const restarted = f.start(args);
+  await restarted.waitLog((log) => log.event === "listening");
+  assert.deepEqual((await f.snapshot()).history, JSON.parse(saved).history);
+  await restarted.stop();
+
+  await writeFile(join(f.seed, "identity.json"), '{"subject":"","counterpart":"訪問者"}');
+  const badIdentity = f.start([...args, "--check-seed"]);
+  assert.equal((await badIdentity.exited)[0], 1);
+  assert.ok(badIdentity.logs.some((log) => log.event === "startup_failed" && log.message.includes("subject")));
+});
+
+test("初回は初期 BDI が必須で、旧状態の移行には初期の I だけを使う", { timeout: 10000 }, async (t) => {
+  const f = await fixture(t);
+  const args = ["--data-dir", "agent"];
+  const seedPath = join(f.seed, "state.json");
+  const first = f.start(args);
+  await first.waitLog((log) => log.event === "listening");
+  await first.stop();
+  const stateFile = join(f.directory, "agent", "state.json");
+  const saved = JSON.parse(await readFile(stateFile, "utf8"));
+  const legacy = JSON.stringify({ ...saved, version: 3, intentions: saved.intentions.filter((i: { means: string }) => i.means === "speech") });
+  await writeFile(stateFile, legacy);
+  await rm(seedPath);
+  const missing = f.start([...args, "--check-seed"]);
+  assert.equal((await missing.exited)[0], 1);
+  assert.equal(await readFile(stateFile, "utf8"), legacy);
+
+  await writeFile(seedPath, JSON.stringify({ version: 2, intentions: saved.intentions }));
+  const migrating = f.start(args);
+  await migrating.waitLog((log) => log.event === "listening");
+  assert.deepEqual((await f.snapshot()).intentions, saved.intentions);
+  await migrating.stop();
+  const fresh = f.start(["--data-dir", "fresh", "--check-seed"]);
+  assert.equal((await fresh.exited)[0], 1);
+  assert.ok(fresh.logs.some((log) => log.event === "startup_failed" && log.message.includes("beliefs")));
 });

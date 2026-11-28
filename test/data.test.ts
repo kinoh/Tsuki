@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { Agent } from "../src/agent.ts";
 import { Clock } from "../src/clock.ts";
 import { loadConfig } from "../src/config.ts";
-import { loadAgentData } from "../src/data.ts";
+import { loadPersona, loadSeedState } from "../src/data.ts";
 import { OpenAIModels } from "../src/openai-models.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -20,10 +20,9 @@ function fixture(t: TestContext) {
   const personalityPath = join(dir, "personality.md");
   const statePath = join(dir, "state.json");
   const personality = "あなたはつき。短く明るく話す。";
+  const identity = { subject: "つき", counterpart: "相手" };
   const state = {
     version: 2,
-    subject: "つき",
-    counterpart: "相手",
     beliefs: [{ id: "memory-1", text: "相手はお茶が好き", recordedAt: "2026-02-09", keys: ["お茶"] }],
     desires: [
       { id: "desire-1", text: "会話したい", activatedBy: [], satisfiedBy: ["相手が続きを返す"], dynamics: null },
@@ -39,8 +38,10 @@ function fixture(t: TestContext) {
   writeState(state);
   const logs: { event: string; data: Record<string, unknown> }[] = [];
   const logger = { log: (event: string, data: Record<string, unknown>) => logs.push({ event, data }) };
-  const load = () => loadAgentData({ personalityPath, statePath, defaultDesireDynamics: config.defaultDesireDynamics, logger });
-  return { state, personality, personalityPath, statePath, writeState, load, logger, logs };
+  const identityPath = join(dir, "identity.json");
+  writeFileSync(identityPath, JSON.stringify(identity));
+  const load = () => ({ persona: loadPersona(dir), ...loadSeedState(statePath, config.defaultDesireDynamics, logger) });
+  return { state, identity, personality, personalityPath, statePath, writeState, load, logger, logs };
 }
 
 test("記憶と願望を初期状態に読み込み、null の dynamics に設定値を適用して記録する", (t) => {
@@ -69,7 +70,6 @@ test("不正な入力や未対応の意図を黙って読み飛ばさない", (t
   const cases: [unknown, RegExp][] = [
     [null, /state/],
     [{ ...f.state, version: 3 }, /version/],
-    [{ ...f.state, subject: "" }, /subject/],
     [{ ...f.state, beliefs: [null] }, /beliefs\[0\]/],
     [{ ...f.state, beliefs: [f.state.beliefs[0], f.state.beliefs[0]] }, /duplicate/],
     [{ ...f.state, desires: [{ ...f.state.desires[0], dynamics: undefined }] }, /desires\[0\].dynamics/],
@@ -96,15 +96,10 @@ test("不正な入力や未対応の意図を黙って読み飛ばさない", (t
 test("テスト用の初期 B・D・I を読み込める", () => {
   const statePath = join(root, "test", "fixtures", "seed", "state.json");
   const raw = JSON.parse(readFileSync(statePath, "utf8"));
-  const data = loadAgentData({
-    personalityPath: join(root, "test", "fixtures", "seed", "personality.md"), statePath,
-    defaultDesireDynamics: config.defaultDesireDynamics, logger: { log() {} },
-  });
+  const data = loadSeedState(statePath, config.defaultDesireDynamics, { log() {} });
   assert.deepEqual(data.beliefs, raw.beliefs);
   assert.deepEqual(data.intentions, raw.intentions);
   assert.equal(data.desires.length, raw.desires.length);
-  assert.equal(data.persona.subject, raw.subject);
-  assert.equal(data.persona.counterpart, raw.counterpart);
 });
 
 test("人格・B・D・I が判断に届き、選ばれた I が実行される（API はスタブ）", async (t) => {
@@ -158,8 +153,8 @@ test("人格・B・D・I が判断に届き、選ばれた I が実行される�
     const context = request.questions ? request.input[1].content[0].data : JSON.parse(request.input);
     assert.ok(instructions.includes(f.personality));
     if (!request.questions) assert.deepEqual(context.selected_intention, semanticIntentions[1]);
-    assert.equal(context.subject, f.state.subject);
-    assert.equal(context.counterpart, f.state.counterpart);
+    assert.equal(context.subject, f.identity.subject);
+    assert.equal(context.counterpart, f.identity.counterpart);
     assert.deepEqual(context.intentions, semanticIntentions);
     assert.ok(context.beliefs.includes(f.state.beliefs[0].text));
     for (const metadata of ["memory-1", "plan-1", "plan-2", "desire-1", "desire-2", "provider-response-id", "provider-call-id", "recordedAt", "executionId", "history"]) {

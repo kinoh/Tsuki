@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { TOOL_NAMES, type ToolName } from "./tools.ts";
 import type { Belief, DesireConfig, DesireDynamics, Intention, Logger, SatisfactionCondition } from "./agent.ts";
@@ -8,8 +9,7 @@ export type Persona = {
   counterpart: string;
 };
 
-export type AgentData = {
-  persona: Persona;
+type SeedState = {
   beliefs: Omit<Belief, "source">[];
   desires: DesireConfig[];
   intentions: Intention[];
@@ -69,52 +69,32 @@ export function parseDynamics(value: unknown, path: string, key: string): Desire
   };
 }
 
-export function loadAgentData(options: {
-  personalityPath: string;
-  statePath: string;
-  defaultDesireDynamics: DesireDynamics;
-  logger: Logger;
-}): AgentData {
-  const { personalityPath, statePath: path, defaultDesireDynamics, logger } = options;
+export function loadPersona(directory: string): Persona {
+  const personalityPath = join(directory, "personality.md");
+  const identityPath = join(directory, "identity.json");
   const personality = str(readFileSync(personalityPath, "utf8"), personalityPath, "personality");
+  const raw = object(JSON.parse(readFileSync(identityPath, "utf8")), identityPath, "identity");
+  return { personality, subject: str(raw.subject, identityPath, "subject"), counterpart: str(raw.counterpart, identityPath, "counterpart") };
+}
+
+function readSeed(path: string) {
   const raw = object(JSON.parse(readFileSync(path, "utf8")), path, "state");
   if (raw.version !== 2) invalid(path, "version");
-  const subject = str(raw.subject, path, "subject");
-  const counterpart = str(raw.counterpart, path, "counterpart");
-  const ids = new Set<string>();
-  const record = (value: unknown, key: string) => {
-    const item = object(value, path, key);
-    const id = str(item.id, path, `${key}.id`);
-    if (ids.has(id)) invalid(path, `${key}.id (duplicate)`);
-    ids.add(id);
-    return { item, id, text: str(item.text, path, `${key}.text`) };
-  };
-  const beliefs = list(raw.beliefs, path, "beliefs").map((value, i) => {
-    const key = `beliefs[${i}]`;
-    const { item, id, text } = record(value, key);
-    return {
-      id, text,
-      recordedAt: str(item.recordedAt, path, `${key}.recordedAt`),
-      keys: strings(item.keys, path, `${key}.keys`),
-    };
-  });
-  const defaultedDesireIds: string[] = [];
-  const desires = list(raw.desires, path, "desires").map((value, i) => {
-    const key = `desires[${i}]`;
-    const { item, id, text } = record(value, key);
-    if (item.dynamics === null) defaultedDesireIds.push(id);
-    const dynamics = parseDynamics(
-      item.dynamics === null ? defaultDesireDynamics : item.dynamics, path, `${key}.dynamics`,
-    );
-    return {
-      id, text, ...dynamics,
-      activatedBy: strings(item.activatedBy, path, `${key}.activatedBy`),
-      satisfiedBy: parseSatisfactionConditions(item.satisfiedBy, path, `${key}.satisfiedBy`),
-    };
-  });
-  const intentions = list(raw.intentions, path, "intentions").map((value, i): Intention => {
+  return raw;
+}
+
+function seedRecord(value: unknown, path: string, key: string, ids: Set<string>) {
+  const item = object(value, path, key);
+  const id = str(item.id, path, `${key}.id`);
+  if (ids.has(id)) invalid(path, `${key}.id (duplicate)`);
+  ids.add(id);
+  return { item, id, text: str(item.text, path, `${key}.text`) };
+}
+
+function parseIntentions(value: unknown, path: string, ids: Set<string>): Intention[] {
+  return list(value, path, "intentions").map((value, i): Intention => {
     const key = `intentions[${i}]`;
-    const { item, id, text } = record(value, key);
+    const { item, id, text } = seedRecord(value, path, key, ids);
     if (item.means !== "speech" && item.means !== "research") invalid(path, `${key}.means`);
     const tools = strings(item.tools, path, `${key}.tools`);
     if (!tools.length || new Set(tools).size !== tools.length || tools.some((name) => !TOOL_NAMES.includes(name as ToolName))) invalid(path, `${key}.tools`);
@@ -125,10 +105,43 @@ export function loadAgentData(options: {
     });
     return { id, text, means: item.means, tools: tools as ToolName[], modes };
   });
-  logger.log("agent_data_loaded", {
-    personalityPath, statePath: path, subject, counterpart,
+}
+
+export function loadSeedIntentions(path: string): Intention[] {
+  return parseIntentions(readSeed(path).intentions, path, new Set());
+}
+
+export function loadSeedState(path: string, defaultDesireDynamics: DesireDynamics, logger: Logger): SeedState {
+  const raw = readSeed(path);
+  const ids = new Set<string>();
+  const beliefs = list(raw.beliefs, path, "beliefs").map((value, i) => {
+    const key = `beliefs[${i}]`;
+    const { item, id, text } = seedRecord(value, path, key, ids);
+    return {
+      id, text,
+      recordedAt: str(item.recordedAt, path, `${key}.recordedAt`),
+      keys: strings(item.keys, path, `${key}.keys`),
+    };
+  });
+  const defaultedDesireIds: string[] = [];
+  const desires = list(raw.desires, path, "desires").map((value, i) => {
+    const key = `desires[${i}]`;
+    const { item, id, text } = seedRecord(value, path, key, ids);
+    if (item.dynamics === null) defaultedDesireIds.push(id);
+    const dynamics = parseDynamics(
+      item.dynamics === null ? defaultDesireDynamics : item.dynamics, path, `${key}.dynamics`,
+    );
+    return {
+      id, text, ...dynamics,
+      activatedBy: strings(item.activatedBy, path, `${key}.activatedBy`),
+      satisfiedBy: parseSatisfactionConditions(item.satisfiedBy, path, `${key}.satisfiedBy`),
+    };
+  });
+  const intentions = parseIntentions(raw.intentions, path, ids);
+  logger.log("seed_state_loaded", {
+    statePath: path,
     beliefs: beliefs.length, desires: desires.length, intentions: intentions.length,
     defaultedDesireIds, defaultDesireDynamics,
   });
-  return { persona: { personality, subject, counterpart }, beliefs, desires, intentions };
+  return { beliefs, desires, intentions };
 }

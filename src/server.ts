@@ -7,7 +7,7 @@ import { browsePage } from "./browser.ts";
 import { Agent, type AgentEvent } from "./agent.ts";
 import { Clock } from "./clock.ts";
 import { loadConfig } from "./config.ts";
-import { loadAgentData } from "./data.ts";
+import { loadPersona, loadSeedIntentions, loadSeedState } from "./data.ts";
 import { FileLogger } from "./logger.ts";
 import { OpenAIModels } from "./openai-models.ts";
 import { StateStore } from "./state-store.ts";
@@ -30,22 +30,19 @@ const { dataDirectory, seedDirectory, checkSeed, logger } = (() => {
     process.exit(1);
   }
 })();
-const { config, data, store, restoredState } = (() => {
+const { config, persona, data, store, restoredState } = (() => {
   try {
     const config = loadConfig(join(root, "config.json"));
-    const data = loadAgentData({
-      personalityPath: join(seedDirectory, "personality.md"),
-      statePath: join(seedDirectory, "state.json"),
-      defaultDesireDynamics: config.defaultDesireDynamics,
-      logger,
-    });
+    const persona = loadPersona(seedDirectory);
+    const seedPath = join(seedDirectory, "state.json");
+    const store = dataDirectory === null ? undefined : new StateStore(dataDirectory, logger);
+    const restoredState = store?.load(() => loadSeedIntentions(seedPath));
+    const data = restoredState ?? loadSeedState(seedPath, config.defaultDesireDynamics, logger);
     if (checkSeed) {
-      logger.log("seed_check_passed", {});
+      logger.log("startup_check_passed", { source: restoredState ? "saved_state" : "seed" });
       process.exit(0);
     }
-    const store = dataDirectory === null ? undefined : new StateStore(dataDirectory, logger);
-    const restoredState = store?.load(data.intentions);
-    return { config, data, store, restoredState };
+    return { config, persona, data, store, restoredState };
   } catch (error) {
     logger.log("startup_failed", { message: error instanceof Error ? error.message : String(error) });
     process.exit(1);
@@ -87,7 +84,7 @@ try {
       decisionModel: config.decisionModel,
       response: config.responseModel,
       logger,
-      persona: data.persona,
+      persona,
     }),
     logger,
     initialBeliefs: [...config.initialBeliefs, ...data.beliefs],

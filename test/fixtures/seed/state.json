@@ -1,7 +1,5 @@
 {
   "version": 2,
-  "subject": "案内役",
-  "counterpart": "訪問者",
   "beliefs": [],
   "desires": [
     {"id": "dialogue", "text": "会話したい", "activatedBy": ["質問された"], "satisfiedBy": ["答えを届けた"], "dynamics": null},

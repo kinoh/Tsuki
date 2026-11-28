@@ -18,12 +18,23 @@ export class StateStore {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
   }
 
-  load(seedIntentions: Intention[] = []): AgentState | undefined {
+  load(loadSeedIntentions: () => Intention[] = () => []): AgentState | undefined {
+    let contents: string;
     try {
-      const raw = JSON.parse(readFileSync(this.path, "utf8"));
+      contents = readFileSync(this.path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        this.logger.log("state_not_found", { path: this.path, action: "initialize_from_seed" });
+        return undefined;
+      }
+      this.logger.log("state_load_failed", { path: this.path, message: message(error) });
+      throw error;
+    }
+    try {
+      const raw = JSON.parse(contents);
       const state = parseState(raw, this.path);
       if (raw.version !== 4) {
-        const added = seedIntentions.filter((i) => i.tools.includes("browse_page") && !state.intentions.some((stored) => stored.id === i.id));
+        const added = loadSeedIntentions().filter((i) => i.tools.includes("browse_page") && !state.intentions.some((stored) => stored.id === i.id));
         state.intentions.push(...structuredClone(added));
         this.logger.log("state_migrated", {
           path: this.path, fromVersion: raw.version, toVersion: 4, addedIntentionIds: added.map((i) => i.id), lastBeliefChangeAt: state.lastBeliefChangeAt,
@@ -35,10 +46,6 @@ export class StateStore {
       });
       return state;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        this.logger.log("state_not_found", { path: this.path, action: "initialize_from_seed" });
-        return undefined;
-      }
       this.logger.log("state_load_failed", { path: this.path, message: message(error) });
       throw error;
     }
