@@ -1,32 +1,20 @@
 name: Test
-
 on:
   push:
-    paths:
-      - "core/**"
-      - ".github/workflows/test.yml"
+    branches-ignore: [main]
   pull_request:
-    paths:
-      - "core/**"
-      - ".github/workflows/test.yml"
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_call:
 
 jobs:
   test:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ./core
     steps:
       - uses: actions/checkout@v4
-      - name: Setup Rust
-        run: rustup update stable && rustup default stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
         with:
-          workspaces: |
-            core -> target
-      - name: Run tests
-        run: cargo test
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npx --no-install playwright-core install --with-deps --only-shell chromium
+      - run: npm test

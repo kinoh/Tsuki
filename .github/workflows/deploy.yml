@@ -4,11 +4,6 @@ on:
   push:
     branches:
       - main
-    paths-ignore:
-      - ".*"
-      - "*.md"
-      - "Taskfile.yaml"
-      - "gui/**"
   workflow_dispatch:
 
 concurrency:
@@ -16,7 +11,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  verify:
+    uses: ./.github/workflows/test.yml
   deploy:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - name: Annotate deployment start
@@ -51,22 +49,8 @@ jobs:
         env:
           DOCKER_HOST: ssh://${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          WEB_AUTH_TOKEN: ${{ secrets.WEB_AUTH_TOKEN }}
           ADMIN_AUTH_PASSWORD: ${{ secrets.ADMIN_AUTH_PASSWORD }}
-          GCP_SERVICE_ACCOUNT_KEY: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
-          FCM_PROJECT_ID: ${{ secrets.FCM_PROJECT_ID }}
-          WEATHER_LOCATION_PATH: ${{ secrets.WEATHER_LOCATION_PATH }}
-          PROMETHEUS_BASE_URL: ${{ secrets.PROMETHEUS_BASE_URL }}
-          PROMETHEUS_BASIC_AUTH_USERNAME: ${{ secrets.PROMETHEUS_BASIC_AUTH_USERNAME }}
-          PROMETHEUS_BASIC_AUTH_PASSWORD: ${{ secrets.PROMETHEUS_BASIC_AUTH_PASSWORD }}
         run: task deploy
-      - name: Wait for health
-        env:
-          DOCKER_HOST: ssh://${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}
-          WEB_AUTH_TOKEN: ${{ secrets.WEB_AUTH_TOKEN }}
-        run: task wait
-        timeout-minutes: 5
       - name: Annotate deployment success
         run: |
             curl -X PATCH "${{ secrets.GRAFANA_HOST }}/api/annotations/${{ env.ANNOTATION_ID }}" \

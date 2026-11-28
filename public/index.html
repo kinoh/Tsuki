@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tsuki</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --dim: #888; --accent: #7a5cff; --warn: #d9822b; --bad: #d64545; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: grid; grid-template-columns: 3fr 2fr; font: 14px/1.6 system-ui, sans-serif; }
+  section { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  #chat-pane { border-right: 1px solid var(--line); }
+  #chat, #state { overflow-y: auto; padding: 12px 16px; flex: 1; }
+  .msg { margin: 8px 0; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); max-width: 85%; white-space: pre-wrap; }
+  .user { margin-left: auto; border-color: var(--accent); }
+  .meta { font-size: 11px; color: var(--dim); }
+  .running { border-style: dashed; }
+  .interrupted .meta b { color: var(--warn); }
+  .failed .meta b { color: var(--bad); }
+  form { display: flex; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); }
+  input { flex: 1; padding: 8px 10px; font: inherit; border-radius: 8px; border: 1px solid var(--line); }
+  button { padding: 8px 16px; font: inherit; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; }
+  h2 { font-size: 12px; letter-spacing: .08em; color: var(--dim); margin: 16px 0 4px; }
+  h2:first-child { margin-top: 0; }
+  ul { margin: 0; padding: 0; list-style: none; }
+  li { padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .id { font: 11px ui-monospace, monospace; color: var(--dim); margin-right: 6px; }
+  .tag { font-size: 11px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--line); margin-right: 6px; }
+  .tag.set_intention, .tag.change_intention { border-color: var(--accent); color: var(--accent); }
+  .err { color: var(--bad); }
+  summary { cursor: pointer; overflow-wrap: anywhere; }
+  .event-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .event-filter { display: flex; align-items: center; gap: 4px; font-size: 12px; }
+  .event-filter input { flex: none; margin: 0; }
+  summary:hover, summary:focus-visible { background: var(--line); }
+  .event-detail { padding: 8px; }
+  .event-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow: auto; font: 12px/1.6 ui-monospace, monospace; }
+  .bar { position: relative; height: 10px; margin: 6px 0 2px; border: 1px solid var(--line); border-radius: 5px; }
+  .bar .fill { height: 100%; border-radius: 4px; background: var(--dim); }
+  .bar.pass .fill { background: var(--accent); }
+  .bar .mark { position: absolute; top: -4px; bottom: -4px; width: 2px; }
+  .bar .mark.threshold { background: var(--warn); }
+  .bar .mark.baseline { background: var(--dim); }
+  .key { display: inline-block; width: 8px; height: 8px; margin: 0 3px 0 8px; }
+  .key.threshold { background: var(--warn); }
+  .key.baseline { background: var(--dim); }
+  .pass-text { color: var(--accent); }
+  #status { font-size: 11px; color: var(--dim); padding: 4px 16px; border-bottom: 1px solid var(--line); }
+  #clock { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+  #clock-now { font: 16px ui-monospace, monospace; margin-right: 4px; }
+  #clock button { padding: 2px 10px; background: none; color: inherit; border-color: var(--line); }
+  #clock input { flex: none; width: 5em; padding: 2px 6px; }
+  #mode { display: flex; align-items: center; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<section id="chat-pane">
+  <div id="status">接続中…</div>
+  <div id="chat"></div>
+  <form id="form">
+    <input id="text" autocomplete="off" placeholder="メッセージ（エージェントの発話中でも送れる）" autofocus>
+    <button>送信</button>
+  </form>
+</section>
+<section>
+  <div id="mode">
+    自発行動 <span id="mode-text"></span>
+  </div>
+  <div id="clock">
+    <span id="clock-now">--:--:--</span>
+    <span class="meta" id="clock-advanced"></span>
+    <button type="button" data-seconds="60">+1 分</button>
+    <button type="button" data-seconds="600">+10 分</button>
+    <button type="button" data-seconds="3600">+1 時間</button>
+    <input id="clock-minutes" type="number" min="1" placeholder="分">
+    <button type="button" id="clock-custom">進める</button>
+  </div>
+  <div id="state">
+    <h2>I（意図）</h2><ul id="intention"></ul>
+    <h2>D（願望）</h2><ul id="desires"></ul>
+    <h2>内部イベント（開始が新しい順）</h2>
+    <label class="event-filter"><input id="show-waiting" type="checkbox" checked>待機を表示</label>
+    <ul id="internal-events"></ul>
+    <h2>B（信念）</h2><ul id="beliefs"></ul>
+  </div>
+</section>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const time = (iso) => new Date(iso).toLocaleTimeString();
+let snapshot = { clock: null, beliefs: [], desires: [], intentions: [], activeIntentionId: null, execution: null, history: [] };
+
+// 時計の出どころはサーバー。届いた時刻を基準に、次の更新が届くまでの表示だけを補間する
+let clockBase = null;
+function renderClock() {
+  if (!clockBase) return;
+  const now = new Date(clockBase.now + (performance.now() - clockBase.receivedAt));
+  $("clock-now").textContent = `${now.toLocaleDateString()} ${now.toLocaleTimeString()}`;
+  const minutes = Math.round(clockBase.advancedMs / 60000);
+  $("clock-advanced").textContent = minutes === 0
+    ? "時間は進めていない"
+    : `合計 ${Math.floor(minutes / 60)} 時間 ${minutes % 60} 分 進めた`;
+}
+setInterval(renderClock, 1000);
+
+async function advanceClock(seconds) {
+  const res = await fetch("/clock/advance", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }) });
+  if (!res.ok) $("status").textContent = `時間を進められなかった: ${res.status} ${await res.text()}`;
+}
+for (const button of document.querySelectorAll("#clock button[data-seconds]")) {
+  button.addEventListener("click", () => advanceClock(Number(button.dataset.seconds)));
+}
+$("clock-custom").addEventListener("click", () => {
+  const minutes = Number($("clock-minutes").value);
+  if (minutes > 0) advanceClock(minutes * 60);
+});
+
+function renderChat() {
+  const chat = $("chat");
+  const stick = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 40;
+  chat.replaceChildren(...snapshot.history.map((h) => {
+    if (h.type === "user_input") {
+      const m = el("div", "msg user");
+      m.append(el("div", "meta", time(h.at)), el("div", "", h.text));
+      return m;
+    }
+    const m = el("div", `msg ${h.status}`);
+    const meta = el("div", "meta");
+    meta.append(el("b", "", h.status), document.createTextNode(` ${time(h.at)} ← ${describeInput(h.trigger)}`));
+    meta.append(el("span", "tag", h.call?.name ?? "generation"));
+    const text = h.call?.name === "browse_page" ? h.call.arguments.url : h.output;
+    m.append(meta, el("div", "", text + (h.status === "running" ? "▍" : "")));
+    return m;
+  }));
+  if (stick) chat.scrollTop = chat.scrollHeight;
+}
+
+function renderList(id, items) {
+  $(id).replaceChildren(...items.map((it) => {
+    const li = el("li");
+    li.append(el("span", "id", it.id), el("span", "tag", it.source), document.createTextNode(it.text));
+    return li;
+  }));
+}
+
+function renderState() {
+  $("intention").replaceChildren(...snapshot.intentions.map((intention) => {
+    const li = el("li");
+    const running = snapshot.execution?.intentionId === intention.id;
+    li.append(
+      el("span", "id", intention.id),
+      el("span", "tag", running ? "実行中" : snapshot.activeIntentionId === intention.id ? "継続中" : "未選択"),
+      document.createTextNode(intention.text),
+    );
+    li.append(el("div", "meta", intention.tools.join(" · ")));
+    for (const mode of intention.modes) {
+      li.append(el("div", "meta", `${mode.value}（${mode.when}）`));
+    }
+    return li;
+  }));
+  $("desires").replaceChildren(...snapshot.desires.map((d) => {
+    const li = el("li");
+    const pass = d.eligible;
+    const bar = el("div", pass ? "bar pass" : "bar");
+    const fill = el("div", "fill");
+    fill.style.width = `${d.level * 100}%`;
+    const mark = (cls, value) => {
+      const m = el("div", `mark ${cls}`);
+      m.style.left = `calc(${value * 100}% - 1px)`;
+      return m;
+    };
+    bar.append(fill, mark("baseline", d.baseline), mark("threshold", d.actionThreshold));
+    const meta = el("div", "meta");
+    meta.append(
+      document.createTextNode(`level ${d.level.toFixed(3)}`),
+      el("span", "key threshold"), document.createTextNode(`行動閾値 ${d.actionThreshold.toFixed(3)}`),
+      el("span", "key baseline"), document.createTextNode(`baseline ${d.baseline.toFixed(2)}`),
+    );
+    const state = el("div", pass ? "meta pass-text" : "meta",
+      pass ? "閾値以上" : "閾値未満");
+    li.append(el("span", "id", d.id), document.createTextNode(d.text), bar, meta, state);
+    return li;
+  }));
+  renderList("beliefs", snapshot.beliefs.toReversed());
+}
+
+function describeInput(input) {
+  if (input.type === "user_message") return `user: ${input.text}`;
+  if (input.type === "belief_update") return "B更新";
+  const s = (v) => (v === null ? "-" : `${v}s`);
+  return `tick (user ${s(input.secondsSinceUserInput)} / agent ${s(input.secondsSinceAgentOutput)})`;
+}
+
+const eventRows = new Map();
+const eventRequests = new Map();
+let internalSession = null;
+function renderEventVisibility(row) {
+  row.li.hidden = !$("show-waiting").checked
+    && row.record.kind === "evaluation"
+    && row.record.waiting === true;
+}
+$("show-waiting").addEventListener("change", () => {
+  for (const row of eventRows.values()) renderEventVisibility(row);
+});
+const intentionName = (id) => snapshot.intentions.find((item) => item.id === id)?.text ?? "不明な意図";
+const desireName = (id) => snapshot.desires.find((item) => item.id === id)?.text ?? "不明な願望";
+function eventName(record) {
+  return record.kind === "tool" ? `tool　${record.tool}` : record.kind;
+}
+function actionText(decision) {
+  return `${decision.action}${decision.intentionId ? `　${intentionName(decision.intentionId)}` : ""}`;
+}
+function loadTrace(id, revision) {
+  if (eventRequests.get(id)?.revision !== revision) {
+    const promise = fetch(`/internal-events/${encodeURIComponent(id)}`).then(async (res) => {
+      if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+      return res.json();
+    }).catch((error) => {
+      if (eventRequests.get(id)?.promise === promise) eventRequests.delete(id);
+      throw error;
+    });
+    eventRequests.set(id, { revision, promise });
+  }
+  return eventRequests.get(id).promise;
+}
+function renderEventSummary(row) {
+  const r = row.record;
+  row.summary.replaceChildren(
+    el("span", "tag", eventName(r)),
+    el("span", r.status === "failed" ? "tag err" : "tag", r.status),
+    el("span", "meta", `${time(r.at)}${r.latencyMs === null ? "" : `　${r.latencyMs}ms`}`),
+    el("div", "event-title", r.title),
+  );
+  if (r.waiting) row.summary.append(el("div", "", "待機"));
+  if (r.decision) row.summary.append(el("div", "", `decision　${actionText(r.decision.decision)}`));
+  if (r.appraisal) {
+    for (const result of r.appraisal.results) {
+      row.summary.append(el("div", "meta", `appraisal（D の評価）　${desireName(result.desireId)}　${result.before.toFixed(3)} → ${result.after.toFixed(3)}`));
+    }
+  }
+  if (r.error) row.summary.append(el("div", "err", r.error));
+  renderEventVisibility(row);
+}
+function renderEventDetail(body, trace) {
+  body.replaceChildren();
+  const show = (label, value) => body.append(el("h2", "", label), el("pre", "", typeof value === "string" ? value : JSON.stringify(value, null, 2)));
+  const link = (label, id) => {
+    if (!id) return;
+    const a = el("a", "", label);
+    a.href = `#event-${id}`;
+    a.addEventListener("click", () => {
+      const target = eventRows.get(id);
+      if (target) { target.details.open = true; void target.load(); }
+    });
+    body.append(a, document.createTextNode("　"));
+  };
+  if (trace.kind === "evaluation") {
+    link("観測元の実行", trace.causeExecutionId);
+    link("generation", trace.generationId);
+    if (eventRows.has(trace.executionId)) link("開始した実行", trace.executionId);
+    if (trace.decision) {
+      const d = trace.decision.decision;
+      show("decision", {
+        result: actionText(d), confidence: d.confidence,
+        staleExecution: trace.decision.staleExecution, superseded: trace.decision.superseded,
+        probabilities: d.probabilities.map((p) => ({ choice: p.action ?? intentionName(p.intentionId), probability: p.probability })),
+      });
+    }
+    if (trace.appraisal) show("appraisal（D の評価）", trace.appraisal.results.map((result) => {
+      const conditions = trace.context?.desires?.find((d) => d.id === result.desireId)?.satisfiedBy;
+      return {
+        desire: desireName(result.desireId), selected: result.effect, condition: conditions?.[result.conditionIndex],
+        confidence: result.confidence, before: result.before, after: result.after,
+        probabilities: result.probabilities.map((p) => ({
+          effect: p.effect, condition: conditions?.[p.conditionIndex], probability: p.probability,
+        })),
+      };
+    }));
+  } else {
+    link("起点の evaluation", trace.evaluationId);
+    if (trace.kind === "generation") { if (eventRows.has(trace.executionId)) link("tool", trace.executionId); }
+    else link("generation", trace.generationId);
+  }
+  show("記録", {
+    id: trace.id, kind: trace.kind, at: trace.at, status: trace.status, latencyMs: trace.latencyMs,
+    httpStatus: trace.httpStatus, evaluationId: trace.evaluationId, executionId: trace.executionId,
+    generationId: trace.generationId, causeExecutionId: trace.causeExecutionId,
+  });
+  if (trace.context) show("開始時の状態", trace.context);
+  if (trace.kind === "evaluation") {
+    for (const [stage, io] of Object.entries(trace.calls)) {
+      show(`${stage} 入力`, io.request);
+      show(`${stage} 出力　HTTP ${io.httpStatus ?? "…"}`, io.response);
+    }
+    show("行動閾値の判定", trace.gate);
+  } else {
+    show(trace.kind === "tool" ? "ツール入力" : "API 入力", trace.request);
+    show(trace.kind === "tool" ? "ツール出力" : "API 出力", trace.response);
+    show("結果", trace.result);
+  }
+  if (trace.error) show("エラー", trace.error);
+}
+function addInternal(record) {
+  let row = eventRows.get(record.id);
+  if (row) {
+    if (row.record.revision >= record.revision) return;
+    row.record = record;
+    renderEventSummary(row);
+    if (row.details.open) void row.load();
+    return;
+  }
+  const li = el("li");
+  li.id = `event-${record.id}`;
+  const details = el("details");
+  const summary = el("summary");
+  const body = el("div", "event-detail");
+  details.append(summary, body);
+  li.append(details);
+  $("internal-events").prepend(li);
+  row = { record, li, details, summary, body, loadedRevision: null, loading: false, load: null };
+  eventRows.set(record.id, row);
+  row.load = async () => {
+    if (row.loading || row.loadedRevision === row.record.revision) return;
+    row.loading = true;
+    const revision = row.record.revision;
+    const session = internalSession;
+    body.replaceChildren(el("span", "meta", "読込中…"));
+    try {
+      const trace = await loadTrace(record.id, revision);
+      if (row.record.revision !== revision || internalSession !== session) return;
+      renderEventDetail(body, trace);
+      row.loadedRevision = revision;
+    } catch (error) {
+      const retry = el("button", "", "再試行");
+      retry.type = "button";
+      retry.addEventListener("click", row.load);
+      body.replaceChildren(el("div", "err", `取得失敗　${error.message}`), retry);
+    } finally {
+      row.loading = false;
+      if (internalSession === session && row.details.open && row.record.revision !== revision) void row.load();
+    }
+  };
+  details.addEventListener("toggle", () => { if (details.open) return row.load(); });
+  renderEventSummary(row);
+}
+
+// 連続して捨てられた tick は、理由ごとに 1 行へ畳む
+let skipRow = null;
+const SKIP_REASONS = {
+  no_new_threshold_crossing: "新たに閾値に達した D なし",
+  desires_below_threshold: "行動する D なし",
+  decision_in_flight: "decision が進行中",
+};
+function addTickSkipped(event) {
+  if (!skipRow || skipRow.reason !== event.reason || $("internal-events").firstChild !== skipRow.li) {
+    const li = el("li");
+    const text = el("span", "meta");
+    li.append(el("span", "tag", "tick skipped"), text);
+    $("internal-events").prepend(li);
+    skipRow = { li, text, reason: event.reason, count: 0, first: event.at };
+  }
+  skipRow.count++;
+  skipRow.text.textContent =
+    `${SKIP_REASONS[event.reason]} × ${skipRow.count}（${time(skipRow.first)} 〜 ${time(event.at)}）`;
+}
+
+const source = new EventSource("/events");
+source.onopen = () => { $("status").textContent = "接続済み"; };
+source.onerror = () => { $("status").textContent = "切断された。サーバーを確認して再読み込みしてね"; };
+source.onmessage = (message) => {
+  const event = JSON.parse(message.data);
+  if (event.type === "internal_session") {
+    if (internalSession !== event.id) {
+      internalSession = event.id;
+      eventRows.clear();
+      eventRequests.clear();
+      $("internal-events").replaceChildren();
+      skipRow = null;
+    }
+  } else if (event.type === "snapshot") {
+    snapshot = event.snapshot;
+    for (const control of document.querySelectorAll("#clock button, #clock input, #clock-advanced")) {
+      control.hidden = !snapshot.clock.canAdvance;
+    }
+    clockBase = {
+      now: Date.parse(snapshot.clock.now),
+      advancedMs: snapshot.clock.advancedMs,
+      receivedAt: performance.now(),
+    };
+    renderClock();
+    renderChat();
+    renderState();
+  } else if (event.type === "mode") {
+    $("mode-text").textContent = event.mode;
+  } else if (event.type === "delta") {
+    const entry = snapshot.history.find((h) => h.type === "intention" && h.id === event.executionId);
+    if (entry) { entry.output += event.delta; renderChat(); }
+  } else if (event.type === "internal") {
+    addInternal(event.record);
+  } else if (event.type === "tick_skipped") {
+    addTickSkipped(event);
+  }
+
+};
+
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  $("text").value = "";
+  const res = await fetch("/input", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
+  if (!res.ok) $("status").textContent = `送信に失敗した: ${res.status}`;
+});
+</script>
+</body>
+</html>

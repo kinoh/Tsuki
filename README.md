@@ -1,44 +1,103 @@
-## Tsuki: Kawaii chat agent
+# Tsuki
 
-### Features
+つきは会話と自発発話を行うエージェント。ブラウザで会話と BDI の判断過程を見られる。
 
-- **Rust Backend**: Event-stream based runtime in `core/`
-- **WebSocket & HTTP APIs**: Real-time chat plus REST endpoints defined in `api-specs/`
-- **Multi-channel Message Delivery**: WebSocket, notifications, and internal event routing
-- **Prompt File Runtime**: Prompt state stored in `prompts.md` under runtime data
-- **MCP-first Architecture**: Runtime capabilities are provided by MCP servers
-- **TTS**: VoiceVox synthesis with ja-accent support via `/tts`
-- **GUI Client**: Cross-platform desktop and Android app built with [Tauri](https://tauri.app/) + Svelte
+## モデル
 
-### Quick Start
+- B（信念）、D（願望）、I（意図）を状態として持つ
+- ユーザー発言・届いた自分の発話・実行の成否を、まず B に反映する
+  - B の更新後、D の評価と I の選択を共通の判断キューで行う。
+  - 発話中も、相手に届いた部分を B に反映する。未配信の本文を判断材料にしない
+- D は基本水準（baseline）と今の水準（level）を持つ
+  - 観測のたびに、今回追加・更新された B と D の文章・誘起条件・充足条件を突き合わせ、Decisions API の choice 質問で充足 / 誘起 / 変化なしを判定する
+  - level の変化は `induceAmount × 誘起の確率 − Σ(充足条件の量 × その条件の確率)`。各条件は同じ観測に対する択一の候補で、判定が確かでも小さな充足なら D の減少は小さい
+  - 発話を終えた事実だけでは D を充足扱いにしない
+  - 回帰は指数的で、`returnSeconds` ごとに baseline との差が 1/e になる
+  - D が新しい I を開始するかを決める。B 更新後の評価と定期 tick で、各 D の現在の水準と行動閾値を比較する。継続中の I がなく、水準が正で閾値以上の D があれば、I の選択へ進む
+  - 行動閾値は `tickThreshold × exp(−最後の B 更新からの秒数 / returnSeconds)`。B が変わると基本閾値に戻る。初期状態では起動時刻を起点にする。発話の配信中も届いた文字ごとに起点を更新する
+  - 同梱設定では基本水準 0.5、基本閾値 0.65、時定数 3600 秒。水準が 0.5 のままなら約 15 分 45 秒で閾値に達し、次の tick で行動する。tick では D の観測評価を呼ばない
+- I は `state.json` の `intentions` を保持する。選択中の I と、実行中の tool call は別の状態
+  - 「相手に話す」は `emit_message` で発話する。「曖昧なことを調べて確かめる」は `browse_page({ url })` で公開 HTTPS ページを1つ読む。資料へのリンクがあれば次の一手でたどれる。調査の入口は初期の I に設定する。
+  - 同時に実行できる tool call は 1 つ。完了・中断・失敗しても I は残る
+- decision model は、開始時に行動閾値に達した D のための I を選ぶ。候補が 1 つならその I に確定し、0 個なら待機する
+  - 継続中の I は `activeIntentionId` に保持する。ユーザー入力・発話の配信終了・ページの取得結果を観測したら D を評価して、閾値未満でも現在の I の進め方を判断する
+  - `advance` は現在の I で次の一手を実行する。`hold` は実行中なら続け、空いていれば次の観測を待つ。`finish` は I を解除する。続いて新しい I を採用するには、次の入力や tick で D の開始条件を満たす必要がある
+  - 継続判断には、その I で直近に実行したツール・状態・実際に観測した B も渡す。挨拶を届けてから閉じる場合は順に `advance`、配信後の `finish` となる
+  - 継続中の tick は、新たな D が閾値を越えたときに再判断する。さらに、実行中の一手がなく、最後の判断と B 更新の両方から `config.json` の `idleIntentionReviewSeconds`（同梱設定は30分）が経てば、D の水準にかかわらず現在の I を見直す。判断には最後の B 更新からの秒数と、開始閾値に達している願望を渡す。引き続き待つ根拠があれば `hold` し、次回の間隔をそこから数える
+  - 選択中に新しい入力が届けば新しい観測を優先する。判断で中断した一手の終了も B・D に反映する
+- 実行モデルは Responses API で、選ばれた I が許可するツールから1つを選び、引数を生成する
+  - 完全な引数を検証してからツールを実行する。通常の文章出力・複数の呼び出し・未許可のツールはエラー
+  - `browse_page` は最終 URL、タイトル、本文の先頭12000文字、省略の有無、最大40件のリンクを外部の観測として B に記録する。各ページで同じ D・I の評価に戻る。中断までに読み終えていないページは B に取り込まない。
+  - サーバーで公開 HTTPS の HTML またはプレーンテキストを取得し、新規のヘッドレス Chromium で読む。アドレスはリダイレクトごとに確認する。ページのスクリプト・外部リソースは読み込まないため、JavaScript でのみ生成される本文、ログイン、フォーム操作は対象外。
+  - `emit_message({ text })` は `outputCharsPerSecond` の速度で届ける。中断時の output と B は届いた部分だけになる
+  - 実行中の `advance`・`finish` で生成・配信・ページの読み込みを中断する。
+- LLM に渡す状態は `src/model-state.ts` の許可リストで組み立てる
+  - B の本文、D の水準と条件、I の本文・手段・方針・使えるツール、現在時刻・沈黙の長さ・実行状態を渡す
+  - 実行 ID、B・D・I の内部 ID、記録時刻、keys、処理時間、生のツール応答、分析用の履歴は渡さない
+  - I と D の選択に使う番号は、API 応答をアプリ内の状態に対応付けるためのもの
+B の取り込みは観測内容の記録で、知識の要約・統合・訂正を行う機能はまだ無い。D は水準だけが変わる。
+実行失敗も B に記録して判断へ戻す。エラーの詳細はログに残し、自動再試行はしない。
+
+## 時間
+
+アプリケーション内の時間は `Clock`（`src/clock.ts`）だけが持つ。現在時刻、D の回帰、履歴の時刻、
+発話の速度、tick の間隔はすべてこの時計を通る。通常運用（`--data-dir` 指定時）は実時間に同期する。
+指定なしの検証モードでは、従来どおり画面の上部から時間を進められる（戻すことはできない）。
+
+- 進めると D の水準はその分だけ回帰し、期限を過ぎた tick はその場で 1 回だけ発火する
+- API 呼び出しの所要時間は、進めた量に関係なく実際にかかった時間
+- ログの `at` は記録した実時刻で、時計とは別。時計の時刻は `clockAt` に入る
+
+## 使い方
+
+ローカルの `.env` に `OPENAI_API_KEY` と `ADMIN_AUTH_PASSWORD` を用意する。ブラウザの Basic 認証はユーザー名 `tsuki` とそのパスワードを使う。本番の設定は [運用手順](docs/infra/runbook/production-runbook.md) を参照。
 
 ```bash
-# Start the backend
-cd core/
-cargo run
-
-# Optional WebSocket CLI
-WEB_AUTH_TOKEN=test-token WS_URL=ws://localhost:2953/ cargo run --example ws_client
-
-# Start the GUI client (optional, separate terminal)
-cd gui/
-npm run dev
-# For desktop app:
-npm run tauri dev
-
-# Or deploy with Docker
-task deploy
+npm ci                         # Node.js 24 以上
+npx --no-install playwright-core install --with-deps --only-shell chromium
+# 架空のデータで起動（http://127.0.0.1:4310/）
+node --env-file=.env src/server.ts --seed-dir test/fixtures/seed
+# 運用時は、個人の初期データと更新先を別々に指定する
+node --env-file=.env src/server.ts --seed-dir ~/.local/state/tsuki/private-seed --data-dir ~/.local/state/tsuki/agent
+npm test                       # スタブのモデルで動作を確認する。API は呼ばない
 ```
 
-### Architecture
-
-- **Backend** (`core/`): Rust runtime, event store, admin/auth surfaces, and MCP integration
-- **GUI Client** (`gui/`): Tauri + Svelte cross-platform application
-- **Docker Deployment**: Docker Compose stack for runtime, memgraph, sandbox, and voice services
-
-### Documentation
-
-- **[AGENTS.md](AGENTS.md)**: Current codebase reference
-- **[docs/README.md](docs/README.md)**: Historical design decisions and change records
-- **[api-specs/openapi.yaml](api-specs/openapi.yaml)**: HTTP API contract
-- **[api-specs/asyncapi.yaml](api-specs/asyncapi.yaml)**: WebSocket protocol contract
+- 設定は `config.json`（モデル、自発行動、tick 間隔、発話速度、判断ルール、D の数値）。
+- 起動時に必須の `--seed-dir` から `personality.md` と `state.json`（version 2）を読み込む。変更の反映は再起動後
+  - `personality.md` は人格・口調・返答方針として判断と発話の両方に渡す
+  - `state.json` の `subject` / `counterpart` は自分と相手の名前、`beliefs` は初期の B として使う。
+    `config.json` の判断ルールと合わせて使う。ID・記録日・keys は保持するが LLM へは渡さない
+  - `desires` は D として使い、`activatedBy` / `satisfiedBy` も観測の評価に渡す。
+    `satisfiedBy` に `{ "when": "相手が続きを返す", "amount": 0.1 }` の形で条件ごとの減少量（0〜1）を指定できる。文字列の条件には従来どおり D の `satisfyAmount` を使う。
+    `dynamics: null` の場合は `config.json` の `defaultDesireDynamics` を使い、適用した D の ID をログに残す。
+    個別に指定する場合は同じ形の数値オブジェクトを `dynamics` に置く。初期 level は baseline
+  - `intentions` は初期の I として保持する。`means` は `speech` または `research`、`tools` は使えるツール名の配列、`modes` は `value` / `when` の配列
+    画面の I 欄には起動時から本文と mode を表示し、実行状態を「未選択」「継続中」「実行中」で表示する。
+    起動時に実行はせず、decision model が I を選んで実行する。I が空なら実行しない
+  - ファイルの欠落・不正な形式・未対応の version・手段・ツールは、起動エラーとしてログに残す
+- version 1 のデータを移行するときは、`version` を2にし、各 I の `tool` を `tools` の配列へ、`arguments.mode` を `modes` へ移す。テスト用データは version 2
+- `config.json` の必須項目 `mode` が `active` なら起動時から定期 tick が動く。画面を閉じても続く。
+  `passive` では定期 tick が止まり、ユーザー入力や実行結果による判断は続く。画面には現在値を表示する。
+- `--data-dir <ディレクトリ>` を指定すると、運用状態をその中の `state.json`（version 4）へ保存し、次回の起動で復元する。相対パスは起動したディレクトリを基準に解決する
+  - 初回は `--seed-dir` 内の `state.json` と `config.json` の初期データから作る。version 1〜3 の運用状態は、初期データにあるブラウザ用の I のうち未登録のものを加えて version 4 に移行する。以後は保存済みの B・D・I を復元する。人格とモデル等の設定は引き続き既存ファイルを読み込む
+  - B の ID・本文・出典・記録時刻・keys・関連 ID、D の全パラメータ・丸め前の level・updatedAt、I と選択中の I、会話履歴、最後の入力・発話・B 更新の時刻を保存する
+  - 旧運用状態（version 1・2）の選択中の I を引き継ぎ、保存時刻を最後の判断時刻にする。version 1 は保存済みの願望パラメータを引き継ぎ、記録から最後の B 更新時刻を復元する。使える時刻がない場合は保存時刻を起点にする。移行はログに記録する
+  - BDI の変更と発話の配信ごとに、一時ファイルへの書き込みと同期を終えてから `state.json` を置き換える。初期データは書き換えない
+  - 時計のオフセットは保存しない。D は保存した実時刻から停止中も含めて回帰する。画面の時刻操作は非表示になり、`/clock/advance` も受け付けない
+  - 途中の生成・ツール実行は、復元時に中断として履歴と B に反映する。配信済みの発話だけを保持し、自動で再実行しない
+  - 不正な形式・未対応の version・読み込み失敗は起動エラーにし、既存状態を上書きしない。実行中の保存失敗もログを残して終了する
+  - 全イベントのログは指定先の `logs/<起動時刻>.jsonl`。過去の内部イベントはログに残り、画面の内部イベント欄は起動ごとに始まる
+- 指定なしの全イベントのログは、従来どおり `~/.local/state/tsuki/logs/<起動時刻>.jsonl`
+- 「内部イベント」は開始が新しい順に、`evaluation`・`generation`・`tool` を表示する
+  - 「待機を表示」で、I を選ばずに終わった評価行の表示を切り替えられる。初期状態は表示。非表示にした履歴も、再び表示すると元の順番で確認できる
+  - 1回の評価を1行にまとめ、`decision` と `appraisal`（D の評価）・水準変化を並べる。D の観測評価を適用して行動閾値を判定し、I を選んだ場合はその結果も表示する
+  - `set_intention`・`advance`・`hold`・`finish`、`satisfied`・`induced`・`none`、状態の値は、コードや API の用語をそのまま表示する
+  - 行を開くと、そのイベントの API / ツール入出力全文、開始時の状態、結果、エラーを確認できる。評価の詳細には行動閾値の判定と、観測評価・開始または継続の判断で実際に送受信した各 API の本文を表示する
+  - 返答の生成と `emit_message` の配信は別イベント。生成した全文と実際に届いた本文を区別し、それぞれ進行中・完了・中断・失敗を記録する
+  - 同じイベントの更新は同じ行に反映し、開いた詳細も更新する。再接続で行を重複させず、サーバー起動中の履歴を再取得する
+  - 本文や意図・願望の名前を表示し、ID は詳細に置く。詳細から起点の評価、生成、実行、観測元の実行へ辿れる
+  - 認証ヘッダーは記録せず、これらの分析用の記録・関連 ID は LLM に渡さない
+- BDI 要素の既存 UUID を保持し、新しく作る B と ID 未指定の D には UUID を発行する。I はデータにある UUID を保持し、実行によって作り直さない
+  - 評価・生成・実行の ID も独立して発行する。BDI と処理・ログの共通カウンターは使わない
+  - 評価の `generationId` / `executionId`、生成の `evaluationId` / `executionId`、実行の `evaluationId` / `generationId`、観測後の評価の `causeExecutionId` で関係を記録する。生成失敗でツールを実行しない場合は、実行イベントは作らない
+- `--data-dir` を指定しない場合、実行中の状態はプロセス内にだけあり、ファイルへの書き戻しはしない。再起動で上記ファイルから初期化される

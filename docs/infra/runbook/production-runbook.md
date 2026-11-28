@@ -1,68 +1,24 @@
-# Production Runbook
+# Tsuki の本番運用
 
-## Prerequisites
+本番は単一ユーザー向け。既存の HTTPS 入口からホストの 2953 番へ転送する。アプリは画面、SSE、操作 API、ヘルスチェックに同じ Basic 認証を要求する。ユーザー名は `tsuki`。
 
-- Access to production logs and deployment environment.
-- Valid `Authorization` header format: `<user>:<token>`.
-- A test device with the production app installed for notification checks.
+## 初回の配備前に初期データを置く
 
-## Routine Health Checks
+配備先ホストの `/srv/tsuki/seed` に `personality.md` と version 2 の `state.json` を置く。SSH/SFTP で所有者だけが読める作業用ディレクトリに転送し、そのディレクトリで次を実行する。コンテナの `node` ユーザーの UID・GID は 1000。
 
-1. Verify runtime metadata is reachable.
-   - `GET /metadata` returns `200`.
-2. Verify history API is reachable.
-   - `GET /events?limit=20&order=desc` returns `200` and non-error payload.
-3. Verify WebSocket chat path.
-   - Connect to root path (`/`), send auth frame, send a user message, confirm runtime events are received.
-4. Verify runtime config persistence.
-   - `PUT /config` with a known value, restart `core`, `GET /config` confirms the same value.
+```sh
+sudo install -d -m 0700 -o 1000 -g 1000 /srv/tsuki/seed
+sudo install -m 0400 -o 1000 -g 1000 personality.md state.json /srv/tsuki/seed/
+```
 
-## Notification Checks
+Compose はこのディレクトリを `/run/tsuki/seed` に読み取り専用でマウントする。初期データの用意は初回に一度必要。以降も人格ファイルと初期データは起動時に使う。
 
-1. Register a token via `PUT /notification/token`.
-2. Confirm registration via `GET /notification/tokens`.
-3. Trigger test delivery via `POST /notification/_test`.
-4. Confirm push reception on a production-installed device.
+## 配備
 
-## Deployment Checklist
+- Deploy はイメージのビルド後、同じサービス定義と実行ユーザーで `--check-seed` を実行する。マウントまたは読み込みに失敗したらサービスの切り替え前に停止する。読み込みエラーの詳細は運用ボリュームの `/data/logs/` で確認する。
+- GitHub Actions の Deploy が型チェックとテストを通したコミットを SSH 経由で Compose に配備し、認証付き `GET /health` が 204 を返すまで待つ。
+- GitHub Secrets に `OPENAI_API_KEY`、`ADMIN_AUTH_PASSWORD`、接続用の `SSH_PRIVATE_KEY`、`SERVER_HOST`、`SERVER_USER`、配備記録用の `GRAFANA_HOST`、`GRAFANA_TOKEN` を設定する。
+- 自発行動はリポジトリの `config.json` の `mode` に `active` または `passive` を指定し、再配備して反映する。起動ログの `listening.mode` と画面の「自発行動」で確認できる。
+- Compose の `realtime-data` ボリュームに `/data/state.json` と `/data/logs/` を保存する。初回は非公開の初期データで開始し、次回はこのボリュームから復元する。旧サービスのボリュームは移行対象外。
 
-- `prompts.md` must be manually placed at `/data/prompts.md` before startup.
-  Startup fails fast by design if missing — no fallback persona source exists.
-
-## Incident First Response
-
-### WebSocket auth failure
-
-Signals:
-- `WS_AUTH_FAIL reason=invalid_token`
-- A preceding `HTTP_ACCESS path=/ status=101` may still appear (transport upgrade before auth rejection).
-
-Actions:
-1. Validate token value and user/token pair format.
-2. Re-check client-side auth frame content.
-3. Check recent deployment/config changes affecting auth secrets.
-
-### Service health and logs
-
-- `task ps`
-- `task log-core`
-
-## Runtime Environment Reference
-
-### Container environment (`compose.yaml`)
-
-| Variable | Required |
-|---|---|
-| `WEB_AUTH_TOKEN` | yes |
-| `OPENAI_API_KEY` | yes |
-| `ADMIN_AUTH_PASSWORD` | yes |
-| `FCM_PROJECT_ID` | optional (notifications) |
-| `GCP_SERVICE_ACCOUNT_KEY` | optional (notifications) |
-| `GEMINI_API_KEY` | optional |
-| `MEMGRAPH_PASSWORD` | optional |
-| `TURSO_AUTH_TOKEN` | optional |
-
-### CI/CD secret mapping (`.github/workflows/deploy.yml`)
-
-- `WEB_AUTH_TOKEN`, `OPENAI_API_KEY`, `ADMIN_AUTH_PASSWORD`
-- `GCP_SERVICE_ACCOUNT_KEY`, `FCM_PROJECT_ID`
+- ヘッドレス Chromium はビルド時にイメージへ組み込み、`realtime` の node ユーザーで必要なときだけ起動する。公開 HTTPS の資料を読むため、サーバーには DNS と外向き TCP 443 の接続が必要。調査の URL・結果・失敗の原因は内部イベントの tool 詳細で確認できる。

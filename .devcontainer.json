@@ -1,0 +1,6 @@
+{
+  "name": "Tsuki",
+  "build": { "dockerfile": "Dockerfile", "context": "." },
+  "remoteUser": "node",
+  "updateContentCommand": "npm ci"
+}
