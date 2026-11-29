@@ -16,15 +16,13 @@ function nearBottom() {
   return historyList.scrollHeight - historyList.scrollTop - historyList.clientHeight < 40;
 }
 
-const events = new EventSource("/events");
-events.onerror = () => {
+function disconnected() {
   connected = false;
   statusText.textContent = "切断";
   reconnect.hidden = false;
   updateButton();
-};
-events.onmessage = ({ data }) => {
-  const event = JSON.parse(data);
+}
+function receive(event) {
   if (event.type === "snapshot") {
     const stick = nearBottom();
     replies.clear();
@@ -53,7 +51,8 @@ events.onmessage = ({ data }) => {
     row.append(event.delta);
     if (stick) historyList.scrollTop = historyList.scrollHeight;
   }
-};
+}
+const command = connectRealtime({ onEvent: receive, onDisconnect: disconnected });
 draft.addEventListener("input", updateButton);
 draft.addEventListener("keydown", event => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
@@ -69,14 +68,7 @@ form.addEventListener("submit", async event => {
   updateButton();
   errorText.hidden = true;
   try {
-    const response = await fetch("/input", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: original.trim() }),
-    });
-    if (response.status !== 204) {
-      if (response.status === 401) reconnect.hidden = false;
-      throw new Error(`HTTP ${response.status}`);
-    }
+    await command("input", { text: original.trim() });
     if (draft.value === original) draft.value = "";
   } catch (error) {
     errorText.textContent = `送信できなかった（${error.message}）`;

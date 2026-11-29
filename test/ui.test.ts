@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import type { Snapshot } from "../src/agent.ts";
 
-// ページ自身の SSE ハンドラーと描画関数を、通信しない小さな DOM で動かす。
+// ページ自身の イベントハンドラーと描画関数を、通信しない小さな DOM で動かす。
 class Element {
   tagName: string;
   open = false;
@@ -28,13 +28,13 @@ class Element {
   text(): string { return this.textContent + this.children.map((c) => typeof c === "string" ? c : c.text()).join(""); }
 }
 
-function page(fetch?: typeof globalThis.fetch) {
+function page(fetch?: typeof globalThis.fetch, command?: (type: string, fields: unknown) => Promise<void>) {
   const nodes = new Map<string, Element>();
   const node = (id: string) => {
     if (!nodes.has(id)) nodes.set(id, new Element());
     return nodes.get(id)!;
   };
-  let source: { onmessage?: (message: { data: string }) => void };
+  let receive: (event: unknown) => void;
   const html = readFileSync(join(import.meta.dirname, "../public/index.html"), "utf8");
   for (const input of html.matchAll(/<input\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
     node(input[1]).checked = /\bchecked\b/.test(input[0]);
@@ -47,12 +47,12 @@ function page(fetch?: typeof globalThis.fetch) {
       querySelectorAll: (selector: string) => selector === "#clock button, #clock input, #clock-advanced"
         ? [node("clock-custom"), node("clock-minutes"), node("clock-advanced")] : [],
     },
-    EventSource: class { constructor() { source = this; } },
+    connectRealtime({ onEvent }: { onEvent: typeof receive }) { receive = onEvent; return command; },
     performance: { now: () => 0 },
     setInterval() {},
     fetch,
   });
-  return { node, send: (event: unknown) => source.onmessage!({ data: JSON.stringify(event) }) };
+  return { node, send: (event: unknown) => receive(event) };
 }
 
 test("I 欄は起動時から意図を表示し、実行の終了後も表示を保つ", () => {
@@ -81,17 +81,17 @@ test("I 欄は起動時から意図を表示し、実行の終了後も表示を
 });
 
 test("自発行動はサーバーの値を表示し、保存に失敗したら元に戻す", async () => {
-  const { node, send } = page(async (url, init) => {
-    assert.equal(url, "/mode");
-    assert.deepEqual(JSON.parse(String(init?.body)), { mode: "active" });
-    return new Response(null, { status: 500 });
+  const { node, send } = page(undefined, async (type, fields) => {
+    assert.equal(type, "set_mode");
+    assert.equal(JSON.stringify(fields), JSON.stringify({ mode: "active" }));
+    throw new Error("could not save mode");
   });
   const toggle = node("spontaneous");
   send({ type: "mode", mode: "passive" });
   toggle.checked = true;
   await toggle.dispatch("change");
   assert.equal(toggle.checked, false);
-  assert.match(node("mode-error").text(), /500/);
+  assert.match(node("mode-error").text(), /could not save mode/);
   send({ type: "mode", mode: "active" });
   assert.equal(toggle.checked, true);
 });

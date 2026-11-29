@@ -85,6 +85,7 @@
     <h2>B（信念）</h2><ul id="beliefs"></ul>
   </div>
 </section>
+<script src="/gui/realtime.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
@@ -110,8 +111,11 @@ function renderClock() {
 setInterval(renderClock, 1000);
 
 async function advanceClock(seconds) {
-  const res = await fetch("/clock/advance", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }) });
-  if (!res.ok) $("status").textContent = `時間を進められなかった: ${res.status} ${await res.text()}`;
+  try {
+    await command("advance_clock", { seconds });
+  } catch (error) {
+    $("status").textContent = `時間を進められなかった（${error.message}）`;
+  }
 }
 for (const button of document.querySelectorAll("#clock button[data-seconds]")) {
   button.addEventListener("click", () => advanceClock(Number(button.dataset.seconds)));
@@ -383,10 +387,7 @@ spontaneous.addEventListener("change", async () => {
   spontaneous.disabled = true;
   $("mode-error").textContent = "";
   try {
-    const res = await fetch("/mode", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode }),
-    });
-    if (res.status !== 204) throw new Error(`HTTP ${res.status}`);
+    await command("set_mode", { mode });
   } catch (error) {
     $("mode-error").textContent = `自発行動を保存できなかった（${error.message}）`;
   } finally {
@@ -394,11 +395,16 @@ spontaneous.addEventListener("change", async () => {
     renderMode();
   }
 });
-const source = new EventSource("/events");
-source.onopen = () => { $("status").textContent = "接続済み"; };
-source.onerror = () => { serverMode = null; renderMode(); $("status").textContent = "切断された。サーバーを確認して再読み込みしてね"; };
-source.onmessage = (message) => {
-  const event = JSON.parse(message.data);
+const command = connectRealtime({
+  onOpen() { $("status").textContent = "接続済み"; },
+  onDisconnect() {
+    serverMode = null;
+    renderMode();
+    $("status").textContent = "切断された。サーバーを確認して再読み込みしてね";
+  },
+  onEvent: receive,
+});
+function receive(event) {
   if (event.type === "internal_session") {
     if (internalSession !== event.id) {
       internalSession = event.id;
@@ -432,15 +438,22 @@ source.onmessage = (message) => {
     addTickSkipped(event);
   }
 
-};
+}
 
+let sendingInput = false;
 $("form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const text = $("text").value.trim();
-  if (!text) return;
-  $("text").value = "";
-  const res = await fetch("/input", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
-  if (!res.ok) $("status").textContent = `送信に失敗した: ${res.status}`;
+  const original = $("text").value;
+  if (sendingInput || !original.trim()) return;
+  sendingInput = true;
+  try {
+    await command("input", { text: original.trim() });
+    if ($("text").value === original) $("text").value = "";
+  } catch (error) {
+    $("status").textContent = `送信に失敗した（${error.message}）`;
+  } finally {
+    sendingInput = false;
+  }
 });
 </script>
 </body>

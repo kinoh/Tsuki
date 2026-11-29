@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { jsonFetch } from "./http-client.ts";
+import { WebSocket } from "ws";
+import { command, connect } from "./realtime-client.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -75,24 +76,10 @@ async function fixture(t: TestContext) {
     return { child, exited, logs, waitLog, stop: async (signal: NodeJS.Signals = "SIGTERM") => { child.kill(signal); await exited; } };
   }
   async function snapshot(): Promise<Snapshot> {
-    const response = await jsonFetch(`${base}/events`);
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) throw new Error("missing snapshot");
-        buffer += decoder.decode(value, { stream: true });
-        let end: number;
-        while ((end = buffer.indexOf("\n\n")) !== -1) {
-          const frame = buffer.slice(0, end);
-          buffer = buffer.slice(end + 2);
-          const event = JSON.parse(frame.slice(6));
-          if (event.type === "snapshot") return event.snapshot;
-        }
-      }
-    } finally { await reader.cancel(); }
+    for await (const event of (await connect(base)).events) {
+      if (event.type === "snapshot") return event.snapshot;
+    }
+    throw new Error("connection closed before snapshot");
   }
   return { directory, seed, base, start, snapshot };
 }
@@ -106,8 +93,8 @@ test("指定先へ更新時に保存し、強制終了後も同じ BDI・会話�
   assert.equal(listening.stateFile, statePath);
   assert.equal(listening.logFile.startsWith(join(stateDirectory, "logs/")), true);
   assert.equal((await f.snapshot()).clock.canAdvance, false);
-  assert.equal((await jsonFetch(`${f.base}/clock/advance`, { method: "POST", body: JSON.stringify({ seconds: 3600 }) })).status, 403);
-  await jsonFetch(`${f.base}/input`, { method: "POST", body: JSON.stringify({ text: "GENERATE_REPLY 保存する会話" }) });
+  assert.equal((await command(f.base, { type: "advance_clock", seconds: 3600 })).error, "clock advance requires dataDir: null");
+  await command(f.base, { type: "input", text: "GENERATE_REPLY 保存する会話" });
   await first.waitLog((log) => log.event === "evaluation_completed" && log.trace.context.observation?.type === "agent_utterance");
   const saved: AgentState = JSON.parse(await readFile(statePath, "utf8"));
   assert.equal(saved.version, 4);
@@ -137,7 +124,7 @@ test("指定先へ更新時に保存し、強制終了後も同じ BDI・会話�
   assert.equal(fresh.activeIntentionId, null);
   assert.ok(!fresh.beliefs.some((b) => b.text.includes("保存する会話")));
   assert.equal(fresh.clock.canAdvance, true);
-  assert.equal((await jsonFetch(`${f.base}/clock/advance`, { method: "POST", body: JSON.stringify({ seconds: 60 }) })).status, 204);
+  assert.equal((await command(f.base, { type: "advance_clock", seconds: 60 })).ok, true);
   assert.equal((await f.snapshot()).clock.advancedMs, 60000);
   await debug.stop();
   assert.equal(await readFile(statePath, "utf8"), beforeDebug);
@@ -168,7 +155,7 @@ test("実行中に状態を書けなくなればログを残して終了し、�
   const statePath = join(stateDirectory, "state.json");
   await rm(statePath);
   await mkdir(statePath);
-  const input = jsonFetch(`${f.base}/input`, { method: "POST", body: JSON.stringify({ text: "保存できない入力" }) }).catch(() => undefined);
+  const input = command(f.base, { type: "input", text: "保存できない入力" }).catch(() => undefined);
   await server.waitLog((log) => log.event === "state_save_failed");
   const [code] = await server.exited;
   await input;
@@ -181,13 +168,12 @@ test("画面がなくても設定どおりに tick し、最後の切断と再�
   const path = join(f.directory, "config.json");
   const config = JSON.parse(await readFile(path, "utf8"));
   config.tickIntervalSeconds = 1;
-  const advance = () => jsonFetch(f.base + "/clock/advance", { method: "POST", body: '{"seconds":2}' });
+  const advance = () => command(f.base, { type: "advance_clock", seconds: 2 });
   config.mode = "active";
   await writeFile(path, JSON.stringify(config));
   const active = f.start();
   await active.waitLog((log) => log.event === "listening");
   const ticks = () => active.logs.filter((log) => log.event === "tick_skipped").length;
-  await advance();
   await active.waitLog((log) => log.event === "tick_skipped");
   assert.equal(active.logs.some((log) => log.event === "client_connected"), false);
   await f.snapshot();
@@ -195,17 +181,17 @@ test("画面がなくても設定どおりに tick し、最後の切断と再�
   const before = ticks();
   await advance();
   await active.waitLog((log) => log.event === "tick_skipped" && ticks() > before);
-  const change = (mode: string) => jsonFetch(f.base + "/mode", { method: "POST", body: JSON.stringify({ mode }) });
-  assert.equal((await change("passive")).status, 204);
+  const change = (mode: string) => command(f.base, { type: "set_mode", mode });
+  assert.equal((await change("passive")).ok, true);
   const paused = ticks();
   await advance();
   assert.equal(ticks(), paused);
-  assert.equal((await change("active")).status, 204);
-  assert.equal((await change("active")).status, 204);
+  assert.equal((await change("active")).ok, true);
+  assert.equal((await change("active")).ok, true);
   await advance();
   await active.waitLog((log) => log.event === "tick_skipped" && ticks() > paused);
   assert.equal(active.logs.filter(log => log.event === "tick_started").length, 2);
-  assert.equal((await change("passive")).status, 204);
+  assert.equal((await change("passive")).ok, true);
   await active.stop();
   assert.equal(JSON.parse(await readFile(path, "utf8")).mode, "passive");
 
@@ -213,7 +199,7 @@ test("画面がなくても設定どおりに tick し、最後の切断と再�
   await passive.waitLog((log) => log.event === "listening" && log.mode === "passive");
   await f.snapshot();
   await advance();
-  await jsonFetch(f.base + "/input", { method: "POST", body: '{"text":"passive input"}' });
+  await command(f.base, { type: "input", text: "passive input" });
   await passive.waitLog((log) => log.event === "evaluation_completed");
   assert.equal(passive.logs.some((log) => ["tick_started", "tick_skipped"].includes(log.event)), false);
   await passive.stop();
@@ -229,23 +215,40 @@ test("ローカル画面を認証なしで開け、不正なモードは設定�
   assert.equal((await fetch(f.base + "/health")).status, 204);
   const path = join(f.directory, "config.json");
   const original = await readFile(path, "utf8");
-  assert.equal((await jsonFetch(f.base + "/mode", { method: "POST", body: '{"mode":"invalid"}' })).status, 400);
+  assert.equal((await command(f.base, { type: "set_mode", mode: "invalid" })).error, "mode must be active or passive");
   assert.equal(await readFile(path, "utf8"), original);
   const current = JSON.parse(original).mode;
   const next = current === "active" ? "passive" : "active";
   await rm(path);
-  const result = await jsonFetch(f.base + "/mode", { method: "POST", body: JSON.stringify({ mode: next }) });
-  assert.equal(result.status, 500);
+  const result = await command(f.base, { type: "set_mode", mode: next });
+  assert.equal(result.error, "could not save mode");
   await server.waitLog(log => log.event === "mode_save_failed");
   assert.equal(server.logs.some(log => log.event === "mode_changed"), false);
   await server.stop();
+});
+
+test("WebSocket は同一 Origin で接続し、未対応のフレームを明示的に拒む", { timeout: 10000 }, async (t) => {
+  const f = await fixture(t);
+  const server = f.start();
+  await server.waitLog(log => log.event === "listening");
+  const url = new URL("/ws", f.base.replace("http:", "ws:"));
+  const foreign = new WebSocket(url, { origin: "https://other.example" });
+  const [error] = await once(foreign, "error");
+  assert.match(error.message, /403/);
+  for (const [payload, code] of [[Buffer.from([1]), 1003], ["{", 1007], ['{"type":"input"}', 1008]] as const) {
+    const socket = new WebSocket(url, { origin: f.base });
+    await once(socket, "open");
+    const closed = once(socket, "close");
+    socket.send(payload);
+    assert.equal((await closed)[0], code);
+  }
 });
 
 test("通常起動と配備前チェックは初期 BDI ファイルがなくても保存状態から続く", { timeout: 10000 }, async (t) => {
   const f = await fixture(t);
   const first = f.start("agent");
   await first.waitLog((log) => log.event === "listening");
-  await jsonFetch(f.base + "/input", { method: "POST", body: '{"text":"保存した会話"}' });
+  await command(f.base, { type: "input", text: "保存した会話" });
   await first.waitLog((log) => log.event === "evaluation_completed");
   await first.stop();
   const stateFile = join(f.directory, "agent", "state.json");
@@ -301,6 +304,19 @@ test("会話画面は小窓と携帯で同じ発話を受け取り、送信失�
   try {
     const desktop = await browser.newPage({ viewport: { width: 700, height: 250 } });
     const mobile = await browser.newPage({ viewport: { width: 360, height: 640 } });
+    let dropNext = true;
+    await desktop.routeWebSocket("**/ws", route => {
+      const serverSide = route.connectToServer();
+      route.onMessage(message => {
+        if (dropNext) {
+          dropNext = false;
+          route.close({ code: 1000 });
+          serverSide.close();
+        } else {
+          serverSide.send(message);
+        }
+      });
+    });
     for (const page of [desktop, mobile]) {
       await page.goto(f.base + "/gui", { waitUntil: "domcontentloaded" });
       await page.locator("#connection:empty").waitFor({ state: "attached" });
@@ -309,11 +325,10 @@ test("会話画面は小窓と携帯で同じ発話を受け取り、送信失�
     }
     const draft = desktop.getByRole("textbox");
     await draft.fill("GENERATE_REPLY 会話アプリ");
-    await desktop.route("**/input", route => route.fulfill({ status: 401 }));
     await draft.press("Enter");
     await desktop.getByRole("alert").waitFor();
     assert.equal(await draft.inputValue(), "GENERATE_REPLY 会話アプリ");
-    await desktop.unroute("**/input");
+    await desktop.locator("#connection:empty").waitFor({ state: "attached" });
     await draft.press("Enter");
     for (const page of [desktop, mobile]) {
       await page.getByText("こんにちは", { exact: true }).waitFor();

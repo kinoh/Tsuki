@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
+import { WebSocket, WebSocketServer } from "ws";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { browsePage } from "./browser.ts";
@@ -65,10 +66,14 @@ if (!apiKey) {
 type ServerEvent = AgentEvent | { type: "mode"; mode: typeof config.mode } | { type: "internal_session"; id: string };
 const internalSession = randomUUID();
 
-const clients = new Set<ServerResponse>();
-const send = (res: ServerResponse, event: ServerEvent) => {
-  res.write(`data: ${JSON.stringify(event)}\n\n`);
-};
+const sockets = new WebSocketServer({ noServer: true });
+function broadcast(event: ServerEvent): void {
+  if (!sockets.clients.size) return;
+  const data = JSON.stringify(event);
+  for (const socket of sockets.clients) {
+    if (socket.readyState === WebSocket.OPEN) socket.send(data);
+  }
+}
 
 let agent: Agent;
 try {
@@ -90,9 +95,7 @@ try {
     idleIntentionReviewSeconds: config.idleIntentionReviewSeconds,
     saveState: store ? (state) => store.save(state) : undefined,
     outputCharsPerSecond: config.outputCharsPerSecond,
-    emit: (event) => {
-      for (const res of clients) send(res, event);
-    },
+    emit: broadcast,
   });
 } catch (error) {
   logger.log("startup_failed", { message: error instanceof Error ? error.message : String(error) });
@@ -123,24 +126,45 @@ async function runTicker(signal: AbortSignal): Promise<void> {
     if (!signal.aborted) agent.tick();
   }
 }
-function readJson(req: IncomingMessage, done: (body: Record<string, unknown> | null, raw: string) => void): void {
-  let raw = "";
-  req.setEncoding("utf8");
-  req.on("data", (chunk) => (raw += chunk));
-  req.on("end", () => {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      done(null, raw);
+// Commands run synchronously so their effects and acknowledgement stay in order on a connection.
+function runCommand(command: Record<string, unknown>): string | undefined {
+  switch (command.type) {
+    case "input": {
+      if (typeof command.text !== "string" || !command.text.trim()) return "text is required";
+      agent.userMessage(command.text.trim());
       return;
     }
-    done(typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : null, raw);
-  });
+    case "set_mode": {
+      const mode = command.mode;
+      if (mode !== "active" && mode !== "passive") return "mode must be active or passive";
+      if (mode === config.mode) return;
+      try {
+        saveMode(configPath, mode);
+      } catch (error) {
+        logger.log("mode_save_failed", { mode, message: String(error) });
+        return "could not save mode";
+      }
+      applyMode(mode);
+      logger.log("mode_changed", { mode });
+      broadcast({ type: "mode", mode });
+      return;
+    }
+    case "advance_clock": {
+      if (!clock.canAdvance) return "clock advance requires dataDir: null";
+      const seconds = command.seconds;
+      if (typeof seconds !== "number" || !Number.isFinite(new Date(clock.now() + seconds * 1000).getTime()) || seconds <= 0) {
+        return "seconds must be a finite positive number";
+      }
+      clock.advance(seconds * 1000);
+      return;
+    }
+    default: return "unknown command";
+  }
 }
 
 const guiAssets = new Map<string, [string, string]>([
   ["/gui", ["index.html", "text/html; charset=utf-8"]],
+  ["/gui/realtime.js", ["realtime.js", "text/javascript; charset=utf-8"]],
   ["/gui/chat.css", ["chat.css", "text/css; charset=utf-8"]],
   ["/gui/chat.js", ["chat.js", "text/javascript; charset=utf-8"]],
   ["/gui/tsuki_default.png", ["tsuki_default.png", "image/png"]],
@@ -148,11 +172,6 @@ const guiAssets = new Map<string, [string, string]>([
 ]);
 
 const server = createServer((req, res) => {
-  if (req.method === "POST" && req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
-    logger.log("unsupported_content_type", { method: req.method });
-    res.writeHead(415).end("application/json required");
-    return;
-  }
   if (req.method === "GET" && req.url === "/health") {
     res.writeHead(204).end();
     return;
@@ -180,81 +199,56 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify(trace ?? { error: "event not found" }));
     return;
   }
-  if (req.method === "GET" && req.url === "/events") {
-    res.writeHead(200, {
-      "content-type": "text/event-stream",
-      "cache-control": "no-cache",
-      connection: "keep-alive",
-      "x-accel-buffering": "no",
-    });
-    clients.add(res);
-    logger.log("client_connected", { clients: clients.size });
-    send(res, { type: "internal_session", id: internalSession });
-    send(res, { type: "snapshot", snapshot: agent.snapshot() });
-    for (const record of agent.internalHistory()) send(res, { type: "internal", record });
-    send(res, { type: "mode", mode: config.mode });
-    req.on("close", () => {
-      clients.delete(res);
-      logger.log("client_disconnected", { clients: clients.size });
-    });
+  res.writeHead(404).end();
+});
+
+server.on("upgrade", (req, socket, head) => {
+  const { origin, host } = req.headers;
+  if (req.url !== "/ws") {
+    socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
     return;
   }
-  if (req.method === "POST" && req.url === "/mode") {
-    readJson(req, (body) => {
-      const mode = body?.mode;
-      if (mode !== "active" && mode !== "passive") {
-        logger.log("bad_mode", {});
-        res.writeHead(400).end("mode must be active or passive");
-        return;
-      }
-      if (mode !== config.mode) {
-        try {
-          saveMode(configPath, mode);
-        } catch (error) {
-          logger.log("mode_save_failed", { mode, message: String(error) });
-          res.writeHead(500).end("could not save mode");
-          return;
-        }
-        applyMode(mode);
-        logger.log("mode_changed", { mode });
-        for (const client of clients) send(client, { type: "mode", mode });
-      }
-      res.writeHead(204).end();
-    });
+  const scheme = req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
+  if (origin !== undefined && origin !== `${scheme}://${host}`) {
+    logger.log("websocket_origin_rejected", {});
+    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
     return;
   }
-  if (req.method === "POST" && req.url === "/input") {
-    readJson(req, (body, raw) => {
-      const text = body?.text;
-      if (typeof text !== "string" || text.trim() === "") {
-        logger.log("bad_input", { body: raw });
-        res.writeHead(400).end("text is required");
-        return;
-      }
-      agent.userMessage(text.trim());
-      res.writeHead(204).end();
-    });
-    return;
-  }
-  if (req.method === "POST" && req.url === "/clock/advance") {
-    if (!clock.canAdvance) {
-      logger.log("clock_advance_rejected", { reason: "persistent_mode" });
-      res.writeHead(403).end("clock advance requires dataDir: null");
+  sockets.handleUpgrade(req, socket, head, (client) => sockets.emit("connection", client));
+});
+
+sockets.on("connection", (client) => {
+  client.on("error", error => logger.log("websocket_error", { message: error.message }));
+  client.on("close", (code) => logger.log("client_disconnected", { clients: sockets.clients.size, code }));
+  logger.log("client_connected", { clients: sockets.clients.size });
+
+  const send = (event: ServerEvent) => client.send(JSON.stringify(event));
+  send({ type: "internal_session", id: internalSession });
+  send({ type: "snapshot", snapshot: agent.snapshot() });
+  for (const record of agent.internalHistory()) send({ type: "internal", record });
+  send({ type: "mode", mode: config.mode });
+
+  client.on("message", (data, binary) => {
+    if (client.readyState !== WebSocket.OPEN) return;
+    if (binary) {
+      client.close(1003, "unsupported binary message");
       return;
     }
-    readJson(req, (body, raw) => {
-      const seconds = body?.seconds;
-      if (typeof seconds !== "number" || !(seconds > 0)) {
-        logger.log("bad_clock_advance", { body: raw });
-        res.writeHead(400).end("seconds must be a positive number");
-        return;
-      }
-      clock.advance(seconds * 1000);
-      res.writeHead(204).end();
-    });
-    return;
-  }
-  res.writeHead(404).end();
+    let command: Record<string, unknown> | null;
+    try {
+      command = JSON.parse(data.toString());
+    } catch {
+      client.close(1007, "invalid JSON");
+      return;
+    }
+    if (typeof command?.id !== "number" || !Number.isSafeInteger(command.id) || command.id < 1) {
+      client.close(1008, "positive integer id required");
+      return;
+    }
+    const error = runCommand(command);
+    if (error) logger.log("command_rejected", { id: command.id, message: error });
+    client.send(JSON.stringify({ type: "result", id: command.id, ok: !error, error }));
+  });
 });
 
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
