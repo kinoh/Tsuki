@@ -64,6 +64,8 @@ cp -n config.example.json config.json
 task dev                       # http://127.0.0.1:4310/ を認証なしで開く
 ```
 
+アバター付きの会話画面は `/gui` で開く。デスクトップの常駐小窓と Android アプリでもこの画面を使える。[起動・ビルド手順](gui/README.md)
+
 本番の Web 認証は conoha-admin が担当する。[本番運用手順](docs/infra/runbook/production-runbook.md)
 
 - 起動時だけ初期データを変えるには `--seed-dir <path>` を使う。その場合は同時に `--data-dir <path>` を渡したときだけ状態を保存する。

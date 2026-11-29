@@ -291,3 +291,37 @@ test("初回は初期 BDI が必須で、旧状態の移行には初期の I だ
   assert.equal((await fresh.exited)[0], 1);
   assert.ok(fresh.logs.some((log) => log.event === "startup_failed" && log.message.includes("beliefs")));
 });
+
+test("会話画面は小窓と携帯で同じ発話を受け取り、送信失敗時は下書きを残す", { timeout: 10000 }, async (t) => {
+  const f = await fixture(t);
+  const server = f.start();
+  await server.waitLog(log => log.event === "listening");
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch();
+  try {
+    const desktop = await browser.newPage({ viewport: { width: 700, height: 250 } });
+    const mobile = await browser.newPage({ viewport: { width: 360, height: 640 } });
+    for (const page of [desktop, mobile]) {
+      await page.goto(f.base + "/gui", { waitUntil: "domcontentloaded" });
+      await page.locator("#connection:empty").waitFor({ state: "attached" });
+      assert.equal(await page.locator(".portrait").isVisible(), true);
+      assert.ok(await page.getByRole("textbox").evaluate(el => el.getBoundingClientRect().bottom <= window.innerHeight));
+    }
+    const draft = desktop.getByRole("textbox");
+    await draft.fill("GENERATE_REPLY 会話アプリ");
+    await desktop.route("**/input", route => route.fulfill({ status: 401 }));
+    await draft.press("Enter");
+    await desktop.getByRole("alert").waitFor();
+    assert.equal(await draft.inputValue(), "GENERATE_REPLY 会話アプリ");
+    await desktop.unroute("**/input");
+    await draft.press("Enter");
+    for (const page of [desktop, mobile]) {
+      await page.getByText("こんにちは", { exact: true }).waitFor();
+    }
+    await mobile.getByRole("link", { name: "設定・状態" }).click();
+    await mobile.getByRole("link", { name: "会話画面" }).click();
+    await mobile.getByText("こんにちは", { exact: true }).waitFor();
+  } finally {
+    await browser.close();
+  }
+});

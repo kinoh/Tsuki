@@ -139,6 +139,14 @@ function readJson(req: IncomingMessage, done: (body: Record<string, unknown> | n
   });
 }
 
+const guiAssets = new Map<string, [string, string]>([
+  ["/gui", ["index.html", "text/html; charset=utf-8"]],
+  ["/gui/chat.css", ["chat.css", "text/css; charset=utf-8"]],
+  ["/gui/chat.js", ["chat.js", "text/javascript; charset=utf-8"]],
+  ["/gui/tsuki_default.png", ["tsuki_default.png", "image/png"]],
+  ["/gui/tsuki_blink.png", ["tsuki_blink.png", "image/png"]],
+]);
+
 const server = createServer((req, res) => {
   if (req.method === "POST" && req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
     logger.log("unsupported_content_type", { method: req.method });
@@ -152,6 +160,15 @@ const server = createServer((req, res) => {
   if (req.method === "GET" && req.url === "/") {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(readFileSync(join(root, "public", "index.html")));
+    return;
+  }
+  const asset = guiAssets.get(req.url ?? "");
+  if (req.method === "GET" && asset) {
+    res.writeHead(200, {
+      "content-type": asset[1],
+      "content-security-policy": "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    });
+    res.end(readFileSync(join(root, "public", "gui", asset[0])));
     return;
   }
   const internalPath = req.url?.match(/^\/internal-events\/([0-9a-f-]{36})$/);
