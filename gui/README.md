@@ -27,6 +27,6 @@ adb reverse tcp:4310 tcp:4310
 adb shell am start -n pro.kinon.tsuki_gui.local.debug/pro.kinon.tsuki_gui.MainActivity
 ```
 
-サーバーのポートを変えた場合は `adb reverse` の右側にそのポートを指定する。本番接続用の APK は `:app:assembleProductionDebug` でビルドし、`app/build/outputs/apk/production/debug/` からインストールする。アプリ内で conoha-admin にログインすると会話に戻る。デバッグ署名のビルドは旧アプリと別のアプリ ID を使う。
+サーバーのポートを変えた場合は `adb reverse` の右側にそのポートを指定する。本番接続用の APK は `:app:assembleProductionDebug` でビルドし、`app/build/outputs/apk/production/debug/` からインストールする。未ログインで `/gui` が 401 を返すと、アプリ自身が conoha-admin の認証画面を開き、ログイン後に会話へ戻る。デバッグ署名のビルドは旧アプリと別のアプリ ID を使う。
 
 GitHub Actions の「Build conversation apps」を手動実行すると、Windows・Linux x64 のアーカイブと、本番接続用・ローカル接続用のデバッグ APK を取得できる。リリース署名が必要なときは `sign_android` を選ぶ。既存の GitHub Secrets（`ANDROID_KEY_BASE64`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）で本番 APK に署名する。
