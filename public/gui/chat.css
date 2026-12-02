@@ -1,0 +1,28 @@
+:root { color-scheme: light; font: 15px/1.5 system-ui, sans-serif; color: #32283e; }
+* { box-sizing: border-box; }
+body { margin: 0; background: transparent; }
+main { height: 100vh; height: 100dvh; display: grid; grid-template-columns: clamp(110px, 24vw, 175px) minmax(0, 1fr); gap: 8px; padding: 5px; }
+.portrait { -webkit-app-region: drag; app-region: drag; background: url("/gui/tsuki_default.png") center bottom / contain no-repeat; filter: drop-shadow(0 1px 3px #64508870); }
+.portrait::after { content: ""; display: block; height: 100%; background: url("/gui/tsuki_blink.png") center bottom / contain no-repeat; opacity: 0; animation: blink 5s steps(1) infinite; }
+@keyframes blink { 96%, 98% { opacity: 1; } 99% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .portrait::after { animation: none; } }
+section { min-height: 0; display: flex; flex-direction: column; background: #faf7fcf5; border: 1px solid #c8bbd2; border-radius: 12px; overflow: hidden; }
+header, form { display: flex; align-items: center; gap: .65rem; padding: .4rem .75rem; }
+header { -webkit-app-region: drag; app-region: drag; border-bottom: 1px solid #e4dce9; }
+header a { -webkit-app-region: no-drag; app-region: no-drag; color: #684583; }
+#connection, header a { font-size: .78rem; }
+.settings { margin-left: auto; }
+#history { flex: 1; min-height: 0; overflow: auto; padding: .4rem .65rem; }
+.message { background: #e6ddf1; border-radius: 9px; width: fit-content; max-width: 88%; padding: .42rem .7rem; margin: .35rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.user { margin-left: auto; background: white; border: 1px solid #ddd5e1; }
+form { border-top: 1px solid #e4dce9; }
+textarea, button { font: inherit; border-radius: 7px; }
+textarea { min-width: 0; flex: 1; padding: .4rem .6rem; resize: none; border: 1px solid #b8a9c3; }
+button { border: 0; background: #71548a; color: white; padding: .4rem .9rem; }
+button:disabled { opacity: .5; }
+#error { margin: 0 .75rem; color: #903c38; }
+@media (max-width: 540px) {
+  body { background: #f4eff6; }
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(32px, 26%) minmax(0, 1fr); }
+  section { border-radius: 12px 12px 6px 6px; }
+}

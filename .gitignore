@@ -27,3 +27,17 @@ target/
 #.idea/
 
 backup
+
+node_modules/
+
+# Local data and generated artifacts left by the previous runtime
+/core/data/
+/core/tests/integration/
+/gui/src-tauri/gen/
+/gui/src-tauri/capabilities/
+
+# Private configuration, runtime seed and state
+/config.json
+/data/
+/seed/
+/private-seed/

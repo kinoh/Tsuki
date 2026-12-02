@@ -1,29 +1,9 @@
-# Infra — Overview
+# Runtime infrastructure
 
-Infrastructure covers container orchestration, CI/CD, and operational tooling. The runtime is
-deployed as a set of Docker Compose services managed through Taskfile.
+Compose runs one Node.js service. HTTP input and server-sent events share the same authenticated origin. The container owns its timer and writes the conversation state to a dedicated named volume so that disconnecting the browser or replacing the container preserves the conversation.
 
-## Services
+CI validates the runtime before deployment and checks authenticated service health after replacement. See the [production runbook](../runbook/production-runbook.md).
 
-| Service | Role |
-|---|---|
-| `core` | Main backend runtime (core-rust) |
-| `memgraph` | Concept graph storage (vector + graph queries) |
-| `sandbox` | gVisor-isolated MCP shell execution environment |
-| `ja-accent` | Japanese accent annotation service |
-| `voicevox` | TTS synthesis engine |
+The runtime owns a read-only browser tool. It resolves each HTTPS destination and pins the connection to a public IP address. Chromium renders the returned document offline with page scripts disabled. A completed reading is an external observation for the agent's existing decision loop.
 
-## Key Constraints
-
-- Production deployment goes through CI/CD only (`github/workflows/`). Local `task`/`docker
-  compose` is not a production deployment path.
-- A change is not done until its delivery path is updated: env vars introduced in code must be
-  propagated to `compose.yaml`, CI/CD secret mapping, and operator docs in the same change.
-- `DOCKER_HOST` for production is defined in `.env`; never hardcode it.
-- Stop the `core` container before restoring a Memgraph snapshot.
-
-## Configuration Split
-
-- Secrets: environment variables only (`WEB_AUTH_TOKEN`, `OPENAI_API_KEY`, `ADMIN_AUTH_PASSWORD`,
-  `MEMGRAPH_PASSWORD`, `TURSO_AUTH_TOKEN`).
-- Non-secrets: `config.toml` with no env fallback.
+The read-only host mount supplies personality and identity at each startup. The runtime reads the initial BDI file when initializing an empty volume and reads its intentions when migrating older state. Restoring current state uses only the volume for BDI. The build context includes only application files. CI runs server tests with a synthetic seed.

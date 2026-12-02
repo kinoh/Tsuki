@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tsuki</title>
+<link rel="stylesheet" href="/gui/chat.css">
+<script defer src="/gui/realtime.js"></script>
+<script defer src="/gui/chat.js"></script>
+</head>
+<body>
+<main>
+  <div class="portrait" role="img" aria-label="ツキ"></div>
+  <section aria-label="会話">
+    <header><strong>ツキ</strong><span id="connection" role="status">接続中…</span>
+      <a id="reconnect" hidden href="/gui">再接続</a><a href="/" class="settings">設定・状態</a></header>
+    <div id="history" aria-label="会話履歴"></div>
+    <p id="error" role="alert" hidden></p>
+    <form>
+      <textarea id="draft" aria-label="メッセージ" placeholder="メッセージ" rows="1"></textarea>
+      <button type="submit" disabled>送信</button>
+    </form>
+  </section>
+</main>
+</body>
+</html>

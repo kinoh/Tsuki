@@ -1,0 +1,16 @@
+{
+  "name": "tsuki-desktop",
+  "productName": "Tsuki",
+  "version": "0.2.0",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "dev": "electron . --local",
+    "start": "electron .",
+    "package": "electron-packager . Tsuki --out=dist --overwrite --icon=icon"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.5.0"
+  }
+}

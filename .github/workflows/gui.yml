@@ -1,0 +1,79 @@
+name: Build conversation apps
+on:
+  workflow_dispatch:
+    inputs:
+      sign_android:
+        description: Sign the production release APK with the Android release key
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gui/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: gui/desktop/package-lock.json
+      - run: npm ci
+      - run: npm run package -- --platform=linux,win32 --arch=x64
+      - name: Archive applications
+        working-directory: gui/desktop/dist
+        run: |
+          tar czf Tsuki-linux-x64.tar.gz Tsuki-linux-x64
+          python3 -m zipfile -c Tsuki-win32-x64.zip Tsuki-win32-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tsuki-desktop
+          path: |
+            gui/desktop/dist/*.zip
+            gui/desktop/dist/*.tar.gz
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - working-directory: gui/android
+        run: ./gradlew :app:assembleProductionDebug :app:assembleLocalDebug
+      - name: Build and sign production release
+        if: inputs.sign_android
+        working-directory: gui/android
+        env:
+          SIGNING_KEY: ${{ secrets.ANDROID_KEY_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew :app:assembleProductionRelease
+          umask 077
+          keyfile="$RUNNER_TEMP/tsuki-release.jks"
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s' "$SIGNING_KEY" | base64 -d > "$keyfile"
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          apkdir=app/build/outputs/apk/production/release
+          "$signer" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEY_PASSWORD \
+            --key-pass env:KEY_PASSWORD --out "$apkdir/Tsuki-release.apk" "$apkdir/app-production-release-unsigned.apk"
+          "$signer" verify "$apkdir/Tsuki-release.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tsuki-Android
+          path: |
+            gui/android/app/build/outputs/apk/*/debug/*.apk
+            gui/android/app/build/outputs/apk/production/release/Tsuki-release.apk
+          if-no-files-found: error

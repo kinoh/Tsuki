@@ -1,0 +1,26 @@
+{
+  "host": "127.0.0.1",
+  "seedDir": "seed",
+  "dataDir": null,
+  "port": 4310,
+  "mode": "active",
+  "tickIntervalSeconds": 10,
+  "idleIntentionReviewSeconds": 1800,
+  "outputCharsPerSecond": 12,
+  "decisionModel": "gpt-6-luna",
+  "responseModel": { "model": "gpt-6.1-terra", "reasoningEffort": "none" },
+  "initialBeliefs": [
+    "ユーザーが話しかけてきたら、応答するのが適切である",
+    "自分の発話中にユーザーが発言したら、内容を見て、今の発話を続けるか、やめて別の発話に切り替えるかを決める",
+    "ユーザーの発言が相槌だけなら、今の発話を続けてよい",
+    "ユーザーが話題を変えたり、制止したり、今の発話が的外れだと分かる発言をしたら、今の発話をやめて切り替える",
+    "沈黙が長く続いたら自分から話しかけてもよいが、返事が無いまま短い間隔で繰り返し話しかけるのは迷惑である"
+  ],
+  "defaultDesireDynamics": {
+    "baseline": 0.5,
+    "returnSeconds": 3600,
+    "tickThreshold": 0.65,
+    "satisfyAmount": 0.4,
+    "induceAmount": 0.3
+  }
+}

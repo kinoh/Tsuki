@@ -1,52 +1,24 @@
 name: Test
-
 on:
   push:
-    paths:
-      - "core/**"
-      - "api-specs/**"
-      - ".github/workflows/test.yml"
+    branches-ignore: [main]
   pull_request:
-    paths:
-      - "core/**"
-      - "api-specs/**"
-      - ".github/workflows/test.yml"
+  workflow_call:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: test-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  workbench-contracts:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "24"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Prepare isolated contract validator
-        run: |
-          python -m venv "${{ runner.temp }}/tsuki-contract-checks"
-          "${{ runner.temp }}/tsuki-contract-checks/bin/python" -m pip install --only-binary=:all: -r api-specs/tests/requirements.txt
-      - name: Validate API contracts and component fixtures
-        run: '"${{ runner.temp }}/tsuki-contract-checks/bin/python" api-specs/tests/validate_contracts.py'
-      - name: Test offline Web workbench behavior
-        run: node --test core/tests/web-workbench/debug_ui.test.mjs
-  test:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ./core
-    steps:
-      - uses: actions/checkout@v4
-      - name: Setup Rust
-        run: rustup update stable && rustup default stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            core -> target
-      - name: Run tests
-        run: cargo test
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npx --no-install playwright-core install --with-deps --only-shell chromium
+      - run: npm test

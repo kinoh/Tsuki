@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "beliefs": [],
+  "desires": [
+    {"id": "dialogue", "text": "会話したい", "activatedBy": ["質問された"], "satisfiedBy": ["答えを届けた"], "dynamics": null},
+    {"id": "learn", "text": "知識を広げたい", "activatedBy": ["疑問が生まれた"], "satisfiedBy": ["資料を確認できた"], "dynamics": null}
+  ],
+  "intentions": [
+    {"id": "talk", "means": "speech", "text": "訪問者に話す", "tools": ["emit_message"], "modes": [{"value": "応答する", "when": "質問された"}]},
+    {"id": "read", "means": "research", "text": "資料を確かめる", "tools": ["browse_page"], "modes": [{"value": "資料を読む", "when": "参照先を渡された"}]}
+  ]
+}

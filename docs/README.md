@@ -1,5 +1,7 @@
 # Documentation
 
+The realtime runtime and browser contract are described in the root README and the production runbook. The core, gui, and integrations documents below record the previous runtime.
+
 ## Structure
 
 ```
