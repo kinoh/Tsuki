@@ -1,6 +1,6 @@
 # Tsuki の本番運用
 
-本番の入口は `https://TSUKI_HOST/`。conoha-admin の HTTPS プロキシが Authelia で `kino` のセッションを確認し、`tsuki_default` ネットワークの `tsuki-realtime:4310` に転送する。Tsuki はホストにポートを公開しない。
+本番の入口は `https://TSUKI_HOST/`。conoha-admin の HTTPS プロキシが Authelia で `kino` のセッションを確認し、`tsuki_default` ネットワークの `tsuki:4310` に転送する。Tsuki はホストにポートを公開しない。
 
 ## 初回の配備順
 
@@ -41,6 +41,6 @@ Compose はこのディレクトリを `/run/tsuki/seed` に読み取り専用�
 - GitHub Actions の Deploy が型チェックとテストを通したコミットを SSH 経由で Compose に配備し、コンテナ内の `GET /health` が 204 を返すまで待つ。
 - GitHub Secrets に `OPENAI_API_KEY`、接続用の `SSH_PRIVATE_KEY`、`SERVER_HOST`、`SERVER_USER`、配備記録用の `GRAFANA_HOST`、`GRAFANA_TOKEN` を設定する。
 - 画面で切り替えた「自発行動」は即時に反映され、配備先の `/etc/tsuki/config/config.json` に保存される。通常の再配備でも値を引き継ぐ。
-- Compose の `realtime-data` ボリュームに `/data/state.json` と `/data/logs/` を保存する。初回は非公開の初期データで開始し、次回はこのボリュームから復元する。旧サービスのボリュームは移行対象外。
+- Compose の `data` ボリューム（ホスト上の名前は `tsuki_data`）に `/data/state.json` と `/data/logs/` を保存する。初回は非公開の初期データで開始し、次回はこのボリュームから復元する。旧サービスのボリュームは移行対象外。
 
-- ヘッドレス Chromium はビルド時にイメージへ組み込み、`realtime` の node ユーザーで必要なときだけ起動する。公開 HTTPS の資料を読むため、サーバーには DNS と外向き TCP 443 の接続が必要。調査の URL・結果・失敗の原因は内部イベントの tool 詳細で確認できる。
+- ヘッドレス Chromium はビルド時にイメージへ組み込み、`tsuki` サービスの node ユーザーで必要なときだけ起動する。公開 HTTPS の資料を読むため、サーバーには DNS と外向き TCP 443 の接続が必要。調査の URL・結果・失敗の原因は内部イベントの tool 詳細で確認できる。

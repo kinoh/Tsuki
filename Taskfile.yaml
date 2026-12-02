@@ -10,9 +10,9 @@ tasks:
     requires:
       vars: [DOCKER_HOST, OPENAI_API_KEY]
     cmds:
-      - docker compose build realtime
+      - docker compose build tsuki
       - |
-        docker compose run --rm --no-deps -T realtime node src/server.ts --config /etc/tsuki/config.json --check-seed >/dev/null || {
+        docker compose run --rm --no-deps -T tsuki node src/server.ts --config /etc/tsuki/config.json --check-seed >/dev/null || {
           echo "Startup data check failed. Check the private mount and the startup log under /data/logs." >&2
           exit 1
         }

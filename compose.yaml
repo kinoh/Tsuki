@@ -1,15 +1,12 @@
 name: tsuki
 services:
-  realtime:
+  tsuki:
     build: .
     init: true
     environment:
       OPENAI_API_KEY: ${OPENAI_API_KEY:?required}
-    networks:
-      default:
-        aliases: [tsuki-realtime]
     volumes:
-      - realtime-data:/data
+      - data:/data
       - type: bind
         source: /etc/tsuki/config
         target: /etc/tsuki
@@ -35,4 +32,4 @@ services:
       retries: 3
       start_period: 10s
 volumes:
-  realtime-data:
+  data:
