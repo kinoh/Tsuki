@@ -9,6 +9,7 @@ import { Agent, type AgentEvent } from "./agent.ts";
 import { Clock } from "./clock.ts";
 import { loadConfig, saveMode } from "./config.ts";
 import { loadPersona, loadSeedIntentions, loadSeedState } from "./data.ts";
+import { migrateConversationDesireConditions } from "./desire-migrations.ts";
 import { FileLogger } from "./logger.ts";
 import { OpenAIModels } from "./openai-models.ts";
 import { StateStore } from "./state-store.ts";
@@ -43,6 +44,7 @@ const { persona, data, store, restoredState } = (() => {
     const store = dataDirectory === null ? undefined : new StateStore(dataDirectory, logger);
     const restoredState = store?.load(() => loadSeedIntentions(seedPath));
     const data = restoredState ?? loadSeedState(seedPath, config.defaultDesireDynamics, logger);
+    migrateConversationDesireConditions(data.desires, persona.counterpart, restoredState ? "saved_state" : "seed", logger);
     if (checkSeed) {
       logger.log("startup_check_passed", { source: restoredState ? "saved_state" : "seed" });
       process.exit(0);

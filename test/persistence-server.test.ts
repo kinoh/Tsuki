@@ -147,6 +147,55 @@ test("破損した状態ファイルは起動エラーになり、元ファイ�
   assert.ok(!server.logs.some((log) => log.event === "listening"));
 });
 
+test("旧会話Dを初期化と復元で移行し、事前確認では保存せず会話と水準を保持する", { timeout: 10000 }, async (t) => {
+  const f = await fixture(t);
+  const seedPath = join(f.seed, "state.json");
+  const seed = JSON.parse(await readFile(seedPath, "utf8"));
+  const { counterpart } = JSON.parse(await readFile(join(f.seed, "identity.json"), "utf8"));
+  const oldConditions = {
+    activatedBy: [],
+    satisfiedBy: [
+      { when: `${counterpart}が続きを返す`, amount: 0.1 },
+      { when: `${counterpart}と話したかったことを十分にやり取りできた`, amount: 0.4 },
+    ],
+  };
+  Object.assign(seed.desires[0], oldConditions);
+  const seedContents = JSON.stringify(seed);
+  await writeFile(seedPath, seedContents);
+  const stateDirectory = join(f.directory, "agent");
+  const statePath = join(stateDirectory, "state.json");
+  const first = f.start(stateDirectory);
+  await first.waitLog((log) => log.event === "listening");
+  assert.equal(first.logs.find((log) => log.event === "desire_conditions_migrated")?.source, "seed");
+  await command(f.base, { type: "input", text: "GENERATE_REPLY 移行前の会話" });
+  await first.waitLog((log) => log.event === "evaluation_completed" && log.trace.context.observation?.type === "agent_utterance");
+  await first.stop();
+  const saved: AgentState = JSON.parse(await readFile(statePath, "utf8"));
+  assert.deepEqual(saved.desires[0].activatedBy, [`${counterpart}から話しかけられる`]);
+  const newConditions = { activatedBy: saved.desires[0].activatedBy, satisfiedBy: saved.desires[0].satisfiedBy };
+  assert.ok(saved.history.some((h) => h.type === "intention" && h.output === "こんにちは"));
+  Object.assign(saved.desires[0], oldConditions, { level: 0.6161234 });
+  const previous = JSON.stringify(saved);
+  await writeFile(statePath, previous);
+  const check = f.start(stateDirectory, true);
+  const [code] = await check.exited;
+  assert.equal(code, 0);
+  assert.equal(check.logs.find((log) => log.event === "desire_conditions_migrated")?.source, "saved_state");
+  assert.equal(await readFile(statePath, "utf8"), previous);
+  const second = f.start(stateDirectory);
+  await second.waitLog((log) => log.event === "listening");
+  await second.stop();
+  const migrated: AgentState = JSON.parse(await readFile(statePath, "utf8"));
+  Object.assign(saved.desires[0], newConditions);
+  assert.deepEqual({ ...migrated, savedAt: saved.savedAt }, saved);
+  assert.equal(second.logs.some((log) => log.event === "evaluation_start"), false);
+  const third = f.start(stateDirectory);
+  await third.waitLog((log) => log.event === "listening");
+  await third.stop();
+  assert.equal(third.logs.some((log) => log.event === "desire_conditions_migrated"), false);
+  assert.equal(await readFile(seedPath, "utf8"), seedContents);
+});
+
 test("実行中に状態を書けなくなればログを残して終了し、未保存の入力を評価しない", { timeout: 10000 }, async (t) => {
   const f = await fixture(t);
   const stateDirectory = join(f.directory, "unwritable");
