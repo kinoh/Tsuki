@@ -2,14 +2,14 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: transparent; }
 main { height: 100vh; height: 100dvh; display: grid; grid-template-columns: clamp(110px, 24vw, 175px) minmax(0, 1fr); gap: 8px; padding: 5px; }
-.portrait { -webkit-app-region: drag; app-region: drag; background: url("/gui/tsuki_default.png") center bottom / contain no-repeat; filter: drop-shadow(0 1px 3px #64508870); }
+.portrait { background: url("/gui/tsuki_default.png") center bottom / contain no-repeat; filter: drop-shadow(0 1px 3px #64508870); }
 .portrait::after { content: ""; display: block; height: 100%; background: url("/gui/tsuki_blink.png") center bottom / contain no-repeat; opacity: 0; animation: blink 5s steps(1) infinite; }
 @keyframes blink { 96%, 98% { opacity: 1; } 99% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .portrait::after { animation: none; } }
 section { min-height: 0; display: flex; flex-direction: column; background: #faf7fcf5; border: 1px solid #c8bbd2; border-radius: 12px; overflow: hidden; }
 header, form { display: flex; align-items: center; gap: .65rem; padding: .4rem .75rem; }
-header { -webkit-app-region: drag; app-region: drag; border-bottom: 1px solid #e4dce9; }
-header a { -webkit-app-region: no-drag; app-region: no-drag; color: #684583; }
+header { border-bottom: 1px solid #e4dce9; }
+header a { color: #684583; }
 #connection, header a { font-size: .78rem; }
 .settings { margin-left: auto; }
 #history { flex: 1; min-height: 0; overflow: auto; padding: .4rem .65rem; }

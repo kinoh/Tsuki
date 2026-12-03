@@ -26,7 +26,14 @@ defaults:
 
 jobs:
   desktop:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            bundle: msi
+          - os: ubuntu-22.04
+            bundle: appimage
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: gui/desktop
@@ -46,17 +53,28 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: gui/desktop/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gui/desktop/src-tauri -> target
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: npm ci
-      - run: npm run package -- --platform=linux,win32 --arch=x64
-      - name: Archive applications
-        working-directory: gui/desktop/dist
+      - run: npm run package -- --ci --bundles ${{ matrix.bundle }} -- --locked
+      - name: Upload Windows application
+        if: runner.os == 'Windows'
+        working-directory: gui/desktop/src-tauri/target/release
         run: |
-          tar czf Tsuki-linux-x64.tar.gz Tsuki-linux-x64
-          python3 -m zipfile -c Tsuki-win32-x64.zip Tsuki-win32-x64
-      - name: Upload desktop applications
-        working-directory: gui/desktop/dist
-        run: |
+          python -m zipfile -c Tsuki-win32-x64.zip tsuki-gui.exe
           scp -B -i ~/.ssh/id_rsa Tsuki-win32-x64.zip "$SERVER_USER@$SERVER_HOST:/var/tsuki/upload/$BUILD_SHA.zip"
+          scp -B -i ~/.ssh/id_rsa bundle/msi/*.msi "$SERVER_USER@$SERVER_HOST:/var/tsuki/upload/$BUILD_SHA.msi"
+      - name: Upload Linux application
+        if: runner.os == 'Linux'
+        working-directory: gui/desktop/src-tauri/target/release/bundle/appimage
+        run: |
+          tar czf Tsuki-linux-x64.tar.gz *.AppImage
           scp -B -i ~/.ssh/id_rsa Tsuki-linux-x64.tar.gz "$SERVER_USER@$SERVER_HOST:/var/tsuki/upload/$BUILD_SHA.tar.gz"
 
   android:

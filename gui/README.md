@@ -2,7 +2,7 @@
 
 ## デスクトップ
 
-ルートで `task dev` を起動し、別のターミナルで以下を実行する。
+Rust の stable ツールチェーンと [Tauri 2 の OS 別ビルド環境](https://v2.tauri.app/start/prerequisites/)を用意する。ルートで `task dev` を起動し、別のターミナルで以下を実行する。
 
 ```sh
 cd gui/desktop
@@ -10,7 +10,7 @@ npm ci
 npm run dev
 ```
 
-配布用のビルドは `npm run package -- --platform=linux,win32 --arch=x64`。配布版をローカルサーバーにつなぐ場合は、実行ファイルに `--local-port=4310` を渡す。
+Windows では `npm run package -- --bundles msi`、Linux では `npm run package -- --bundles appimage` で配布用にビルドする。成果物は `src-tauri/target/release/bundle/` に生成される。配布版をローカルサーバーにつなぐ場合は、実行ファイルに `--local-port=4310` を渡す。
 
 ## Android
 

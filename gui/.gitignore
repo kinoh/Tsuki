@@ -3,3 +3,4 @@ android/.gradle/
 android/**/build/
 android/local.properties
 !android/app/src/local/
+/desktop/src-tauri/gen/
