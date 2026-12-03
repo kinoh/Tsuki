@@ -1,25 +1,43 @@
-# Tsuki
+## Tsuki: Kawaii chat agent
 
-つきは会話と自発発話を行うエージェント。
+### Features
 
-## 起動
+- **Conversation**: Chat and spontaneous speech driven by beliefs, desires, and intentions
+- **Web Research**: Read public web pages during conversations
+- **GUI Client**: Browser, Electron desktop, and Android apps
 
-Node.js 24 以上を用意し、ローカルの `.env` に `OPENAI_API_KEY` を置く。
+### Quick Start
 
-```sh
+Requires Node.js 24+ and `OPENAI_API_KEY` in a local `.env` file.
+
+```bash
+# Install dependencies
 npm ci
 npx --no-install playwright-core install --with-deps --only-shell chromium
 cp -n config.example.json config.json
 ```
 
-`config.json` の `seedDir` に自分の初期データのディレクトリを指定する。架空データで試す場合は `test/fixtures/seed` を使う。状態を保存して使う場合は `dataDir` に保存先を指定する。
+Set `seedDir` in `config.json` to your initial data directory, or `test/fixtures/seed` to try the app with fictional data. Set `dataDir` to a directory to persist state.
 
-```sh
+```bash
+# Start the backend (http://127.0.0.1:4310/)
 task dev
+
+# Start the desktop client (optional, separate terminal)
+cd gui/desktop
+npm ci
+npm run dev
 ```
 
-ブラウザで <http://127.0.0.1:4310/> を開く。会話画面は <http://127.0.0.1:4310/gui>。
+### Architecture
 
-- [デスクトップ・Android の起動とビルド](gui/README.md)
-- [本番運用手順](docs/infra/runbook/production-runbook.md)
-- [ドキュメントの方針](docs/README.md)
+- **Backend** (`src/`): TypeScript agent runtime and HTTP/WebSocket server
+- **GUI Client** (`public/gui/`, `gui/`): Browser UI, Electron desktop, and native Android app
+- **Deployment**: Docker Compose behind conoha-admin authentication
+
+### Documentation
+
+- **[AGENTS.md](AGENTS.md)**: Development guidelines
+- **[docs/README.md](docs/README.md)**: Documentation strategy and historical design documents
+- **[gui/README.md](gui/README.md)**: Desktop and Android setup
+- **[Production runbook](docs/infra/runbook/production-runbook.md)**: Production setup and deployment
