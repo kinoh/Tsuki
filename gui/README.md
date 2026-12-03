@@ -29,4 +29,6 @@ adb shell am start -n pro.kinon.tsuki_gui.local.debug/pro.kinon.tsuki_gui.MainAc
 
 サーバーのポートを変えた場合は `adb reverse` の右側にそのポートを指定する。本番接続用の APK は `:app:assembleProductionDebug` でビルドし、`app/build/outputs/apk/production/debug/` からインストールする。未ログインで `/gui` が 401 を返すと、アプリ自身が conoha-admin の認証画面を開き、ログイン後に会話へ戻る。デバッグ署名のビルドは旧アプリと別のアプリ ID を使う。
 
-GitHub Actions の「Build conversation apps」を手動実行すると、Windows・Linux x64 のアーカイブと、本番接続用・ローカル接続用のデバッグ APK を取得できる。リリース署名が必要なときは `sign_android` を選ぶ。既存の GitHub Secrets（`ANDROID_KEY_BASE64`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）で本番 APK に署名する。
+GitHub Actions の「Build conversation apps」は、`main` の `gui/**` またはワークフロー自体の更新で自動実行される。手動実行もできる。Windows・Linux x64 のアーカイブと署名済みの本番 APK をビルドし、既存の GitHub Secrets（`SSH_PRIVATE_KEY`、`SERVER_HOST`、`SERVER_USER`）で自前サーバーの `/var/tsuki/upload/` へ `scp` で転送する。ファイル名は `<コミットSHA>.zip`（Windows）、`<コミットSHA>.tar.gz`（Linux）、`<コミットSHA>.apk`（Android）。GitHub Actions の Artifacts は使わない。
+
+Android のリリース署名には既存の GitHub Secrets（`ANDROID_KEY_BASE64`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）を使う。SSH 接続・署名に必要な Secret が未設定ならジョブは失敗する。

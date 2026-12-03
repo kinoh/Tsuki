@@ -1,14 +1,28 @@
 name: Build conversation apps
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'gui/**'
+      - '.github/workflows/gui.yml'
   workflow_dispatch:
-    inputs:
-      sign_android:
-        description: Sign the production release APK with the Android release key
-        type: boolean
-        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
+
+env:
+  SERVER_HOST: ${{ secrets.SERVER_HOST }}
+  SERVER_USER: ${{ secrets.SERVER_USER }}
+  BUILD_SHA: ${{ github.sha }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   desktop:
@@ -18,6 +32,15 @@ jobs:
         working-directory: gui/desktop
     steps:
       - uses: actions/checkout@v4
+      - name: Install SSH key
+        env:
+          PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          : "${SERVER_HOST:?SERVER_HOST is required}" "${SERVER_USER:?SERVER_USER is required}" "${PRIVATE_KEY:?SSH_PRIVATE_KEY is required}"
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s' "$PRIVATE_KEY" > ~/.ssh/id_rsa
+          ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -30,18 +53,25 @@ jobs:
         run: |
           tar czf Tsuki-linux-x64.tar.gz Tsuki-linux-x64
           python3 -m zipfile -c Tsuki-win32-x64.zip Tsuki-win32-x64
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Tsuki-desktop
-          path: |
-            gui/desktop/dist/*.zip
-            gui/desktop/dist/*.tar.gz
-          if-no-files-found: error
+      - name: Upload desktop applications
+        working-directory: gui/desktop/dist
+        run: |
+          scp -B -i ~/.ssh/id_rsa Tsuki-win32-x64.zip "$SERVER_USER@$SERVER_HOST:/var/tsuki/upload/$BUILD_SHA.zip"
+          scp -B -i ~/.ssh/id_rsa Tsuki-linux-x64.tar.gz "$SERVER_USER@$SERVER_HOST:/var/tsuki/upload/$BUILD_SHA.tar.gz"
 
   android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install SSH key
+        env:
+          PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          : "${SERVER_HOST:?SERVER_HOST is required}" "${SERVER_USER:?SERVER_USER is required}" "${PRIVATE_KEY:?SSH_PRIVATE_KEY is required}"
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s' "$PRIVATE_KEY" > ~/.ssh/id_rsa
+          ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -50,16 +80,14 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
       - uses: gradle/actions/setup-gradle@v4
-      - working-directory: gui/android
-        run: ./gradlew :app:assembleProductionDebug :app:assembleLocalDebug
       - name: Build and sign production release
-        if: inputs.sign_android
         working-directory: gui/android
         env:
           SIGNING_KEY: ${{ secrets.ANDROID_KEY_BASE64 }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          : "${SIGNING_KEY:?ANDROID_KEY_BASE64 is required}" "${KEY_ALIAS:?ANDROID_KEY_ALIAS is required}" "${KEY_PASSWORD:?ANDROID_KEY_PASSWORD is required}"
           ./gradlew :app:assembleProductionRelease
           umask 077
           keyfile="$RUNNER_TEMP/tsuki-release.jks"
@@ -70,10 +98,6 @@ jobs:
           "$signer" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEY_PASSWORD \
             --key-pass env:KEY_PASSWORD --out "$apkdir/Tsuki-release.apk" "$apkdir/app-production-release-unsigned.apk"
           "$signer" verify "$apkdir/Tsuki-release.apk"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Tsuki-Android
-          path: |
-            gui/android/app/build/outputs/apk/*/debug/*.apk
-            gui/android/app/build/outputs/apk/production/release/Tsuki-release.apk
-          if-no-files-found: error
+      - name: Upload production APK
+        run: |
+          scp -B -i ~/.ssh/id_rsa gui/android/app/build/outputs/apk/production/release/Tsuki-release.apk "$SERVER_USER@$SERVER_HOST:/var/tsuki/upload/$BUILD_SHA.apk"
