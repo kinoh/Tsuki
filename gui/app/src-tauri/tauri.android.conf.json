@@ -1,0 +1,6 @@
+{
+  "app": {
+    "windows": [{ "label": "main", "title": "Tsuki", "create": false }]
+  },
+  "bundle": { "android": { "versionCode": 2000 } }
+}

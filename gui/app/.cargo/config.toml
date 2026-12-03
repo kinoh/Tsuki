@@ -1,0 +1,7 @@
+# Wrap the client supplied by Wry so its navigation policy, IPC and scripts stay active.
+[env]
+WRY_RUSTWEBVIEW_CLASS_EXTENSION = """
+override fun setWebViewClient(client: android.webkit.WebViewClient) {
+    super.setWebViewClient((context as MainActivity).chatClient(client))
+}
+"""

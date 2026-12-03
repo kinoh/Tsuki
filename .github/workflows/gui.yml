@@ -36,7 +36,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: gui/desktop
+        working-directory: gui/app
     steps:
       - uses: actions/checkout@v4
       - name: Install SSH key
@@ -52,10 +52,10 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: gui/desktop/package-lock.json
+          cache-dependency-path: gui/app/package-lock.json
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: gui/desktop/src-tauri -> target
+          workspaces: gui/app/src-tauri -> target
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -65,14 +65,14 @@ jobs:
       - run: npm run package -- --ci --bundles ${{ matrix.bundle }} -- --locked
       - name: Upload Windows application
         if: runner.os == 'Windows'
-        working-directory: gui/desktop/src-tauri/target/release
+        working-directory: gui/app/src-tauri/target/release
         run: |
           python -m zipfile -c Tsuki-win32-x64.zip tsuki-gui.exe
           scp -B -i ~/.ssh/id_rsa Tsuki-win32-x64.zip "$SERVER_USER@$SERVER_HOST:/var/tsuki/upload/$BUILD_SHA.zip"
           scp -B -i ~/.ssh/id_rsa bundle/msi/*.msi "$SERVER_USER@$SERVER_HOST:/var/tsuki/upload/$BUILD_SHA.msi"
       - name: Upload Linux application
         if: runner.os == 'Linux'
-        working-directory: gui/desktop/src-tauri/target/release/bundle/appimage
+        working-directory: gui/app/src-tauri/target/release/bundle/appimage
         run: |
           tar czf Tsuki-linux-x64.tar.gz *.AppImage
           scp -B -i ~/.ssh/id_rsa Tsuki-linux-x64.tar.gz "$SERVER_USER@$SERVER_HOST:/var/tsuki/upload/$BUILD_SHA.tar.gz"
@@ -96,26 +96,38 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;29.0.13113456'
       - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: gui/app/package-lock.json
+      - run: rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gui/app/src-tauri -> target
+      - run: npm ci
+        working-directory: gui/app
       - name: Build and sign production release
-        working-directory: gui/android
+        working-directory: gui/app
         env:
           SIGNING_KEY: ${{ secrets.ANDROID_KEY_BASE64 }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           : "${SIGNING_KEY:?ANDROID_KEY_BASE64 is required}" "${KEY_ALIAS:?ANDROID_KEY_ALIAS is required}" "${KEY_PASSWORD:?ANDROID_KEY_PASSWORD is required}"
-          ./gradlew :app:assembleProductionRelease
+          export NDK_HOME="$ANDROID_HOME/ndk/29.0.13113456"
+          npm run tauri -- android build --ci --apk true --aab false
           umask 077
           keyfile="$RUNNER_TEMP/tsuki-release.jks"
           trap 'rm -f "$keyfile"' EXIT
           printf '%s' "$SIGNING_KEY" | base64 -d > "$keyfile"
           signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-          apkdir=app/build/outputs/apk/production/release
+          apkdir=src-tauri/gen/android/app/build/outputs/apk/universal/release
           "$signer" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEY_PASSWORD \
-            --key-pass env:KEY_PASSWORD --out "$apkdir/Tsuki-release.apk" "$apkdir/app-production-release-unsigned.apk"
+            --key-pass env:KEY_PASSWORD --out "$apkdir/Tsuki-release.apk" "$apkdir/app-universal-release-unsigned.apk"
           "$signer" verify "$apkdir/Tsuki-release.apk"
       - name: Upload production APK
         run: |
-          scp -B -i ~/.ssh/id_rsa gui/android/app/build/outputs/apk/production/release/Tsuki-release.apk "$SERVER_USER@$SERVER_HOST:/var/tsuki/upload/$BUILD_SHA.apk"
+          scp -B -i ~/.ssh/id_rsa gui/app/src-tauri/gen/android/app/build/outputs/apk/universal/release/Tsuki-release.apk "$SERVER_USER@$SERVER_HOST:/var/tsuki/upload/$BUILD_SHA.apk"

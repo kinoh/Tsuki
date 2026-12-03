@@ -4,7 +4,7 @@
 
 - **Conversation**: Chat and spontaneous speech driven by beliefs, desires, and intentions
 - **Web Research**: Read public web pages during conversations
-- **GUI Client**: Browser, Tauri desktop, and Android apps
+- **GUI Client**: Browser and Tauri apps for desktop and Android
 
 ### Quick Start
 
@@ -24,7 +24,7 @@ Set `seedDir` in `config.json` to your initial data directory, or `test/fixtures
 task dev
 
 # Start the desktop client (requires Rust and Tauri system dependencies, see gui/README.md)
-cd gui/desktop
+cd gui/app
 npm ci
 npm run dev
 ```
@@ -32,7 +32,7 @@ npm run dev
 ### Architecture
 
 - **Backend** (`src/`): TypeScript agent runtime and HTTP/WebSocket server
-- **GUI Client** (`public/gui/`, `gui/`): Browser UI, Tauri desktop, and native Android app
+- **GUI Client** (`public/gui/`, `gui/`): Browser UI, Tauri desktop and Android apps
 - **Deployment**: Docker Compose behind conoha-admin authentication
 
 ### Documentation
