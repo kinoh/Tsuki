@@ -58,11 +58,27 @@ rust {
     rootDirRel = "../../../"
 }
 
+// 通知（FCM）の設定は Firebase のプロジェクトごとの非公開ファイル。配布版では必須で、無ければビルドを止める。
+// 手元の debug ビルドは無くても作れ、そのときアプリは通知を登録しない理由をログに残す。
+val firebaseConfig = file("google-services.json")
+if (firebaseConfig.exists()) {
+    apply(plugin = "com.google.gms.google-services")
+} else {
+    logger.warn("google-services.json is missing: push notifications are disabled in this build")
+    gradle.taskGraph.whenReady {
+        if (allTasks.any { it.project == project && it.name.contains("Release") }) {
+            throw GradleException("google-services.json is required for release builds to receive push notifications")
+        }
+    }
+}
+
 dependencies {
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

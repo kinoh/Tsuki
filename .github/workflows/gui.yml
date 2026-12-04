@@ -109,6 +109,13 @@ jobs:
           workspaces: gui/app/src-tauri -> target
       - run: npm ci
         working-directory: gui/app
+      - name: Install Firebase configuration for push notifications
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.FCM_GOOGLE_SERVICES_JSON }}
+        run: |
+          : "${GOOGLE_SERVICES_JSON:?FCM_GOOGLE_SERVICES_JSON is required}"
+          umask 077
+          printf '%s' "$GOOGLE_SERVICES_JSON" > gui/app/src-tauri/gen/android/app/google-services.json
       - name: Build and sign production release
         working-directory: gui/app
         env:
