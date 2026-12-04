@@ -16,4 +16,51 @@ tasks:
           echo "Startup data check failed. Check the private mount and the startup log under /data/logs." >&2
           exit 1
         }
+      - task: backup:snapshot
       - docker compose up --no-build --detach --remove-orphans --wait --wait-timeout 120
+  backup:snapshot:
+    desc: Save the data volume on the Docker host, keeping the newest 10 snapshots
+    cmds:
+      - docker compose --profile tools run --rm --no-deps -T backup sh -c "$(cat scripts/backup.sh)" backup archive snapshot
+  backup:
+    desc: Download a fresh archive of the data volume with its manifest to BACKUP_DIR (default ./backup)
+    vars:
+      BACKUP_DIR: '{{.BACKUP_DIR | default "./backup"}}'
+      NAME:
+        sh: echo "tsuki-data-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+    cmds:
+      - mkdir -p "{{.BACKUP_DIR}}"
+      - docker compose --profile tools run --rm --no-deps -T backup sh -c "$(cat scripts/backup.sh)" backup archive stdout > "{{.BACKUP_DIR}}/{{.NAME}}.partial"
+      - tar -xzOf "{{.BACKUP_DIR}}/{{.NAME}}.partial" ./MANIFEST.sha256 > /dev/null
+      - mv "{{.BACKUP_DIR}}/{{.NAME}}.partial" "{{.BACKUP_DIR}}/{{.NAME}}"
+      - echo "saved {{.BACKUP_DIR}}/{{.NAME}}"
+  backup:list:
+    desc: List the snapshots kept on the Docker host
+    cmds:
+      - docker compose --profile tools run --rm --no-deps -T backup ls -l /backups
+  backup:fetch:
+    desc: Download a snapshot kept on the Docker host (NAME=tsuki-data-....tar.gz) to BACKUP_DIR
+    requires:
+      vars: [NAME]
+    vars:
+      BACKUP_DIR: '{{.BACKUP_DIR | default "./backup"}}'
+    cmds:
+      - mkdir -p "{{.BACKUP_DIR}}"
+      - docker compose --profile tools run --rm --no-deps -T backup cat "/backups/{{base .NAME}}" > "{{.BACKUP_DIR}}/{{base .NAME}}.partial"
+      - mv "{{.BACKUP_DIR}}/{{base .NAME}}.partial" "{{.BACKUP_DIR}}/{{base .NAME}}"
+  restore:
+    desc: Verify an archive (FILE=path), check that Tsuki starts from it, then replace the data volume
+    requires:
+      vars: [FILE]
+    preconditions:
+      - sh: test -f "{{.FILE}}"
+        msg: "archive not found: {{.FILE}}"
+    cmds:
+      - echo "Saving the current data before restoring"
+      - task: backup:snapshot
+      - docker compose --profile tools run --rm --no-deps -T backup sh -c "$(cat scripts/backup.sh)" backup check < "{{.FILE}}"
+      - docker compose --profile tools run --rm --no-deps -T restore-check node src/server.ts --config /etc/tsuki/config.json --data-dir /restore --check-seed > /dev/null
+      - docker compose stop tsuki
+      - docker compose --profile tools run --rm --no-deps -T backup sh -c "$(cat scripts/backup.sh)" backup apply
+      - docker compose up --no-build --detach --wait --wait-timeout 120 tsuki
+      - docker compose --profile tools run --rm --no-deps -T backup sh -c "$(cat scripts/backup.sh)" backup clear
