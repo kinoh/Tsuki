@@ -287,7 +287,8 @@ test("会話画面は小窓と携帯で同じ発話を受け取り、送信失�
     await desktop.routeWebSocket("**/ws", route => {
       const serverSide = route.connectToServer();
       route.onMessage(message => {
-        if (dropNext) {
+        // 送信した発言だけを、届く前に接続ごと落とす。
+        if (dropNext && JSON.parse(String(message)).type === "input") {
           dropNext = false;
           route.close({ code: 1000 });
           serverSide.close();

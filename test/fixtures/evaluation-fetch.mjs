@@ -14,7 +14,7 @@ globalThis.fetch = async (url, init) => {
   const request = JSON.parse(init.body);
   if (String(url) === "https://api.openai.com/v1/responses" && request.text?.format?.name === "image_descriptions") {
     const images = request.input[0].content.filter((part) => part.type === "input_image");
-    if (!images.every((part) => part.image_url.startsWith("data:image/png;base64,"))) return new Response("bad image", { status: 400 });
+    if (!images.length || !images.every((part) => /^data:image\/(png|jpeg);base64,/.test(part.image_url))) return new Response("bad image", { status: 400 });
     return Response.json({ status: "completed", usage: { total_tokens: 7 }, output: [
       { type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify({ descriptions: images.map((_, i) => `机の上の小さな鉢植え${i + 1}`) }) }] },
     ] });

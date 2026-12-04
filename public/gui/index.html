@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Tsuki</title>
 <link rel="stylesheet" href="/gui/chat.css">
+<script defer src="/gui/client-log.js"></script>
 <script defer src="/gui/realtime.js"></script>
 <script defer src="/gui/chat.js"></script>
 </head>
@@ -13,10 +14,30 @@
   <div class="portrait" data-tauri-drag-region role="img" aria-label="ツキ"></div>
   <section aria-label="会話">
     <header data-tauri-drag-region><strong data-tauri-drag-region>ツキ</strong><span id="connection" data-tauri-drag-region role="status">接続中…</span>
-      <a id="reconnect" hidden href="/gui">再接続</a><a href="/" class="settings">設定・状態</a></header>
-    <div id="history" aria-label="会話履歴"></div>
+      <a id="reconnect" hidden href="/gui">再接続</a>
+      <label class="toggle"><input id="show-internal" type="checkbox"> 内部</label>
+      <button id="open-logs" type="button" class="link" aria-expanded="false" aria-controls="logs">ログ</button>
+      <a href="/" class="settings">設定・状態</a></header>
+    <section id="logs" hidden aria-label="端末ログ">
+      <div class="log-controls">
+        <input id="log-filter" type="search" aria-label="ログを検索" placeholder="検索（正規表現）">
+        <select id="log-level" aria-label="ログの重要度">
+          <option value="">すべて</option><option value="info">info 以上</option><option value="warn">warn 以上</option><option value="error">error</option>
+        </select>
+        <button id="copy-logs" type="button">コピー</button>
+        <button id="clear-logs" type="button">消去</button>
+      </div>
+      <p id="log-status" role="status"></p>
+      <ol id="log-list" aria-label="ログ一覧"></ol>
+    </section>
+    <div id="history" aria-label="会話履歴">
+      <button id="older" type="button" class="link" hidden>さらに前を読む</button>
+      <div id="rows"></div>
+    </div>
     <p id="error" role="alert" hidden></p>
+    <div id="attachments" aria-label="添付する画像" hidden></div>
     <form>
+      <label class="attach" title="画像を添付"><input id="images" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple aria-label="画像を添付">画像</label>
       <textarea id="draft" aria-label="メッセージ" placeholder="メッセージ" rows="1"></textarea>
       <button type="submit" disabled>送信</button>
     </form>

@@ -41,6 +41,8 @@ function page(fetch?: typeof globalThis.fetch, command?: (type: string, fields: 
   }
   runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)![1], {
     document: {
+      visibilityState: "visible",
+      addEventListener() {},
       getElementById: node,
       createElement: (tag: string) => new Element(tag),
       createTextNode: (text: string) => text,

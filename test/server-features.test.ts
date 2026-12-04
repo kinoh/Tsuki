@@ -125,3 +125,50 @@ test("契約に合わないコマンドは理由を返して拒否し、接続�
   await watcher.close();
   assert.deepEqual(watcher.violations, []);
 });
+
+test("会話画面で画像を添付して送り、内部の記録を会話に並べ、端末ログを検索でき、前の会話を読める", { timeout: 20000 }, async (t) => {
+  const f = await fixture(t);
+  const server = f.start("agent");
+  await server.waitLog((log) => log.event === "listening");
+  for (let i = 0; i < 55; i++) assert.equal((await command(f.base, { type: "input", text: `古い話題${i}` })).ok, true);
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 700, height: 400 } });
+  await page.goto(f.base + "/gui", { waitUntil: "domcontentloaded" });
+  await page.locator("#connection:empty").waitFor({ state: "attached" });
+  await server.waitLog((log) => log.event === "presence_changed" && log.visible === true);
+
+  // 直近より前の会話は、明示的に読みにいく。
+  assert.equal(await page.getByText("古い話題0", { exact: true }).count(), 0);
+  await page.getByRole("button", { name: "さらに前を読む" }).click();
+  await page.getByText("古い話題0", { exact: true }).waitFor();
+
+  const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  await page.getByLabel("画像を添付").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: pixel });
+  await page.getByRole("img", { name: "添付する画像 1" }).waitFor();
+  await page.getByRole("textbox", { name: "メッセージ" }).fill("GENERATE_REPLY これ見て");
+  await page.getByRole("button", { name: "送信" }).click();
+  await page.getByRole("img", { name: "見せた画像" }).waitFor();
+  assert.equal(await page.getByRole("img", { name: "添付する画像 1" }).count(), 0);
+  await page.getByText("こんにちは", { exact: true }).waitFor();
+  const stored = await server.waitLog((log) => log.event === "image_stored");
+  assert.equal(stored.mimeType, "image/jpeg");
+
+  assert.equal(await page.locator(".message.internal").count(), 0);
+  await page.getByLabel("内部").check();
+  await page.locator(".message.internal").first().waitFor();
+  const evaluation = page.locator(".message.internal", { hasText: "判断" }).last();
+  await evaluation.locator("summary").click();
+  await evaluation.locator("pre", { hasText: '"kind": "evaluation"' }).waitFor();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator(".message.internal").first().waitFor();
+
+  await page.getByRole("button", { name: "ログ" }).click();
+  const list = page.getByRole("list", { name: "ログ一覧" });
+  await list.getByText(/INFO ws connected/).first().waitFor();
+  await page.getByRole("searchbox", { name: "ログを検索" }).fill("image prepared");
+  assert.equal(await list.locator("li").count(), 1);
+  await page.getByRole("searchbox", { name: "ログを検索" }).fill("(");
+  await page.getByText("正規表現として読めないため、文字列として検索している").waitFor();
+});

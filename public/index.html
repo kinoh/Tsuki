@@ -45,6 +45,7 @@
   .key.threshold { background: var(--warn); }
   .key.baseline { background: var(--dim); }
   .pass-text { color: var(--accent); }
+  .thumb { max-width: 160px; max-height: 160px; border-radius: 6px; margin-top: 4px; display: block; }
   .chat-nav { font-size: 11px; color: var(--dim); padding: 4px 16px; border-bottom: 1px solid var(--line); }
   #clock { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
   #clock-now { font: 16px ui-monospace, monospace; margin-right: 4px; }
@@ -82,7 +83,7 @@
     <h2>内部イベント（開始が新しい順）</h2>
     <label class="event-filter"><input id="show-waiting" type="checkbox" checked>待機を表示</label>
     <ul id="internal-events"></ul>
-    <h2>B（信念）</h2><ul id="beliefs"></ul>
+    <h2>B（信念・作業記憶）</h2><div class="meta" id="memory"></div><ul id="beliefs"></ul>
   </div>
 </section>
 <script src="/gui/realtime.js"></script>
@@ -132,6 +133,12 @@ function renderChat() {
     if (h.type === "user_input") {
       const m = el("div", "msg user");
       m.append(el("div", "meta", time(h.at)), el("div", "", h.text));
+      for (const id of h.images ?? []) {
+        const image = el("img", "thumb");
+        image.src = `/media/${id}`;
+        image.alt = "見せた画像";
+        m.append(image);
+      }
       return m;
     }
     const m = el("div", `msg ${h.status}`);
@@ -191,6 +198,10 @@ function renderState() {
     li.append(el("span", "id", d.id), document.createTextNode(d.text), bar, meta, state);
     return li;
   }));
+  const memory = snapshot.memory;
+  $("memory").textContent = memory
+    ? `作業記憶 ${memory.usedChars} / ${memory.workingMemoryChars} 文字　長期記憶 ${memory.archivedBeliefs} 件（recall で思い出せる）`
+    : "";
   renderList("beliefs", snapshot.beliefs.toReversed());
 }
 
@@ -395,8 +406,15 @@ spontaneous.addEventListener("change", async () => {
     renderMode();
   }
 });
+// 画面が見えているかを伝える。見ている画面が無いときだけ通知が届く。
+function reportPresence() {
+  command("presence", { visible: document.visibilityState === "visible" }).catch((error) => {
+    $("status").textContent = `表示状態を送れなかった（${error.message}）`;
+  });
+}
+document.addEventListener("visibilitychange", reportPresence);
 const command = connectRealtime({
-  onOpen() { $("status").textContent = "接続済み"; },
+  onOpen() { $("status").textContent = "接続済み"; reportPresence(); },
   onDisconnect() {
     serverMode = null;
     renderMode();
