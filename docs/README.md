@@ -1,6 +1,6 @@
 # Documentation
 
-The core, gui, and integrations documents below record the previous runtime.
+The core, gui, and integrations documents below record the previous runtime, except [core/spec/realtime-runtime.md](core/spec/realtime-runtime.md), which describes the current TypeScript runtime. The current API contracts live in [`api-specs/`](../api-specs/).
 
 ## Structure
 

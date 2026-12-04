@@ -4,6 +4,9 @@
 
 - **Conversation**: Chat and spontaneous speech driven by beliefs, desires, and intentions
 - **Web Research**: Read public web pages during conversations
+- **Memory**: Keep recent beliefs in working memory and recall older ones by searching for them
+- **Images**: Look at images shown in the conversation
+- **Notifications**: Notify the Android app of speech while no screen is watching
 - **GUI Client**: Browser and Tauri apps for desktop and Android
 
 ### Quick Start
@@ -39,5 +42,7 @@ npm run dev
 
 - **[AGENTS.md](AGENTS.md)**: Development guidelines
 - **[docs/README.md](docs/README.md)**: Documentation strategy and historical design documents
+- **[Runtime memory, storage and I/O](docs/core/spec/realtime-runtime.md)**: Working memory, recall, persistence layout, images and notifications
+- **[api-specs/](api-specs/)**: AsyncAPI and OpenAPI contracts with the JSON Schemas the server validates against
 - **[gui/README.md](gui/README.md)**: Desktop and Android setup
 - **[Production runbook](docs/infra/runbook/production-runbook.md)**: Production setup and deployment
