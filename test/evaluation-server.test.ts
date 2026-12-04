@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
+import { contractViolation } from "../src/contract.ts";
 
 test("HTTP から判断・評価・失敗の全文を取得し、再接続でも履歴を参照できる（外部 API なし）", { timeout: 10000 }, async (t) => {
   const root = join(import.meta.dirname, "..");
@@ -15,7 +16,7 @@ test("HTTP から判断・評価・失敗の全文を取得し、再接続でも
   await mkdir(parent, { recursive: true });
   const dir = await mkdtemp(join(parent, "evaluation-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  for (const path of ["src", "public", "package.json"]) await cp(join(root, path), join(dir, path), { recursive: true });
+  for (const path of ["src", "public", "api-specs", "package.json"]) await cp(join(root, path), join(dir, path), { recursive: true });
   await symlink(join(root, "node_modules"), join(dir, "node_modules"), "dir");
   const portServer = createServer();
   portServer.listen(0, "127.0.0.1");
@@ -53,7 +54,10 @@ test("HTTP から判断・評価・失敗の全文を取得し、再接続でも
   const { events: stream } = await connect(base);
   t.after(() => stream.return(undefined));
   async function next(type: string) {
-    for (let value = await stream.next(); !value.done; value = await stream.next()) if (value.value.type === type) return value.value;
+    for (let value = await stream.next(); !value.done; value = await stream.next()) {
+      assert.equal(contractViolation("events.schema.json", value.value), null, JSON.stringify(value.value).slice(0, 300));
+      if (value.value.type === type) return value.value;
+    }
     throw new Error(`missing ${type}`);
   }
   const session = await next("internal_session");
@@ -74,6 +78,7 @@ test("HTTP から判断・評価・失敗の全文を取得し、再接続でも
   const detailResponse = await fetch(`${base}/internal-events/${decision.record.id}`);
   assert.equal(detailResponse.headers.get("cache-control"), "no-store");
   const trace = await detailResponse.json();
+  assert.equal(contractViolation("http.schema.json#/$defs/Trace", trace), null);
   assert.equal(trace.status, "completed");
   assert.equal(trace.context.input.text, text);
   assert.ok(JSON.stringify(trace.calls.appraisal.request).includes("入力の末尾"));

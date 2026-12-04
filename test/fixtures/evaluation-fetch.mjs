@@ -1,8 +1,26 @@
 // 子プロセスの通信を全て止め、実際の SDK へ評価と生成の応答だけを返す。
 globalThis.fetch = async (url, init) => {
+  // 通知の送信先。アクセストークンの発行と送信だけを受け、端末の登録が切れた体の宛先は 404 を返す。
+  if (String(url) === "https://oauth2.example.test/token") {
+    if (!String(init.body).includes("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer")) return new Response("bad grant", { status: 400 });
+    return Response.json({ access_token: "push-access-token", expires_in: 3600 });
+  }
+  if (String(url).startsWith("https://fcm.googleapis.com/v1/projects/test-project/messages:send")) {
+    if (init.headers.authorization !== "Bearer push-access-token") return new Response("unauthorized", { status: 401 });
+    const { message } = JSON.parse(init.body);
+    if (message.token === "expired-device") return Response.json({ error: { status: "NOT_FOUND", details: [{ errorCode: "UNREGISTERED" }] } }, { status: 404 });
+    return Response.json({ name: `projects/test-project/messages/${message.notification.body.length}` });
+  }
   const request = JSON.parse(init.body);
+  if (String(url) === "https://api.openai.com/v1/responses" && request.text?.format?.name === "image_descriptions") {
+    const images = request.input[0].content.filter((part) => part.type === "input_image");
+    if (!images.every((part) => part.image_url.startsWith("data:image/png;base64,"))) return new Response("bad image", { status: 400 });
+    return Response.json({ status: "completed", usage: { total_tokens: 7 }, output: [
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify({ descriptions: images.map((_, i) => `机の上の小さな鉢植え${i + 1}`) }) }] },
+    ] });
+  }
   if (String(url) === "https://api.openai.com/v1/responses") {
-    if (request.input.includes("FAIL_GENERATION")) return new Response("生成失敗の本文", { status: 502 });
+    if (JSON.stringify(request.input).includes("FAIL_GENERATION")) return new Response("生成失敗の本文", { status: 502 });
     return Response.json({ status: "completed", usage: { total_tokens: 24 }, extra: "生成応答の末尾", output: [
       { type: "function_call", call_id: "provider-call", name: "emit_message", arguments: JSON.stringify({ text: "こんにちは" }) },
     ] });

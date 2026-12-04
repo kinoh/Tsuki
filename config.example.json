@@ -8,7 +8,10 @@
   "idleIntentionReviewSeconds": 1800,
   "outputCharsPerSecond": 12,
   "decisionModel": "gpt-6-luna",
-  "responseModel": { "model": "gpt-6.1-terra", "reasoningEffort": "none" },
+  "responseModel": {
+    "model": "gpt-6.1-terra",
+    "reasoningEffort": "none"
+  },
   "initialBeliefs": [
     "ユーザーが話しかけてきたら、応答するのが適切である",
     "自分の発話中にユーザーが発言したら、内容を見て、今の発話を続けるか、やめて別の発話に切り替えるかを決める",
@@ -22,5 +25,14 @@
     "tickThreshold": 0.65,
     "satisfyAmount": 0.4,
     "induceAmount": 0.3
-  }
+  },
+  "workingMemoryChars": 24000,
+  "recall": {
+    "maxBeliefs": 20,
+    "maxChars": 6000
+  },
+  "traceLimit": 200,
+  "traceRetentionDays": 14,
+  "logRetentionDays": 30,
+  "pushServiceAccountFile": null
 }

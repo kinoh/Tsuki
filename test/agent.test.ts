@@ -65,6 +65,8 @@ type TestModels = {
   appraise?: Appraise;
 };
 
+export const memoryOptions = { workingMemoryChars: 100000, recallLimits: { maxBeliefs: 20, maxChars: 6000 }, traceLimit: 1000 };
+
 const initialIntentions: Intention[] = [{
   id: "speak", text: "ユーザーに話す", means: "speech", tools: ["emit_message"],
   modes: [{ value: "雑談する", when: "ユーザーが語る・訊く" }],
@@ -75,6 +77,7 @@ function setup(testModels: TestModels, desires: DesireConfig[] = [desire()], int
     appraiseAs(ctx.input.type === "user_message" ? "induced" : "satisfied")(ctx));
   const evaluations: EvaluationContext[] = [];
   const models: Models = {
+    perceive: async (input) => input.images.map((id) => `画像 ${id} の説明`),
     act: async (ctx, signal) => {
       let text = "";
       for await (const delta of testModels.respond(ctx, signal)) text += delta;
@@ -104,6 +107,7 @@ function setup(testModels: TestModels, desires: DesireConfig[] = [desire()], int
     initialDesires: desires,
     initialIntentions: intentionsConfig,
     outputCharsPerSecond,
+    ...memoryOptions,
     emit: (event) => events.push(event),
   });
   const intentions = () =>

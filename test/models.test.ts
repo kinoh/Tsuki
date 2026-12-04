@@ -14,6 +14,7 @@ function context(): ExecutionContext {
     beliefs: [{ id: "ANALYTICS_BELIEF_UUID", text: "ユーザーは紅茶について確かめたいと言った", source: "user",
       recordedAt: "ANALYTICS_TIMESTAMP", keys: ["ANALYTICS_KEYS"], metadata: { executionId: "ANALYTICS_EXECUTION_UUID", intentionId: intention.id } }],
     desires: [{ id: "ANALYTICS_DESIRE_UUID", text: "知識を広げたい", baseline: 0.5, level: 0.6, tickThreshold: 0.45, actionThreshold: 0.45, eligible: true }],
+    memory: { workingMemoryChars: 1000, usedChars: 20, archivedBeliefs: 0 },
     intentions: [intention], activeIntentionId: intention.id,
     execution: { id: "ANALYTICS_EXECUTION_UUID", intentionId: intention.id, call: null },
     history: [{ type: "user_input", at: "ANALYTICS_TIMESTAMP", text: "ANALYTICS_HISTORY_ONLY" }],
@@ -21,7 +22,8 @@ function context(): ExecutionContext {
   };
 }
 const models = () => new OpenAIModels({ apiKey: "test-only", decisionModel: "stub", response: { model: "stub" },
-  persona: { personality: "短く話す", subject: "つき", counterpart: "相手" }, logger: { log() {} } });
+  persona: { personality: "短く話す", subject: "つき", counterpart: "相手" }, logger: { log() {} },
+  loadImage: (id) => ({ mimeType: "image/png", data: Buffer.from(`IMAGE_BYTES_${id}`) }) });
 const toolOutput = (name: string, args: unknown) => ({ type: "function_call", call_id: "ANALYTICS_PROVIDER_CALL", name, arguments: JSON.stringify(args) });
 
 test("実行リクエストは I の発話ツールを許可し、分析メタデータや別の会話コンテキストを渡さない", async (t) => {
@@ -213,4 +215,29 @@ test("HTTP エラー・不正なモデル応答でも元の API 出力を保持�
     assert.equal(captures.at(-1)?.httpStatus, status);
     assert.equal(captures.length, 2);
   }
+});
+
+test("画像を見せた入力への判断と実行には画像そのものを渡し、記録には画像の本文を残さない", async (t) => {
+  const requests: Record<string, any>[] = [];
+  t.mock.method(globalThis, "fetch", async (url: unknown, init: RequestInit) => {
+    requests.push(JSON.parse(init.body as string));
+    if (String(url).endsWith("/responses")) {
+      return Response.json({ id: "r", status: "completed", usage: {}, output: [toolOutput("emit_message", { text: "かわいい" })] });
+    }
+    return Response.json({ model: "stub", usage: {}, answers: [{ name: "desire_0", type: "choice", choice: "none", confidence: 1, probabilities: [{ value: "none", probability: 1 }] }] });
+  });
+  const image = "c".repeat(64);
+  const ctx = context();
+  ctx.trigger = { type: "user_message", text: "見て", images: [image] };
+  const captured: ModelIO[] = [];
+  await models().act(ctx, new AbortController().signal, (io) => captured.push(io));
+  const content = requests[0].input[0].content;
+  assert.equal(content[0].type, "input_text");
+  assert.deepEqual(JSON.parse(content[0].text).input, { type: "user_message", images: 1 });
+  assert.equal(content[1].image_url, `data:image/png;base64,${Buffer.from(`IMAGE_BYTES_${image}`).toString("base64")}`);
+  assert.ok(!JSON.stringify(captured).includes(Buffer.from(`IMAGE_BYTES_${image}`).toString("base64")));
+  assert.match(JSON.stringify(captured), /bytes omitted/);
+  const evaluation: EvaluationContext = { ...context(), observation: { type: "user_message", text: "見て", images: [image] }, observedBeliefs: [], input: ctx.trigger };
+  await models().appraise(evaluation);
+  assert.equal(requests[1].input[1].content[1].type, "input_image");
 });

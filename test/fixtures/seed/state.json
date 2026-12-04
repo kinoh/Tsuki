@@ -7,6 +7,7 @@
   ],
   "intentions": [
     {"id": "talk", "means": "speech", "text": "訪問者に話す", "tools": ["emit_message"], "modes": [{"value": "応答する", "when": "質問された"}]},
-    {"id": "read", "means": "research", "text": "資料を確かめる", "tools": ["browse_page"], "modes": [{"value": "資料を読む", "when": "参照先を渡された"}]}
+    {"id": "read", "means": "research", "text": "資料を確かめる", "tools": ["browse_page"], "modes": [{"value": "資料を読む", "when": "参照先を渡された"}]},
+    {"id": "remember", "means": "recall", "text": "前に話したことを思い出す", "tools": ["recall"], "modes": [{"value": "記憶を探す", "when": "覚えているはずのことが作業記憶に見当たらない"}]}
   ]
 }

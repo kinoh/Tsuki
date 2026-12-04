@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { TOOL_NAMES, type ToolName } from "./tools.ts";
-import type { Belief, DesireConfig, DesireDynamics, Intention, Logger, SatisfactionCondition } from "./agent.ts";
+import { INTENTION_MEANS, type Belief, type DesireConfig, type DesireDynamics, type Intention, type Logger, type SatisfactionCondition } from "./agent.ts";
 
 export type Persona = {
   personality: string;
@@ -95,7 +95,7 @@ function parseIntentions(value: unknown, path: string, ids: Set<string>): Intent
   return list(value, path, "intentions").map((value, i): Intention => {
     const key = `intentions[${i}]`;
     const { item, id, text } = seedRecord(value, path, key, ids);
-    if (item.means !== "speech" && item.means !== "research") invalid(path, `${key}.means`);
+    if (!INTENTION_MEANS.includes(item.means as Intention["means"])) invalid(path, `${key}.means`);
     const tools = strings(item.tools, path, `${key}.tools`);
     if (!tools.length || new Set(tools).size !== tools.length || tools.some((name) => !TOOL_NAMES.includes(name as ToolName))) invalid(path, `${key}.tools`);
     const modes = list(item.modes, path, `${key}.modes`).map((value, j) => {
@@ -103,7 +103,7 @@ function parseIntentions(value: unknown, path: string, ids: Set<string>): Intent
       const entry = object(value, path, at);
       return { value: str(entry.value, path, `${at}.value`), when: str(entry.when, path, `${at}.when`) };
     });
-    return { id, text, means: item.means, tools: tools as ToolName[], modes };
+    return { id, text, means: item.means as Intention["means"], tools: tools as ToolName[], modes };
   });
 }
 

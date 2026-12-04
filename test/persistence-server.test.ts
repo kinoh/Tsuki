@@ -9,80 +9,9 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
+import { fixture } from "./server-fixture.ts";
 import type { AgentState, Snapshot } from "../src/agent.ts";
-
-async function fixture(t: TestContext) {
-  const root = join(import.meta.dirname, "..");
-  const parent = join(homedir(), ".local/state/tsuki/tests");
-  await mkdir(parent, { recursive: true });
-  const directory = await mkdtemp(join(parent, "persistence-server-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  for (const path of ["src", "public", "package.json"]) {
-    await cp(join(root, path), join(directory, path), { recursive: true });
-  }
-  const seed = join(directory, "seed");
-  await cp(join(import.meta.dirname, "fixtures/seed"), seed, { recursive: true });
-  await symlink(join(root, "node_modules"), join(directory, "node_modules"), "dir");
-  const portServer = createServer();
-  portServer.listen(0, "127.0.0.1");
-  await once(portServer, "listening");
-  const address = portServer.address();
-  assert.ok(address && typeof address !== "string");
-  const port = address.port;
-  await new Promise<void>((resolve) => portServer.close(() => resolve()));
-  const config = JSON.parse(await readFile(join(root, "config.example.json"), "utf8"));
-  config.host = "127.0.0.1";
-  config.port = port;
-  config.tickIntervalSeconds = 3600;
-  config.outputCharsPerSecond = 10000;
-  await writeFile(join(directory, "config.json"), JSON.stringify(config));
-  const base = `http://127.0.0.1:${port}`;
-  function start(dataDir: string | null = null, checkSeed = false) {
-    const path = join(directory, "config.json");
-    const settings = JSON.parse(readFileSync(path, "utf8"));
-    writeFileSync(path, JSON.stringify({ ...settings, seedDir: seed, dataDir }));
-    const args = checkSeed ? ["--check-seed"] : [];
-    const child = spawn(process.execPath, ["--import", join(import.meta.dirname, "fixtures/evaluation-fetch.mjs"), "src/server.ts", ...args], {
-      cwd: directory, env: { ...process.env, OPENAI_API_KEY: "test-secret-never-record" }, stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stderr = "";
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    const exited = once(child, "exit");
-    t.after(async () => { child.kill("SIGTERM"); await exited; });
-    const logs: Record<string, any>[] = [];
-    const waiters = new Set<(log: Record<string, any>) => void>();
-    const lines = createInterface({ input: child.stdout });
-    lines.on("line", (line) => {
-      const log = JSON.parse(line);
-      logs.push(log);
-      for (const waiter of [...waiters]) waiter(log);
-    });
-    function waitLog(predicate: (log: Record<string, any>) => boolean): Promise<Record<string, any>> {
-      const previous = logs.find(predicate);
-      if (previous) return Promise.resolve(previous);
-      return new Promise((resolve, reject) => {
-        const fail = (code: number | null) => { waiters.delete(receive); reject(new Error(`server exited ${code}: ${stderr}`)); };
-        const receive = (log: Record<string, any>) => {
-          if (!predicate(log)) return;
-          waiters.delete(receive);
-          child.off("exit", fail);
-          resolve(log);
-        };
-        waiters.add(receive);
-        child.once("exit", fail);
-      });
-    }
-    return { child, exited, logs, waitLog, stop: async (signal: NodeJS.Signals = "SIGTERM") => { child.kill(signal); await exited; } };
-  }
-  async function snapshot(): Promise<Snapshot> {
-    for await (const event of (await connect(base)).events) {
-      if (event.type === "snapshot") return event.snapshot;
-    }
-    throw new Error("connection closed before snapshot");
-  }
-  return { directory, seed, base, start, snapshot };
-}
 
 test("指定先へ更新時に保存し、強制終了後も同じ BDI・会話から再開する。指定なしは従来どおり", { timeout: 10000 }, async (t) => {
   const f = await fixture(t);
@@ -97,7 +26,7 @@ test("指定先へ更新時に保存し、強制終了後も同じ BDI・会話�
   await command(f.base, { type: "input", text: "GENERATE_REPLY 保存する会話" });
   await first.waitLog((log) => log.event === "evaluation_completed" && log.trace.context.observation?.type === "agent_utterance");
   const saved: AgentState = JSON.parse(await readFile(statePath, "utf8"));
-  assert.equal(saved.version, 4);
+  assert.equal(saved.version, 5);
   assert.equal(saved.activeIntentionId, saved.intentions[0].id);
   assert.ok(saved.beliefs.some((b) => b.source === "user" && b.text.includes("保存する会話")));
   assert.ok(saved.history.some((h) => h.type === "intention" && h.status === "completed" && h.output === "こんにちは"));
@@ -201,6 +130,7 @@ test("実行中に状態を書けなくなればログを残して終了し、�
   const stateDirectory = join(f.directory, "unwritable");
   const server = f.start(stateDirectory);
   await server.waitLog((log) => log.event === "listening");
+  await server.waitLog((log) => log.event === "state_saved");
   const statePath = join(stateDirectory, "state.json");
   await rm(statePath);
   await mkdir(statePath);
@@ -264,7 +194,7 @@ test("ローカル画面を認証なしで開け、不正なモードは設定�
   assert.equal((await fetch(f.base + "/health")).status, 204);
   const path = join(f.directory, "config.json");
   const original = await readFile(path, "utf8");
-  assert.equal((await command(f.base, { type: "set_mode", mode: "invalid" })).error, "mode must be active or passive");
+  assert.equal((await command(f.base, { type: "set_mode", mode: "invalid" })).error, "/mode must be equal to one of the allowed values: active, passive");
   assert.equal(await readFile(path, "utf8"), original);
   const current = JSON.parse(original).mode;
   const next = current === "active" ? "passive" : "active";

@@ -1,18 +1,22 @@
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { browsePage } from "./browser.ts";
-import { Agent, type AgentEvent } from "./agent.ts";
+import { Agent, type AgentEvent, type Utterance } from "./agent.ts";
 import { Clock } from "./clock.ts";
 import { loadConfig, saveMode } from "./config.ts";
+import { checkCommand, type Command } from "./contract.ts";
 import { loadPersona, loadSeedIntentions, loadSeedState } from "./data.ts";
 import { migrateConversationDesireConditions } from "./desire-migrations.ts";
 import { FileLogger } from "./logger.ts";
+import { ImageRejectedError, IMAGE_LIMITS, MediaStore } from "./media-store.ts";
 import { OpenAIModels } from "./openai-models.ts";
-import { StateStore } from "./state-store.ts";
+import { FcmSender, loadServiceAccount, PushTokens } from "./push.ts";
+import { MemoryStore, StateStore } from "./state-store.ts";
+import { TraceStore } from "./trace-store.ts";
 
 const root = join(import.meta.dirname, "..");
 const { configPath, config, dataDirectory, seedDirectory, checkSeed, logger } = (() => {
@@ -31,25 +35,31 @@ const { configPath, config, dataDirectory, seedDirectory, checkSeed, logger } = 
     // An explicit seed runs in isolation unless its own state directory is supplied.
     const dataDirectory = data !== undefined ? resolve(data) : seed === undefined ? config.dataDir : null;
     if (dataDirectory === seedDirectory) throw new Error("seedDir and dataDir must be different directories");
-    return { configPath, config, dataDirectory, seedDirectory, checkSeed: values["check-seed"], logger: new FileLogger(dataDirectory === null ? undefined : join(dataDirectory, "logs")) };
+    const logger = new FileLogger(dataDirectory === null ? undefined : join(dataDirectory, "logs"), config.logRetentionDays);
+    return { configPath, config, dataDirectory, seedDirectory, checkSeed: values["check-seed"], logger };
   } catch (error) {
     console.error(JSON.stringify({ at: new Date().toISOString(), event: "startup_failed", message: error instanceof Error ? error.message : String(error) }));
     process.exit(1);
   }
 })();
-const { persona, data, store, restoredState } = (() => {
+const { persona, data, store, loaded, push } = (() => {
   try {
     const persona = loadPersona(seedDirectory);
     const seedPath = join(seedDirectory, "state.json");
     const store = dataDirectory === null ? undefined : new StateStore(dataDirectory, logger);
-    const restoredState = store?.load(() => loadSeedIntentions(seedPath));
-    const data = restoredState ?? loadSeedState(seedPath, config.defaultDesireDynamics, logger);
-    migrateConversationDesireConditions(data.desires, persona.counterpart, restoredState ? "saved_state" : "seed", logger);
+    // 事前確認では保存状態を移行しても書き戻さない。
+    const loaded = store?.load(() => loadSeedIntentions(seedPath), { write: !checkSeed });
+    const data = loaded?.state ?? loadSeedState(seedPath, config.defaultDesireDynamics, logger);
+    migrateConversationDesireConditions(data.desires, persona.counterpart, loaded ? "saved_state" : "seed", logger);
+    if (!data.intentions.some((i) => i.tools.includes("recall"))) {
+      throw new Error("an intention with the recall tool is required to reach beliefs outside working memory");
+    }
+    const push = config.pushServiceAccountFile === null ? null : loadServiceAccount(config.pushServiceAccountFile);
     if (checkSeed) {
-      logger.log("startup_check_passed", { source: restoredState ? "saved_state" : "seed" });
+      logger.log("startup_check_passed", { source: loaded ? "saved_state" : "seed", push: push !== null });
       process.exit(0);
     }
-    return { persona, data, store, restoredState };
+    return { persona, data, store, loaded, push };
   } catch (error) {
     logger.log("startup_failed", { message: error instanceof Error ? error.message : String(error) });
     process.exit(1);
@@ -68,12 +78,44 @@ if (!apiKey) {
 type ServerEvent = AgentEvent | { type: "mode"; mode: typeof config.mode } | { type: "internal_session"; id: string };
 const internalSession = randomUUID();
 
-const sockets = new WebSocketServer({ noServer: true });
+const sockets = new WebSocketServer({
+  noServer: true,
+  // 画像は base64 で 4/3 倍になる。上限いっぱいの画像と本文が収まる大きさ。
+  maxPayload: Math.ceil(IMAGE_LIMITS.maxImages * IMAGE_LIMITS.maxBytes * 4 / 3) + 1024 * 1024,
+});
+/** 接続ごとの、画面が見えているかの申告。申告の無い接続は見えていないものとして扱う */
+const visible = new Map<WebSocket, boolean>();
 function broadcast(event: ServerEvent): void {
   if (!sockets.clients.size) return;
   const data = JSON.stringify(event);
   for (const socket of sockets.clients) {
     if (socket.readyState === WebSocket.OPEN) socket.send(data);
+  }
+}
+
+const media = new MediaStore(dataDirectory === null ? null : join(dataDirectory, "media"), logger);
+const traceStore = dataDirectory === null ? undefined : new TraceStore(join(dataDirectory, "traces"), config.traceRetentionDays, logger);
+const journal = store ?? new MemoryStore();
+const pushTokens = new PushTokens(dataDirectory, logger);
+const fcm = push ? new FcmSender(push, logger) : null;
+logger.log(fcm ? "push_enabled" : "push_disabled", fcm ? { projectId: push!.project_id, devices: pushTokens.list().length } : { reason: "pushServiceAccountFile is null" });
+
+/** 見ている画面が無いときに届いた発話を、登録された端末へ知らせる */
+function notify(utterance: Utterance): void {
+  if (!fcm) return;
+  const viewers = [...visible.values()].filter(Boolean).length;
+  const tokens = pushTokens.list();
+  if (viewers || !tokens.length) {
+    logger.log("push_skipped", { executionId: utterance.executionId, reason: viewers ? "client_visible" : "no_devices" });
+    return;
+  }
+  for (const token of tokens) {
+    fcm.send(token, persona.subject, utterance.text, "tsuki-message").then((result) => {
+      if (result === "unregistered") pushTokens.remove(token, "unregistered");
+      logger.log("push_sent", { executionId: utterance.executionId, result });
+    }, (error: unknown) => {
+      logger.log("push_failed", { executionId: utterance.executionId, message: error instanceof Error ? error.message : String(error) });
+    });
   }
 }
 
@@ -88,20 +130,43 @@ try {
       response: config.responseModel,
       logger,
       persona,
+      loadImage: (id) => {
+        const image = media.get(id);
+        if (!image) throw new Error(`image not found: ${id}`);
+        return image;
+      },
     }),
     logger,
     initialBeliefs: [...config.initialBeliefs, ...data.beliefs],
     initialDesires: data.desires,
     initialIntentions: data.intentions,
-    restoredState,
+    restoredState: loaded?.state,
+    archivedBeliefs: loaded?.archive,
+    store: journal,
     idleIntentionReviewSeconds: config.idleIntentionReviewSeconds,
-    saveState: store ? (state) => store.save(state) : undefined,
     outputCharsPerSecond: config.outputCharsPerSecond,
+    workingMemoryChars: config.workingMemoryChars,
+    recallLimits: config.recall,
+    traceLimit: config.traceLimit,
     emit: broadcast,
+    recordTrace: traceStore ? (trace) => traceStore.write(trace) : undefined,
+    onUtterance: notify,
   });
 } catch (error) {
   logger.log("startup_failed", { message: error instanceof Error ? error.message : String(error) });
   process.exit(1);
+}
+store?.bind(() => agent.state(), (error) => {
+  logger.log("persistence_failed", { message: error.message, cause: error.cause instanceof Error ? error.cause.message : String(error.cause) });
+  process.exit(1);
+});
+
+if (traceStore) {
+  const prune = () => traceStore.prune(Date.now()).catch((error: unknown) => {
+    logger.log("trace_prune_failed", { message: error instanceof Error ? error.message : String(error) });
+  });
+  void prune();
+  setInterval(prune, 24 * 60 * 60 * 1000).unref();
 }
 
 let ticker: AbortController | undefined;
@@ -129,16 +194,24 @@ async function runTicker(signal: AbortSignal): Promise<void> {
   }
 }
 // Commands run synchronously so their effects and acknowledgement stay in order on a connection.
-function runCommand(command: Record<string, unknown>): string | undefined {
+function runCommand(command: Command, client: WebSocket): string | undefined {
   switch (command.type) {
     case "input": {
-      if (typeof command.text !== "string" || !command.text.trim()) return "text is required";
-      agent.userMessage(command.text.trim());
+      const text = command.text?.trim() ?? "";
+      const images = command.images ?? [];
+      if (!text && !images.length) return "text or images are required";
+      let ids: string[];
+      try {
+        ids = images.map((image) => media.put(image.mimeType, image.data));
+      } catch (error) {
+        if (error instanceof ImageRejectedError) return error.message;
+        throw error;
+      }
+      agent.userMessage(text, ids);
       return;
     }
     case "set_mode": {
       const mode = command.mode;
-      if (mode !== "active" && mode !== "passive") return "mode must be active or passive";
       if (mode === config.mode) return;
       try {
         saveMode(configPath, mode);
@@ -153,14 +226,20 @@ function runCommand(command: Record<string, unknown>): string | undefined {
     }
     case "advance_clock": {
       if (!clock.canAdvance) return "clock advance requires dataDir: null";
-      const seconds = command.seconds;
-      if (typeof seconds !== "number" || !Number.isFinite(new Date(clock.now() + seconds * 1000).getTime()) || seconds <= 0) {
-        return "seconds must be a finite positive number";
-      }
-      clock.advance(seconds * 1000);
+      if (!Number.isFinite(new Date(clock.now() + command.seconds * 1000).getTime())) return "seconds is out of range";
+      clock.advance(command.seconds * 1000);
       return;
     }
-    default: return "unknown command";
+    case "presence": {
+      visible.set(client, command.visible);
+      logger.log("presence_changed", { visible: command.visible, visibleClients: [...visible.values()].filter(Boolean).length });
+      return;
+    }
+    case "register_push": {
+      if (!fcm) return "push notifications are not configured";
+      pushTokens.add(command.token, new Date().toISOString());
+      return;
+    }
   }
 }
 
@@ -169,39 +248,77 @@ const guiAssets = new Map<string, [string, string]>([
   ["/gui/realtime.js", ["realtime.js", "text/javascript; charset=utf-8"]],
   ["/gui/chat.css", ["chat.css", "text/css; charset=utf-8"]],
   ["/gui/chat.js", ["chat.js", "text/javascript; charset=utf-8"]],
+  ["/gui/client-log.js", ["client-log.js", "text/javascript; charset=utf-8"]],
   ["/gui/tsuki_default.png", ["tsuki_default.png", "image/png"]],
   ["/gui/tsuki_blink.png", ["tsuki_blink.png", "image/png"]],
 ]);
+const CSP = "default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
-const server = createServer((req, res) => {
-  if (req.method === "GET" && req.url === "/health") {
+function json(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+async function handle(req: import("node:http").IncomingMessage, res: ServerResponse): Promise<void> {
+  const url = new URL(req.url ?? "/", "http://localhost");
+  if (req.method !== "GET") {
+    res.writeHead(404).end();
+    return;
+  }
+  if (url.pathname === "/health" && !url.search) {
     res.writeHead(204).end();
     return;
   }
-  if (req.method === "GET" && req.url === "/") {
+  if (req.url === "/") {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(readFileSync(join(root, "public", "index.html")));
     return;
   }
   const asset = guiAssets.get(req.url ?? "");
-  if (req.method === "GET" && asset) {
-    res.writeHead(200, {
-      "content-type": asset[1],
-      "content-security-policy": "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-    });
+  if (asset) {
+    res.writeHead(200, { "content-type": asset[1], "content-security-policy": CSP });
     res.end(readFileSync(join(root, "public", "gui", asset[0])));
     return;
   }
-  const internalPath = req.url?.match(/^\/internal-events\/([0-9a-f-]{36})$/);
-  if (req.method === "GET" && internalPath) {
-    const trace = agent.internalTrace(internalPath[1]);
-    res.writeHead(trace ? 200 : 404, {
-      "content-type": "application/json; charset=utf-8", "cache-control": "no-store",
+  if (url.pathname === "/history") {
+    const before = url.searchParams.get("before");
+    const limit = Number(url.searchParams.get("limit") ?? "50");
+    if ((before !== null && !Number.isFinite(Date.parse(before))) || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+      json(res, 400, { error: "before must be an ISO time and limit an integer from 1 to 200" });
+      return;
+    }
+    json(res, 200, { entries: await journal.readHistory(before, limit) });
+    return;
+  }
+  const mediaPath = url.pathname.match(/^\/media\/([0-9a-f]{64})$/);
+  if (mediaPath && !url.search) {
+    const image = media.get(mediaPath[1]);
+    if (!image) {
+      json(res, 404, { error: "image not found" });
+      return;
+    }
+    res.writeHead(200, {
+      "content-type": image.mimeType, "cache-control": "private, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'",
     });
-    res.end(JSON.stringify(trace ?? { error: "event not found" }));
+    res.end(image.data);
+    return;
+  }
+  const internalPath = url.pathname.match(/^\/internal-events\/([0-9a-f-]{36})$/);
+  if (internalPath && !url.search) {
+    const trace = agent.internalTrace(internalPath[1]) ?? await traceStore?.read(internalPath[1]);
+    json(res, trace ? 200 : 404, trace ?? { error: "event not found" });
     return;
   }
   res.writeHead(404).end();
+}
+
+const server = createServer((req, res) => {
+  handle(req, res).catch((error: unknown) => {
+    logger.log("http_error", { path: req.url, message: error instanceof Error ? error.message : String(error) });
+    if (!res.headersSent) json(res, 500, { error: "internal error" });
+    else res.destroy();
+  });
 });
 
 server.on("upgrade", (req, socket, head) => {
@@ -220,8 +337,12 @@ server.on("upgrade", (req, socket, head) => {
 });
 
 sockets.on("connection", (client) => {
+  visible.set(client, false);
   client.on("error", error => logger.log("websocket_error", { message: error.message }));
-  client.on("close", (code) => logger.log("client_disconnected", { clients: sockets.clients.size, code }));
+  client.on("close", (code) => {
+    visible.delete(client);
+    logger.log("client_disconnected", { clients: sockets.clients.size, code });
+  });
   logger.log("client_connected", { clients: sockets.clients.size });
 
   const send = (event: ServerEvent) => client.send(JSON.stringify(event));
@@ -236,29 +357,37 @@ sockets.on("connection", (client) => {
       client.close(1003, "unsupported binary message");
       return;
     }
-    let command: Record<string, unknown> | null;
+    let raw: unknown;
     try {
-      command = JSON.parse(data.toString());
+      raw = JSON.parse(data.toString());
     } catch {
       client.close(1007, "invalid JSON");
       return;
     }
-    if (typeof command?.id !== "number" || !Number.isSafeInteger(command.id) || command.id < 1) {
+    const id = (raw as { id?: unknown } | null)?.id;
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) {
       client.close(1008, "positive integer id required");
       return;
     }
-    const error = runCommand(command);
-    if (error) logger.log("command_rejected", { id: command.id, message: error });
-    client.send(JSON.stringify({ type: "result", id: command.id, ok: !error, error }));
+    const checked = checkCommand(raw);
+    const error = checked.ok ? runCommand(checked.command, client) : checked.error;
+    if (error) logger.log("command_rejected", { id, type: (raw as { type?: unknown }).type, message: error });
+    client.send(JSON.stringify({ type: "result", id, ok: !error, ...(error ? { error } : {}) }));
   });
 });
 
+let stopping = false;
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.once(signal, () => {
+    if (stopping) return;
+    stopping = true;
     ticker?.abort();
     logger.log("shutdown", { signal });
-    store?.save(agent.state());
-    process.exit(0);
+    store?.requestSave("now");
+    Promise.all([journal.flush(), traceStore?.flush()]).then(() => process.exit(0), (error: unknown) => {
+      logger.log("shutdown_flush_failed", { message: error instanceof Error ? error.message : String(error) });
+      process.exit(1);
+    });
   });
 }
 
@@ -276,5 +405,6 @@ server.listen(config.port, config.host, () => {
     stateFile: store?.path ?? null,
     decisionModel: config.decisionModel,
     responseModel: config.responseModel,
+    workingMemoryChars: config.workingMemoryChars,
   });
 });

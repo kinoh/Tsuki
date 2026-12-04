@@ -19,6 +19,15 @@ export type Config = {
   responseModel: ModelConfig;
   initialBeliefs: string[];
   defaultDesireDynamics: DesireDynamics;
+  /** モデルへ毎回渡す B の本文の合計文字数 */
+  workingMemoryChars: number;
+  recall: { maxBeliefs: number; maxChars: number };
+  /** メモリに置くトレースの件数 */
+  traceLimit: number;
+  traceRetentionDays: number;
+  logRetentionDays: number;
+  /** FCM のサービスアカウント鍵。null なら通知を送らない */
+  pushServiceAccountFile: string | null;
 };
 
 export function loadConfig(path: string): Config {
@@ -43,6 +52,10 @@ export function loadConfig(path: string): Config {
     }
     return { model: value.model, reasoningEffort: value.reasoningEffort };
   };
+  const count = (value: unknown, key: string) =>
+    Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : fail(key);
+  const recall = raw.recall as Record<string, unknown> | undefined;
+  if (typeof recall !== "object" || recall === null) fail("recall");
   const directory = (key: string) => {
     const value = str(key);
     return value.trim() ? resolve(dirname(path), value) : fail(key);
@@ -60,6 +73,12 @@ export function loadConfig(path: string): Config {
     responseModel: model("responseModel"),
     initialBeliefs: strings("initialBeliefs"),
     defaultDesireDynamics: parseDynamics(raw.defaultDesireDynamics, path, "defaultDesireDynamics"),
+    workingMemoryChars: count(raw.workingMemoryChars, "workingMemoryChars"),
+    recall: { maxBeliefs: count(recall!.maxBeliefs, "recall.maxBeliefs"), maxChars: count(recall!.maxChars, "recall.maxChars") },
+    traceLimit: count(raw.traceLimit, "traceLimit"),
+    traceRetentionDays: count(raw.traceRetentionDays, "traceRetentionDays"),
+    logRetentionDays: count(raw.logRetentionDays, "logRetentionDays"),
+    pushServiceAccountFile: raw.pushServiceAccountFile === null ? null : directory("pushServiceAccountFile"),
   };
 }
 

@@ -59,6 +59,7 @@ test("I 欄は起動時から意図を表示し、実行の終了後も表示を
   const { node, send } = page();
   const snapshot: Snapshot = {
     clock: { now: "2026-11-15T00:00:00Z", advancedMs: 0, canAdvance: true }, beliefs: [], desires: [], history: [], execution: null, activeIntentionId: null,
+    memory: { workingMemoryChars: 24000, usedChars: 0, archivedBeliefs: 0 },
     intentions: [{
       id: "speak", text: "相手に話す", means: "speech", tools: ["emit_message"],
       modes: [{ value: "雑談する", when: "相手が語る・訊く" }],

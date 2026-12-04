@@ -1,6 +1,7 @@
 import type { BrowserReading, browsePage } from "./browser.ts";
 import { randomUUID } from "node:crypto";
 import type { Clock } from "./clock.ts";
+import type { AgentStore } from "./state-store.ts";
 import { parseToolCall, type ToolName, type ToolCall } from "./tools.ts";
 
 export type Belief = {
@@ -36,7 +37,7 @@ export type DesireConfig = DesireDynamics & {
 
 /** D と突き合わせる観測。tick は観測を運ばないので含めない */
 export type Observation =
-  | { type: "user_message"; text: string }
+  | { type: "user_message"; text: string; images?: string[] }
   | {
       type: "agent_utterance";
       intentionId: string;
@@ -46,6 +47,7 @@ export type Observation =
       output: string;
     }
   | { type: "page_read"; intentionId: string; executionId: string; page: BrowserReading }
+  | { type: "recalled"; intentionId: string; executionId: string; recall: RecallResult }
   | { type: "execution_ended"; intentionId: string; executionId: string; call: ToolCall | null; status: "failed" | "interrupted" };
 
 export type DesireEffect = "satisfied" | "induced" | "none";
@@ -75,16 +77,21 @@ export type TickSkipReason = "decision_in_flight" | "desires_below_threshold" | 
 
 type DesireState = DesireConfig & { id: string; level: number; updatedAt: number };
 
+/** 思い出した結果。beliefIds は作業記憶へ戻した B */
+export type RecallResult = { query: string; total: number; beliefIds: string[] };
+
 /** 復元用の状態。画面用の丸めた D やデバッグ時計のオフセットは保存しない */
 export type AgentState = {
-  version: 4;
+  version: 5;
   lastReviewAt: number;
   savedAt: string;
   lastBeliefChangeAt: number;
+  /** 作業記憶にある B。長期記憶へ移った B は含まない */
   beliefs: Belief[];
   desires: DesireState[];
   intentions: Intention[];
   activeIntentionId: string | null;
+  /** 直近の履歴。確定した履歴はジャーナルにも残る */
   history: HistoryEntry[];
   lastUserInputAt: number | null;
   lastAgentOutputAt: number | null;
@@ -96,15 +103,17 @@ export class StateSaveError extends Error {}
 export type IntentionStatus = "running" | "completed" | "interrupted" | "failed";
 
 /** 保持している意図。個々の実行が終わっても残る */
+export const INTENTION_MEANS = ["speech", "research", "recall"] as const;
 export type Intention = {
   id: string;
-  means: "speech" | "research";
+  means: (typeof INTENTION_MEANS)[number];
   text: string;
   tools: ToolName[];
   modes: { value: string; when: string }[];
 };
 
-export type UserInputEntry = { type: "user_input"; at: string; text: string };
+/** images は保存した画像の ID。画像だけの入力では text が空になる */
+export type UserInputEntry = { type: "user_input"; at: string; text: string; images?: string[] };
 export type IntentionEntry = {
   type: "intention";
   /** 実行の ID */
@@ -124,7 +133,7 @@ export type HistoryEntry = UserInputEntry | IntentionEntry;
 
 export type Input =
   | { type: "belief_update" }
-  | { type: "user_message"; text: string }
+  | { type: "user_message"; text: string; images?: string[] }
   | {
       type: "tick";
       secondsSinceStart: number;
@@ -150,7 +159,10 @@ export type Continuation = {
 export type Snapshot = {
   /** この状態を観測した時刻と、それまでに時間を進めた量 */
   clock: { now: string; advancedMs: number; canAdvance: boolean };
+  /** 作業記憶にある B */
   beliefs: Belief[];
+  /** 作業記憶の使用量と、長期記憶にある B の件数 */
+  memory: { workingMemoryChars: number; usedChars: number; archivedBeliefs: number };
   desires: Desire[];
   intentions: Intention[];
   activeIntentionId: string | null;
@@ -176,9 +188,14 @@ type TraceBase = {
   error: { name: string; message: string; status?: number; body?: unknown } | null;
   latencyMs: number | null;
 };
+/**
+ * 記録に残す評価の状況。B と履歴の全体はモデルへの入力（calls）に実際に渡した分だけを残し、ここでは複製しない
+ */
+export type EvaluationTraceContext = Pick<EvaluationContext, "now" | "desires" | "activeIntentionId" | "execution" | "observation" | "observedBeliefs" | "input">;
+export type GenerationTraceContext = Pick<ExecutionContext, "now" | "trigger" | "intention">;
 export type EvaluationTrace = TraceBase & {
   kind: "evaluation";
-  context: EvaluationContext;
+  context: EvaluationTraceContext;
   calls: Partial<Record<"appraisal" | "selection" | "continuation", ModelIO>>;
   gate: { lastBeliefChangeAt: number; desires: Desire[] } | null;
   decision: DecisionRecord | null;
@@ -192,7 +209,7 @@ export type GenerationTrace = TraceBase & ModelIO & {
   kind: "generation";
   evaluationId: string;
   executionId: string;
-  context: ExecutionContext;
+  context: GenerationTraceContext;
   result: ToolCall | null;
 };
 export type ToolTrace = TraceBase & ModelIO & {
@@ -200,7 +217,7 @@ export type ToolTrace = TraceBase & ModelIO & {
   evaluationId: string;
   generationId: string;
   executionId: string;
-  result: { output: string } | BrowserReading | null;
+  result: { output: string } | BrowserReading | (RecallResult & { beliefs: { id: string; text: string }[] }) | null;
 };
 export type InternalTrace = EvaluationTrace | GenerationTrace | ToolTrace;
 /** 本文は詳細取得で返す。更新は同じ ID の行へ反映する */
@@ -222,6 +239,8 @@ export type InternalRecord = {
 export type ExecutionContext = Snapshot & { now: string; trigger: Input; intention: Intention };
 
 export interface Models {
+  /** 画像ごとの説明。ids は保存した画像の ID */
+  perceive(input: { text: string; images: string[] }, capture?: (io: ModelIO) => void): Promise<string[]>;
   appraise(ctx: EvaluationContext, capture?: (io: ModelIO) => void): Promise<DesireAppraisal[]>;
   decide(ctx: SelectionContext, capture?: (io: ModelIO) => void): Promise<Decision>;
   continueIntention(ctx: EvaluationContext, capture?: (io: ModelIO) => void): Promise<Continuation>;
@@ -258,6 +277,12 @@ export type AgentEvent =
   | { type: "delta"; executionId: string; delta: string }
   | { type: "tick_skipped"; at: string; reason: TickSkipReason };
 
+/** 作業記憶の外から思い出すときの上限 */
+export type RecallLimits = { maxBeliefs: number; maxChars: number };
+
+/** 発話の実行が終わり、届いた分が確定したことの通知。通知の配信を担う側が受け取る */
+export type Utterance = { executionId: string; status: Exclude<IntentionStatus, "running">; text: string; at: string };
+
 export type AgentOptions = {
   /** 時間の唯一の出どころ */
   clock: Clock;
@@ -268,12 +293,37 @@ export type AgentOptions = {
   initialDesires: DesireConfig[];
   initialIntentions: Intention[];
   restoredState?: AgentState;
-  saveState?: (state: AgentState) => void;
+  /** 長期記憶にある B。作業記憶と同じ ID の B は作業記憶を優先する */
+  archivedBeliefs?: Belief[];
+  /** 永続化先。省略するとプロセスの中だけで動く */
+  store?: AgentStore;
   idleIntentionReviewSeconds: number;
   /** 発話をユーザーに届ける速度。中断できる時間幅を作る */
   outputCharsPerSecond: number;
+  /** モデルへ毎回渡す B（作業記憶）の本文の合計文字数の上限 */
+  workingMemoryChars: number;
+  recallLimits: RecallLimits;
+  /** メモリに保持するトレースの件数。確定した古いものから外す */
+  traceLimit: number;
   emit: (event: AgentEvent) => void;
+  /** 確定したトレース。保存を担う側が受け取る */
+  recordTrace?: (trace: InternalTrace) => void;
+  onUtterance?: (utterance: Utterance) => void;
 };
+
+/** 最新の履歴だけを state と画面に残す件数。古い履歴はジャーナルから読む */
+export const HISTORY_TAIL = 50;
+
+/** 実行中の記録を残し、確定した古い記録から外す */
+export function trimHistory(history: HistoryEntry[]): HistoryEntry[] {
+  const result = [...history];
+  for (let i = 0; result.length > HISTORY_TAIL && i < result.length;) {
+    const entry = result[i];
+    if (entry.type === "intention" && entry.status === "running") i++;
+    else result.splice(i, 1);
+  }
+  return result;
+}
 
 /** B の観測と時間経過を、同じキューで順に処理する */
 type Task = { observation: Observation | null; observedBeliefs: Belief[]; input: Input };
@@ -289,9 +339,17 @@ export class Agent {
   private readonly idleReviewIntervalMs: number;
   private readonly clock: Clock;
   private readonly startedAt: number;
-  private readonly saveState: AgentOptions["saveState"];
+  private readonly store: AgentStore | undefined;
+  private readonly workingMemoryChars: number;
+  private readonly recallLimits: RecallLimits;
+  private readonly traceLimit: number;
+  private readonly recordTrace: AgentOptions["recordTrace"];
+  private readonly onUtterance: AgentOptions["onUtterance"];
 
+  /** 作業記憶。記録した順・思い出した順に並び、先頭から長期記憶へ移る */
   private beliefs: Belief[] = [];
+  /** 長期記憶。作業記憶へ移った順に並ぶ */
+  private readonly archive = new Map<string, Belief>();
   private desires: DesireState[] = [];
   private readonly intentions: Intention[];
   private history: HistoryEntry[] = [];
@@ -301,7 +359,12 @@ export class Agent {
   private readonly internalRecords = new Map<string, InternalRecord>();
 
   private queue: Task[] = [];
+  /** 判断中の観測。その B は判断が終わるまで作業記憶に残す */
+  private evaluating: Task | null = null;
   private draining: Promise<void> | null = null;
+  /** 画像の認識を待つ入力。後から届いた入力もこの順に観測する */
+  private inputs: Promise<void> = Promise.resolve();
+  private perceiving = 0;
   private lastBeliefChangeAt: number;
   private lastReviewAt: number;
   private lastUserInputAt: number | null = null;
@@ -315,6 +378,12 @@ export class Agent {
     if (!Number.isFinite(this.idleReviewIntervalMs) || this.idleReviewIntervalMs <= 0) {
       throw new Error(`idleIntentionReviewSeconds must be finite and positive: ${options.idleIntentionReviewSeconds}`);
     }
+    for (const [name, value] of [
+      ["workingMemoryChars", options.workingMemoryChars], ["recallLimits.maxBeliefs", options.recallLimits.maxBeliefs],
+      ["recallLimits.maxChars", options.recallLimits.maxChars], ["traceLimit", options.traceLimit],
+    ] as const) {
+      if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${name} must be a positive integer: ${value}`);
+    }
     this.clock = options.clock;
     this.startedAt = this.clock.now();
     this.lastReviewAt = options.restoredState?.lastReviewAt ?? this.startedAt;
@@ -327,6 +396,12 @@ export class Agent {
     this.browse = options.browse;
     this.logger = options.logger;
     this.emit = options.emit;
+    this.store = options.store;
+    this.workingMemoryChars = options.workingMemoryChars;
+    this.recallLimits = options.recallLimits;
+    this.traceLimit = options.traceLimit;
+    this.recordTrace = options.recordTrace;
+    this.onUtterance = options.onUtterance;
     this.charIntervalMs = 1000 / options.outputCharsPerSecond;
     const restored = options.restoredState && structuredClone(options.restoredState);
     this.intentions = restored?.intentions ?? structuredClone(options.initialIntentions);
@@ -351,6 +426,7 @@ export class Agent {
           this.addBelief(`意図「${intention.text}」の実行はプロセスの停止により中断した。`, "action",
             { executionId: entry.id, intentionId: entry.intentionId });
         }
+        this.store?.appendHistory(entry);
         this.log("execution_recovered", { executionId: entry.id, intentionId: entry.intentionId, status: entry.status, output: entry.output });
       }
     } else {
@@ -367,26 +443,30 @@ export class Agent {
         });
       }
     }
-    this.saveState = options.saveState;
+    const working = new Set(this.beliefs.map((b) => b.id));
+    for (const belief of options.archivedBeliefs ?? []) {
+      if (!working.has(belief.id)) this.archive.set(belief.id, structuredClone(belief));
+    }
+    this.enforceWorkingMemory();
     this.checkpoint();
   }
 
   state(): AgentState {
     return structuredClone({
-      version: 4, lastReviewAt: this.lastReviewAt, savedAt: this.clock.iso(), lastBeliefChangeAt: this.lastBeliefChangeAt,
+      version: 5, lastReviewAt: this.lastReviewAt, savedAt: this.clock.iso(), lastBeliefChangeAt: this.lastBeliefChangeAt,
       beliefs: this.beliefs, desires: this.desires, intentions: this.intentions,
       activeIntentionId: this.activeIntentionId, history: this.history,
       lastUserInputAt: this.lastUserInputAt, lastAgentOutputAt: this.lastAgentOutputAt,
-    });
+    } satisfies AgentState);
   }
 
-  private checkpoint(): void {
-    if (!this.saveState) return;
-    try {
-      this.saveState(this.state());
-    } catch (error) {
-      throw new StateSaveError("failed to persist agent state", { cause: error });
-    }
+  private checkpoint(mode: "now" | "throttled" = "now"): void {
+    this.store?.requestSave(mode);
+  }
+
+  /** 観測や実行の前に、それまでの変化が永続化されたことを確かめる */
+  private async persisted(): Promise<void> {
+    await this.store?.flush();
   }
 
   private desireLevels(now: number): Desire[] {
@@ -405,6 +485,7 @@ export class Agent {
     return structuredClone({
       clock: { now: this.clock.iso(), advancedMs: this.clock.advancedMs(), canAdvance: this.clock.canAdvance },
       beliefs: this.beliefs,
+      memory: { workingMemoryChars: this.workingMemoryChars, usedChars: beliefChars(this.beliefs), archivedBeliefs: this.archive.size },
       desires: this.desireLevels(this.clock.now()),
       intentions: this.intentions,
       activeIntentionId: this.activeIntentionId,
@@ -424,11 +505,47 @@ export class Agent {
     return structuredClone([...this.internalRecords.values()]);
   }
 
-  userMessage(text: string): void {
+  /** images は保存済みの画像の ID。画像は認識してから観測するため、後続の入力もその後に観測する */
+  userMessage(text: string, images: string[] = []): void {
     this.lastUserInputAt = this.clock.now();
-    this.history.push({ type: "user_input", at: this.clock.iso(), text });
-    this.log("user_input", { text });
-    this.observe({ type: "user_message", text }, { type: "user_message", text });
+    const entry: UserInputEntry = { type: "user_input", at: this.clock.iso(), text, ...(images.length ? { images } : {}) };
+    this.addHistory(entry);
+    this.log("user_input", { text, images });
+    const input: Input = { type: "user_message", text, ...(images.length ? { images } : {}) };
+    if (!images.length && !this.perceiving) {
+      this.observe({ type: "user_message", text }, input);
+      return;
+    }
+    this.perceiving++;
+    this.checkpoint();
+    this.inputs = this.inputs.then(async () => {
+      try {
+        if (!images.length) {
+          this.observe({ type: "user_message", text }, input);
+          return;
+        }
+        const belief = await this.perceive(text, images);
+        this.observe({ type: "user_message", text, images }, input, [belief]);
+      } finally {
+        this.perceiving--;
+      }
+    });
+  }
+
+  private async perceive(text: string, images: string[]): Promise<Belief> {
+    const said = text ? `「${text}」と発言し、画像を${images.length}枚見せた` : `画像を${images.length}枚見せた`;
+    this.log("perception_start", { images });
+    try {
+      await this.persisted();
+      const descriptions = await this.models.perceive({ text, images }, (io) => this.log("perception_io", { images, ...io }));
+      if (descriptions.length !== images.length) throw new Error(`perception returned ${descriptions.length} descriptions for ${images.length} images`);
+      this.log("perception_completed", { images, descriptions });
+      return this.addBelief(`ユーザーは${said}。${descriptions.map((d, i) => `画像${i + 1}: ${d}`).join(" ")}`, "user");
+    } catch (error) {
+      if (error instanceof StateSaveError) throw error;
+      this.log("perception_failed", { images, message: errorMessage(error) });
+      return this.addBelief(`ユーザーは${said}が、画像の内容を認識できなかった。`, "user");
+    }
   }
 
   /**
@@ -477,9 +594,10 @@ export class Agent {
     });
   }
 
-  /** 判断キューが空になり、実行中の I も終わるまで待つ */
+  /** 入力の認識と判断キューが空になり、実行中の I も終わるまで待つ */
   async idle(): Promise<void> {
-    while (this.draining || this.current) {
+    while (this.perceiving || this.draining || this.current) {
+      await this.inputs;
       await this.draining;
       await this.current?.done;
     }
@@ -491,20 +609,30 @@ export class Agent {
   }
 
   private startDrain(): void {
+    // 永続化に失敗したら判断を再開しない。失敗は idle() の呼び出し元とストアの通知先へ伝わる。
     this.draining ??= Promise.resolve().then(() => this.drain()).finally(() => {
       this.draining = null;
+    }).then(() => {
       if (this.queue.length) this.startDrain();
     });
   }
 
   private async drain(): Promise<void> {
-    for (let task = this.queue.shift(); task; task = this.queue.shift()) {
-      await this.evaluate(task);
+    while (this.queue.length) {
+      // 永続化していない観測をもとに、判断や行動へ進まない。
+      await this.persisted();
+      const task = this.queue.shift()!;
+      this.evaluating = task;
+      try {
+        await this.evaluate(task);
+      } finally {
+        this.evaluating = null;
+      }
     }
   }
 
   private hasPendingInput(): boolean {
-    return this.queue.some((task) => needsDecision(task.observation));
+    return this.perceiving > 0 || this.queue.some((task) => needsDecision(task.observation));
   }
 
   private async evaluate(task: Task): Promise<void> {
@@ -513,14 +641,14 @@ export class Agent {
     const elapsed = this.clock.stopwatch();
     const context: EvaluationContext = { ...this.snapshot(), now: this.clock.iso(), ...structuredClone(task) };
     const trace: EvaluationTrace = {
-      id, kind: "evaluation", at: context.now, status: "running", context,
+      id, kind: "evaluation", at: context.now, status: "running", context: evaluationTraceContext(context),
       decision: null, appraisal: null, gate: null, calls: {}, executionId: null, generationId: null,
       causeExecutionId: observation && observation.type !== "user_message" ? observation.executionId : null,
       error: null, latencyMs: null,
     };
-    this.traces.set(id, trace);
+    this.rememberTrace(trace);
     this.publishTrace(trace);
-    this.log("evaluation_start", { id, context });
+    this.log("evaluation_start", { id, context: trace.context });
     const capture = (stage: "appraisal" | "selection" | "continuation") => (io: ModelIO) => {
       trace.calls[stage] = structuredClone(io);
       this.log("evaluation_io", { id, stage, ...io });
@@ -650,7 +778,7 @@ export class Agent {
       status: "running",
       output: "",
     };
-    this.history.push(entry);
+    this.addHistory(entry);
     this.activeIntentionId = intentionId;
     const abort = new AbortController();
     const running: Running = { entry, abort, done: Promise.resolve() };
@@ -668,6 +796,7 @@ export class Agent {
     let generation: GenerationTrace | null = null;
     let tool: ToolTrace | null = null;
     let page: BrowserReading | null = null;
+    let recalled: { result: RecallResult; beliefs: Belief[] } | null = null;
     let toolElapsed: (() => number) | null = null;
     try {
       const intention = this.intentions.find((i) => i.id === entry.intentionId);
@@ -677,11 +806,11 @@ export class Agent {
       };
       generation = {
         id: randomUUID(), kind: "generation", evaluationId, executionId: entry.id,
-        at: this.clock.iso(), status: "running", context: structuredClone(ctx),
+        at: this.clock.iso(), status: "running", context: { now: ctx.now, trigger: structuredClone(ctx.trigger), intention: structuredClone(ctx.intention) },
         request: null, response: null, httpStatus: null, result: null, error: null, latencyMs: null,
       };
       const generationTrace = generation;
-      this.traces.set(generation.id, generation);
+      this.rememberTrace(generation);
       const parent = this.traces.get(evaluationId);
       if (parent?.kind === "evaluation") {
         parent.generationId = generation.id;
@@ -709,14 +838,19 @@ export class Agent {
         httpStatus: null, result: null, error: null, latencyMs: null,
       };
       toolElapsed = this.clock.stopwatch();
-      this.traces.set(tool.id, tool);
+      this.rememberTrace(tool);
       this.publishTrace(tool);
       this.log("tool_start", { executionId: entry.id, intentionId: intention.id, call });
       this.emitSnapshot();
+      // 外部へ作用する前に、実行の開始を永続化する。
+      await this.persisted();
+      signal.throwIfAborted();
       if (call.name === "browse_page") {
         const reading = await this.browse(call.arguments.url, signal);
         signal.throwIfAborted();
         page = reading;
+      } else if (call.name === "recall") {
+        recalled = this.recall(call.arguments.query);
       } else {
         for (const char of call.arguments.text) {
           await this.clock.sleep(this.charIntervalMs, signal);
@@ -728,7 +862,8 @@ export class Agent {
           const text = `自分は現在「${entry.output}」まで発話している`;
           if (running.deliveryBelief) running.deliveryBelief.text = text;
           else running.deliveryBelief = this.addBelief(text, "action", { executionId: entry.id, intentionId: entry.intentionId });
-          this.checkpoint();
+          // 届いた分の保存は間引く。停止時に失うのは最後の保存以降の分だけ。
+          this.checkpoint("throttled");
           this.emit({ type: "delta", executionId: entry.id, delta: char });
         }
       }
@@ -744,7 +879,9 @@ export class Agent {
     if (tool) {
       tool.status = entry.status;
       tool.latencyMs = toolElapsed!();
-      tool.result = entry.call?.name === "browse_page" ? page : { output: entry.output };
+      tool.result = entry.call?.name === "browse_page" ? page
+        : entry.call?.name === "recall" ? (recalled ? { ...recalled.result, beliefs: recalled.beliefs.map((b) => ({ id: b.id, text: b.text })) } : null)
+        : { output: entry.output };
       tool.response = tool.result;
       this.log("tool_end", { trace: tool });
       this.publishTrace(tool);
@@ -759,6 +896,10 @@ export class Agent {
       output: entry.output, latencyMs: elapsed(), ...(failure === null ? {} : { message: failure }),
     });
     if (this.current === running) this.current = null;
+    this.store?.appendHistory(entry);
+    if (entry.call?.name === "emit_message" && entry.output) {
+      this.onUtterance?.({ executionId: entry.id, status: entry.status as Utterance["status"], text: entry.output, at: entry.endedAt });
+    }
 
     const identity = { intentionId: entry.intentionId, executionId: entry.id };
     if (running.deliveryBelief) {
@@ -768,14 +909,41 @@ export class Agent {
         { type: "belief_update" }, [running.deliveryBelief]);
     } else if (page && entry.status === "completed") {
       this.observe({ type: "page_read", ...identity, page }, { type: "belief_update" });
+    } else if (recalled && entry.status === "completed") {
+      this.observe({ type: "recalled", ...identity, recall: recalled.result }, { type: "belief_update" }, undefined, recalled.beliefs);
     } else {
       this.observe({ type: "execution_ended", ...identity, call: entry.call,
         status: entry.status === "interrupted" ? "interrupted" : "failed" }, { type: "belief_update" });
     }
   }
 
+  /**
+   * 長期記憶から、本文か keys に語句を含む B を新しい順に探し、上限まで作業記憶へ戻す。
+   * 語句は大文字・小文字と全角・半角を区別せず、文字列として照合する。
+   */
+  private recall(query: string): { result: RecallResult; beliefs: Belief[] } {
+    const needle = normalizeForSearch(query);
+    const matches = [...this.archive.values()].reverse().filter((b) =>
+      normalizeForSearch(b.text).includes(needle) || b.keys?.some((key) => normalizeForSearch(key).includes(needle)));
+    const picked: Belief[] = [];
+    let chars = 0;
+    for (const belief of matches) {
+      if (picked.length >= this.recallLimits.maxBeliefs) break;
+      if (picked.length && chars + belief.text.length > this.recallLimits.maxChars) break;
+      picked.push(belief);
+      chars += belief.text.length;
+    }
+    for (const belief of picked) {
+      this.archive.delete(belief.id);
+      this.beliefs.push(belief);
+    }
+    const result = { query, total: matches.length, beliefIds: picked.map((b) => b.id) };
+    this.log("recalled", { ...result, chars });
+    return { result, beliefs: picked };
+  }
+
   /** すべての観測を B へ反映してから、共通の判断キューへ渡す */
-  private observe(observation: Observation, input: Input, existing?: Belief[]): void {
+  private observe(observation: Observation, input: Input, existing?: Belief[], recalled: Belief[] = []): void {
     const metadata = observation.type === "user_message" ? undefined
       : { executionId: observation.executionId, intentionId: observation.intentionId };
     let observedBeliefs: Belief[];
@@ -786,6 +954,11 @@ export class Agent {
       const page = observation.page;
       const evidence = JSON.stringify({ title: page.title, url: page.url, text: page.text, truncated: page.truncated, links: page.links });
       observedBeliefs = [this.addBelief(`ブラウザで読んだページの記載: ${evidence}`, "external", metadata)];
+    } else if (observation.type === "recalled") {
+      const { query, total, beliefIds } = observation.recall;
+      const text = total === 0 ? `「${query}」で思い出そうとしたが、何も思い出せなかった`
+        : `「${query}」で思い出そうとして、${beliefIds.length}件を思い出した${total > beliefIds.length ? `（該当${total}件のうち新しいもの）` : ""}`;
+      observedBeliefs = [this.addBelief(text, "action", metadata), ...recalled];
     } else if (observation.type === "execution_ended") {
       const intention = this.intentions.find((i) => i.id === observation.intentionId)!;
       const action = observation.call ? `${observation.call.name}({})` : "実行するツールの選択";
@@ -795,8 +968,41 @@ export class Agent {
     }
     this.lastBeliefChangeAt = this.clock.now();
     this.log("observation", { observation, beliefIds: observedBeliefs.map((b) => b.id) });
-    this.emitSnapshot();
     this.enqueue({ observation, observedBeliefs, input });
+    this.enforceWorkingMemory();
+    this.emitSnapshot();
+  }
+
+  /**
+   * 作業記憶を予算の中に収める。判断を待つ観測と配信中の発話の B は残し、
+   * それ以外を古い順に長期記憶へ移す。
+   */
+  private enforceWorkingMemory(): void {
+    const protectedIds = new Set<string>();
+    for (const task of [...this.queue, ...(this.evaluating ? [this.evaluating] : [])]) {
+      for (const belief of task.observedBeliefs) protectedIds.add(belief.id);
+    }
+    if (this.current?.deliveryBelief) protectedIds.add(this.current.deliveryBelief.id);
+    let used = beliefChars(this.beliefs);
+    const archived: Belief[] = [];
+    for (let i = 0; used > this.workingMemoryChars && i < this.beliefs.length;) {
+      const belief = this.beliefs[i];
+      if (protectedIds.has(belief.id)) { i++; continue; }
+      this.beliefs.splice(i, 1);
+      this.archive.set(belief.id, belief);
+      archived.push(belief);
+      used -= belief.text.length;
+    }
+    if (archived.length) {
+      this.store?.archiveBeliefs(archived);
+      this.log("beliefs_archived", {
+        beliefIds: archived.map((b) => b.id), archivedChars: beliefChars(archived),
+        usedChars: used, workingMemoryChars: this.workingMemoryChars, archivedBeliefs: this.archive.size,
+      });
+    }
+    if (used > this.workingMemoryChars) {
+      this.log("working_memory_over_budget", { usedChars: used, workingMemoryChars: this.workingMemoryChars, protectedBeliefIds: [...protectedIds] });
+    }
   }
 
   private addBelief(text: string, source: Belief["source"], metadata?: Belief["metadata"]): Belief {
@@ -804,6 +1010,13 @@ export class Agent {
     this.beliefs.push(belief);
     this.log("belief_added", { belief });
     return belief;
+  }
+
+  /** 画面と state には直近だけを残す。確定した入力はその場でジャーナルへ追記する */
+  private addHistory(entry: HistoryEntry): void {
+    this.history.push(entry);
+    this.history = trimHistory(this.history);
+    if (entry.type === "user_input") this.store?.appendHistory(entry);
   }
 
   /** ログには、アプリケーション内の時計の時刻を clockAt として添える */
@@ -816,12 +1029,23 @@ export class Agent {
     this.emit({ type: "snapshot", snapshot: this.snapshot() });
   }
 
+  private rememberTrace(trace: InternalTrace): void {
+    this.traces.set(trace.id, trace);
+    for (const [id, stored] of this.traces) {
+      if (this.traces.size <= this.traceLimit) break;
+      if (stored.status === "running") continue;
+      this.traces.delete(id);
+      this.internalRecords.delete(id);
+    }
+  }
+
   private publishTrace(trace: InternalTrace): void {
     const previous = this.internalRecords.get(trace.id);
     const title = trace.kind === "evaluation"
-      ? trace.context.observation?.type === "user_message" ? trace.context.observation.text
+      ? trace.context.observation?.type === "user_message" ? trace.context.observation.text || "画像"
         : trace.context.observation?.type === "agent_utterance" ? "自分の発話"
         : trace.context.observation?.type === "page_read" ? trace.context.observation.page.url
+        : trace.context.observation?.type === "recalled" ? `思い出す: ${trace.context.observation.recall.query}`
         : trace.context.observation?.type === "execution_ended" ? "実行の終了" : "時間経過"
       : trace.kind === "generation" ? trace.context.intention.text : (trace.request as ToolCall).name;
     const record: InternalRecord = {
@@ -835,7 +1059,21 @@ export class Agent {
     };
     this.internalRecords.set(trace.id, structuredClone(record));
     this.emit({ type: "internal", record });
+    if (trace.status !== "running") this.recordTrace?.(structuredClone(trace));
   }
+}
+
+function evaluationTraceContext(context: EvaluationContext): EvaluationTraceContext {
+  const { now, desires, activeIntentionId, execution, observation, observedBeliefs, input } = structuredClone(context);
+  return { now, desires, activeIntentionId, execution, observation, observedBeliefs, input };
+}
+
+function beliefChars(beliefs: Belief[]): number {
+  return beliefs.reduce((sum, belief) => sum + belief.text.length, 0);
+}
+
+function normalizeForSearch(text: string): string {
+  return text.normalize("NFKC").toLowerCase();
 }
 
 function traceError(error: unknown): NonNullable<EvaluationTrace["error"]> {

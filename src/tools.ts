@@ -1,11 +1,12 @@
 import { pageUrl } from "./browser.ts";
 import type { FunctionTool } from "openai/resources/responses/responses";
 
-export const TOOL_NAMES = ["emit_message", "browse_page"] as const;
+export const TOOL_NAMES = ["emit_message", "browse_page", "recall"] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 export type ToolCall =
   | { name: "emit_message"; arguments: { text: string } }
-  | { name: "browse_page"; arguments: { url: string } };
+  | { name: "browse_page"; arguments: { url: string } }
+  | { name: "recall"; arguments: { query: string } };
 
 const definitions: Record<ToolName, FunctionTool> = {
   emit_message: {
@@ -15,6 +16,11 @@ const definitions: Record<ToolName, FunctionTool> = {
   browse_page: {
     type: "function", name: "browse_page", description: "公開 HTTPS ページを開き、本文・出典・リンクを観測する。渡された URL や読んだページのリンクを使う。", strict: true,
     parameters: { type: "object", properties: { url: { type: "string" } }, required: ["url"], additionalProperties: false },
+  },
+  recall: {
+    type: "function", name: "recall", strict: true,
+    description: "作業記憶に無い過去の B を思い出す。本文か keys に query を含む B を新しい順に作業記憶へ戻す。query は文字列としてそのまま照合するので、正規表現や複数語の組み合わせは使わず、含まれていそうな短い語句を1つ渡す。見つからなければ別の語で試す。",
+    parameters: { type: "object", properties: { query: { type: "string", minLength: 1 } }, required: ["query"], additionalProperties: false },
   },
 };
 
@@ -33,6 +39,9 @@ export function parseToolCall(name: string, value: unknown): ToolCall {
   }
   if (name === "browse_page" && Object.keys(args).length === 1 && nonempty(args.url)) {
     return { name, arguments: { url: pageUrl(args.url).href } };
+  }
+  if (name === "recall" && Object.keys(args).length === 1 && nonempty(args.query)) {
+    return { name, arguments: { query: args.query.trim() } };
   }
   return fail();
 }

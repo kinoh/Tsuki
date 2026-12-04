@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tsuki.local/api-specs/events.schema.json",
+  "title": "Tsuki realtime event",
+  "description": "サーバーが /ws で送るイベント。接続直後に internal_session・snapshot・internal（保持している分）・mode をこの順に送る。",
+  "type": "object",
+  "required": ["type"],
+  "properties": {
+    "type": { "enum": ["internal_session", "snapshot", "internal", "mode", "delta", "tick_skipped", "result"] }
+  },
+  "discriminator": { "propertyName": "type" },
+  "oneOf": [
+    { "$ref": "#/$defs/InternalSessionEvent" },
+    { "$ref": "#/$defs/SnapshotEvent" },
+    { "$ref": "#/$defs/InternalEvent" },
+    { "$ref": "#/$defs/ModeEvent" },
+    { "$ref": "#/$defs/DeltaEvent" },
+    { "$ref": "#/$defs/TickSkippedEvent" },
+    { "$ref": "#/$defs/ResultEvent" }
+  ],
+  "$defs": {
+    "Uuid": { "type": "string", "pattern": "^[0-9a-f-]{36}$" },
+    "Time": { "type": "string", "format": "date-time" },
+    "Id": { "type": "string", "minLength": 1 },
+    "InternalSessionEvent": {
+      "description": "サーバープロセスの識別子。変わったら、保持していた内部イベントを捨てる。",
+      "type": "object", "required": ["type", "id"], "additionalProperties": false,
+      "properties": { "type": { "const": "internal_session" }, "id": { "$ref": "#/$defs/Uuid" } }
+    },
+    "SnapshotEvent": {
+      "type": "object", "required": ["type", "snapshot"], "additionalProperties": false,
+      "properties": { "type": { "const": "snapshot" }, "snapshot": { "$ref": "#/$defs/Snapshot" } }
+    },
+    "InternalEvent": {
+      "description": "判断・生成・ツールの記録の要約。本文は GET /internal-events/{id} で取る。同じ id は revision の大きい方が新しい。",
+      "type": "object", "required": ["type", "record"], "additionalProperties": false,
+      "properties": { "type": { "const": "internal" }, "record": { "$ref": "#/$defs/InternalRecord" } }
+    },
+    "ModeEvent": {
+      "type": "object", "required": ["type", "mode"], "additionalProperties": false,
+      "properties": { "type": { "const": "mode" }, "mode": { "enum": ["active", "passive"] } }
+    },
+    "DeltaEvent": {
+      "description": "配信中の発話にユーザーへ届いた文字。",
+      "type": "object", "required": ["type", "executionId", "delta"], "additionalProperties": false,
+      "properties": { "type": { "const": "delta" }, "executionId": { "$ref": "#/$defs/Uuid" }, "delta": { "type": "string", "minLength": 1 } }
+    },
+    "TickSkippedEvent": {
+      "type": "object", "required": ["type", "at", "reason"], "additionalProperties": false,
+      "properties": {
+        "type": { "const": "tick_skipped" }, "at": { "$ref": "#/$defs/Time" },
+        "reason": { "enum": ["decision_in_flight", "desires_below_threshold", "no_new_threshold_crossing"] }
+      }
+    },
+    "ResultEvent": {
+      "description": "コマンドの受付結果。ok が false なら error に理由が入る。",
+      "type": "object", "required": ["type", "id", "ok"], "additionalProperties": false,
+      "properties": {
+        "type": { "const": "result" }, "id": { "type": "integer", "minimum": 1 }, "ok": { "type": "boolean" },
+        "error": { "type": "string", "minLength": 1 }
+      },
+      "if": { "properties": { "ok": { "const": false } } },
+      "then": { "required": ["error"] },
+      "else": { "not": { "required": ["error"] } }
+    },
+    "Snapshot": {
+      "type": "object",
+      "required": ["clock", "beliefs", "memory", "desires", "intentions", "activeIntentionId", "execution", "history"],
+      "additionalProperties": false,
+      "properties": {
+        "clock": {
+          "type": "object", "required": ["now", "advancedMs", "canAdvance"], "additionalProperties": false,
+          "properties": { "now": { "$ref": "#/$defs/Time" }, "advancedMs": { "type": "number", "minimum": 0 }, "canAdvance": { "type": "boolean" } }
+        },
+        "beliefs": { "description": "作業記憶にある B。", "type": "array", "items": { "$ref": "#/$defs/Belief" } },
+        "memory": {
+          "type": "object", "required": ["workingMemoryChars", "usedChars", "archivedBeliefs"], "additionalProperties": false,
+          "properties": {
+            "workingMemoryChars": { "type": "integer", "minimum": 1 },
+            "usedChars": { "type": "integer", "minimum": 0 },
+            "archivedBeliefs": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "desires": { "type": "array", "items": { "$ref": "#/$defs/Desire" } },
+        "intentions": { "type": "array", "items": { "$ref": "#/$defs/Intention" } },
+        "activeIntentionId": { "oneOf": [{ "$ref": "#/$defs/Id" }, { "type": "null" }] },
+        "execution": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object", "required": ["id", "intentionId", "call"], "additionalProperties": false,
+              "properties": {
+                "id": { "$ref": "#/$defs/Uuid" }, "intentionId": { "$ref": "#/$defs/Id" },
+                "call": { "oneOf": [{ "$ref": "#/$defs/ToolCall" }, { "type": "null" }] }
+              }
+            }
+          ]
+        },
+        "history": { "description": "直近の履歴。古い履歴は GET /history で取る。", "type": "array", "items": { "$ref": "#/$defs/HistoryEntry" } }
+      }
+    },
+    "Belief": {
+      "type": "object", "required": ["id", "text", "source"], "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "text": { "type": "string", "minLength": 1 },
+        "source": { "enum": ["initial", "action", "user", "external"] },
+        "recordedAt": { "type": "string", "minLength": 1 },
+        "keys": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "metadata": {
+          "type": "object", "additionalProperties": false,
+          "properties": { "executionId": { "$ref": "#/$defs/Id" }, "intentionId": { "$ref": "#/$defs/Id" } }
+        }
+      }
+    },
+    "SatisfactionCondition": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object", "required": ["when", "amount"], "additionalProperties": false,
+          "properties": { "when": { "type": "string", "minLength": 1 }, "amount": { "type": "number", "minimum": 0, "maximum": 1 } }
+        }
+      ]
+    },
+    "Desire": {
+      "type": "object",
+      "required": ["id", "text", "baseline", "level", "tickThreshold", "actionThreshold", "eligible"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "text": { "type": "string", "minLength": 1 },
+        "baseline": { "type": "number", "minimum": 0, "maximum": 1 },
+        "level": { "type": "number", "minimum": 0, "maximum": 1 },
+        "tickThreshold": { "type": "number", "minimum": 0, "maximum": 1 },
+        "actionThreshold": { "type": "number", "minimum": 0, "maximum": 1 },
+        "eligible": { "type": "boolean" },
+        "activatedBy": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "satisfiedBy": { "type": "array", "items": { "$ref": "#/$defs/SatisfactionCondition" } }
+      }
+    },
+    "ToolName": { "enum": ["emit_message", "browse_page", "recall"] },
+    "Intention": {
+      "type": "object", "required": ["id", "text", "means", "tools", "modes"], "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "text": { "type": "string", "minLength": 1 },
+        "means": { "enum": ["speech", "research", "recall"] },
+        "tools": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/ToolName" } },
+        "modes": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["value", "when"], "additionalProperties": false,
+            "properties": { "value": { "type": "string", "minLength": 1 }, "when": { "type": "string", "minLength": 1 } }
+          }
+        }
+      }
+    },
+    "ToolCall": {
+      "oneOf": [
+        {
+          "type": "object", "required": ["name", "arguments"], "additionalProperties": false,
+          "properties": {
+            "name": { "const": "emit_message" },
+            "arguments": { "type": "object", "required": ["text"], "additionalProperties": false, "properties": { "text": { "type": "string", "minLength": 1 } } }
+          }
+        },
+        {
+          "type": "object", "required": ["name", "arguments"], "additionalProperties": false,
+          "properties": {
+            "name": { "const": "browse_page" },
+            "arguments": { "type": "object", "required": ["url"], "additionalProperties": false, "properties": { "url": { "type": "string", "pattern": "^https://" } } }
+          }
+        },
+        {
+          "type": "object", "required": ["name", "arguments"], "additionalProperties": false,
+          "properties": {
+            "name": { "const": "recall" },
+            "arguments": { "type": "object", "required": ["query"], "additionalProperties": false, "properties": { "query": { "type": "string", "minLength": 1 } } }
+          }
+        }
+      ]
+    },
+    "Input": {
+      "oneOf": [
+        {
+          "type": "object", "required": ["type"], "additionalProperties": false,
+          "properties": { "type": { "const": "belief_update" } }
+        },
+        {
+          "type": "object", "required": ["type", "text"], "additionalProperties": false,
+          "properties": {
+            "type": { "const": "user_message" }, "text": { "type": "string" },
+            "images": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/ImageId" } }
+          }
+        },
+        {
+          "type": "object", "required": ["type", "secondsSinceStart", "secondsSinceUserInput", "secondsSinceAgentOutput"], "additionalProperties": false,
+          "properties": {
+            "type": { "const": "tick" },
+            "secondsSinceStart": { "type": "number", "minimum": 0 },
+            "secondsSinceUserInput": { "type": ["number", "null"], "minimum": 0 },
+            "secondsSinceAgentOutput": { "type": ["number", "null"], "minimum": 0 },
+            "idleReviewAfterSeconds": { "type": "number", "minimum": 0 }
+          }
+        }
+      ]
+    },
+    "ImageId": { "description": "画像の SHA-256。GET /media/{id} で取る。", "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "HistoryEntry": {
+      "oneOf": [
+        {
+          "description": "ユーザーの入力。画像だけの入力では text が空になる。",
+          "type": "object", "required": ["type", "at", "text"], "additionalProperties": false,
+          "properties": {
+            "type": { "const": "user_input" }, "at": { "$ref": "#/$defs/Time" }, "text": { "type": "string" },
+            "images": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/ImageId" } }
+          }
+        },
+        {
+          "type": "object", "required": ["type", "id", "intentionId", "at", "endedAt", "trigger", "call", "status", "output"], "additionalProperties": false,
+          "properties": {
+            "type": { "const": "intention" },
+            "id": { "$ref": "#/$defs/Uuid" },
+            "intentionId": { "$ref": "#/$defs/Id" },
+            "at": { "$ref": "#/$defs/Time" },
+            "endedAt": { "oneOf": [{ "$ref": "#/$defs/Time" }, { "type": "null" }] },
+            "trigger": { "$ref": "#/$defs/Input" },
+            "call": { "oneOf": [{ "$ref": "#/$defs/ToolCall" }, { "type": "null" }] },
+            "status": { "enum": ["running", "completed", "interrupted", "failed"] },
+            "output": { "type": "string", "description": "ユーザーに届いた分の発話。" }
+          }
+        }
+      ]
+    },
+    "InternalRecord": {
+      "type": "object",
+      "required": ["id", "revision", "kind", "at", "status", "latencyMs", "title", "error"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "kind": { "enum": ["evaluation", "generation", "tool"] },
+        "at": { "$ref": "#/$defs/Time" },
+        "status": { "enum": ["running", "completed", "interrupted", "failed"] },
+        "latencyMs": { "type": ["number", "null"], "minimum": 0 },
+        "title": { "type": "string" },
+        "error": { "type": ["string", "null"] },
+        "waiting": { "type": "boolean" },
+        "decision": { "type": "object" },
+        "appraisal": { "type": "object" },
+        "tool": { "$ref": "#/$defs/ToolName" },
+        "means": { "enum": ["speech", "research", "recall"] }
+      }
+    }
+  }
+}

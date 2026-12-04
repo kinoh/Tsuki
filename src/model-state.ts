@@ -7,7 +7,7 @@ export function inputForModel(input: Input) {
     secondsSinceUserInput: input.secondsSinceUserInput,
     secondsSinceAgentOutput: input.secondsSinceAgentOutput,
     ...(input.idleReviewAfterSeconds === undefined ? {} : { idleReviewAfterSeconds: input.idleReviewAfterSeconds }),
-  } : { type: input.type };
+  } : input.type === "user_message" && input.images ? { type: input.type, images: input.images.length } : { type: input.type };
 }
 
 export function intentionForModel(intention: Intention) {

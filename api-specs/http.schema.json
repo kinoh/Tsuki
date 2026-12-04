@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tsuki.local/api-specs/http.schema.json",
+  "title": "Tsuki HTTP responses",
+  "$defs": {
+    "History": {
+      "description": "GET /history の応答。entries は古い順。",
+      "type": "object", "required": ["entries"], "additionalProperties": false,
+      "properties": { "entries": { "type": "array", "items": { "$ref": "events.schema.json#/$defs/HistoryEntry" } } }
+    },
+    "Trace": {
+      "description": "GET /internal-events/{id} の応答。モデルへの実際の入出力を含む。",
+      "type": "object", "required": ["id", "kind", "at", "status", "error", "latencyMs"],
+      "properties": {
+        "id": { "$ref": "events.schema.json#/$defs/Uuid" },
+        "kind": { "enum": ["evaluation", "generation", "tool"] },
+        "at": { "$ref": "events.schema.json#/$defs/Time" },
+        "status": { "enum": ["running", "completed", "interrupted", "failed"] },
+        "latencyMs": { "type": ["number", "null"] },
+        "error": { "oneOf": [{ "type": "null" }, { "type": "object", "required": ["name", "message"] }] }
+      }
+    },
+    "Error": {
+      "type": "object", "required": ["error"], "additionalProperties": false,
+      "properties": { "error": { "type": "string", "minLength": 1 } }
+    }
+  }
+}

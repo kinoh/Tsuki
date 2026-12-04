@@ -137,8 +137,9 @@ test("人格・B・D・I が判断に届き、選ばれた I が実行される�
     initialBeliefs: [...config.initialBeliefs, ...data.beliefs], initialDesires: data.desires, initialIntentions: data.intentions,
     models: new OpenAIModels({
       apiKey: "test-only", decisionModel: config.decisionModel, response: config.responseModel,
-      persona: data.persona, logger: f.logger,
+      persona: data.persona, logger: f.logger, loadImage: () => { throw new Error("unexpected image"); },
     }),
+    workingMemoryChars: config.workingMemoryChars, recallLimits: config.recall, traceLimit: config.traceLimit,
   });
   assert.deepEqual(agent.snapshot().intentions, f.state.intentions);
   assert.equal(agent.snapshot().execution, null);
@@ -191,8 +192,9 @@ test("I が空なら実行を選ばず、D の観測評価だけを行う", asyn
     initialBeliefs: data.beliefs, initialDesires: data.desires, initialIntentions: data.intentions,
     models: new OpenAIModels({
       apiKey: "test-only", decisionModel: config.decisionModel, response: config.responseModel,
-      persona: data.persona, logger: f.logger,
+      persona: data.persona, logger: f.logger, loadImage: () => { throw new Error("unexpected image"); },
     }),
+    workingMemoryChars: config.workingMemoryChars, recallLimits: config.recall, traceLimit: config.traceLimit,
   });
   agent.tick();
   await agent.idle();

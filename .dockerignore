@@ -4,5 +4,7 @@
 !package-lock.json
 !src/
 !src/**
+!api-specs/
+!api-specs/**
 !public/
 !public/**

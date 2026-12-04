@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tsuki.local/api-specs/commands.schema.json",
+  "title": "Tsuki realtime command",
+  "description": "クライアントが /ws へ送るコマンド。id は接続ごとに 1 以上の整数で、結果は同じ id の result イベントで返る。",
+  "type": "object",
+  "required": ["id", "type"],
+  "properties": {
+    "id": { "type": "integer", "minimum": 1 },
+    "type": { "enum": ["input", "set_mode", "advance_clock", "presence", "register_push"] }
+  },
+  "discriminator": { "propertyName": "type" },
+  "oneOf": [
+    { "$ref": "#/$defs/Input" },
+    { "$ref": "#/$defs/SetMode" },
+    { "$ref": "#/$defs/AdvanceClock" },
+    { "$ref": "#/$defs/Presence" },
+    { "$ref": "#/$defs/RegisterPush" }
+  ],
+  "$defs": {
+    "Input": {
+      "description": "ユーザーの発言。text と images の少なくとも一方が必要。画像は 4 枚まで、1 枚 4 MiB まで。",
+      "type": "object",
+      "required": ["id", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "type": { "const": "input" },
+        "text": { "type": "string" },
+        "images": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": ["mimeType", "data"],
+            "additionalProperties": false,
+            "properties": {
+              "mimeType": { "enum": ["image/png", "image/jpeg", "image/webp", "image/gif"] },
+              "data": { "type": "string", "description": "画像のバイト列の base64。", "minLength": 1, "maxLength": 5592408 }
+            }
+          }
+        }
+      }
+    },
+    "SetMode": {
+      "description": "自発行動の有無。設定ファイルへ保存し、全接続へ mode イベントで知らせる。",
+      "type": "object",
+      "required": ["id", "type", "mode"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "type": { "const": "set_mode" },
+        "mode": { "enum": ["active", "passive"] }
+      }
+    },
+    "AdvanceClock": {
+      "description": "検証用の時計を進める。dataDir: null のときだけ受け付ける。",
+      "type": "object",
+      "required": ["id", "type", "seconds"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "type": { "const": "advance_clock" },
+        "seconds": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "Presence": {
+      "description": "この接続の画面が見えているか。見えている接続が無いときに届いた発話を通知する。申告の無い接続は見えていないものとして扱う。",
+      "type": "object",
+      "required": ["id", "type", "visible"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "type": { "const": "presence" },
+        "visible": { "type": "boolean" }
+      }
+    },
+    "RegisterPush": {
+      "description": "通知を受け取る端末の FCM 登録トークン。",
+      "type": "object",
+      "required": ["id", "type", "token"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "type": { "const": "register_push" },
+        "token": { "type": "string", "minLength": 1, "maxLength": 4096 }
+      }
+    }
+  }
+}
