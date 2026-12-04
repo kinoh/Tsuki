@@ -31,7 +31,7 @@ tasks:
     cmds:
       - mkdir -p "{{.BACKUP_DIR}}"
       - docker compose --profile tools run --rm --no-deps -T backup sh -c "$(cat scripts/backup.sh)" backup archive stdout > "{{.BACKUP_DIR}}/{{.NAME}}.partial"
-      - tar -xzOf "{{.BACKUP_DIR}}/{{.NAME}}.partial" ./MANIFEST.sha256 > /dev/null
+      - tar -xzOf "{{.BACKUP_DIR}}/{{.NAME}}.partial" MANIFEST.sha256 > /dev/null
       - mv "{{.BACKUP_DIR}}/{{.NAME}}.partial" "{{.BACKUP_DIR}}/{{.NAME}}"
       - echo "saved {{.BACKUP_DIR}}/{{.NAME}}"
   backup:list:
