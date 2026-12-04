@@ -6,6 +6,9 @@ plugins {
     id("rust")
 }
 
+val firebaseSettings = listOf("FCM_APPLICATION_ID", "FCM_PROJECT_ID", "FCM_API_KEY")
+    .associateWith { System.getenv(it).orEmpty().trim() }
+
 val tauriProperties = Properties().apply {
     val propFile = file("tauri.properties")
     if (propFile.exists()) {
@@ -23,6 +26,10 @@ android {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        firebaseSettings.forEach { (name, value) ->
+            require(!value.contains('"') && !value.contains('\\')) { "$name contains a quote or backslash" }
+            buildConfigField("String", name, "\"$value\"")
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -58,16 +65,14 @@ rust {
     rootDirRel = "../../../"
 }
 
-// 通知（FCM）の設定は Firebase のプロジェクトごとの非公開ファイル。配布版では必須で、無ければビルドを止める。
+// 通知（FCM）の設定は、ビルド時の環境変数から BuildConfig に入れる。配布版では必須で、無ければビルドを止める。
 // 手元の debug ビルドは無くても作れ、そのときアプリは通知を登録しない理由をログに残す。
-val firebaseConfig = file("google-services.json")
-if (firebaseConfig.exists()) {
-    apply(plugin = "com.google.gms.google-services")
-} else {
-    logger.warn("google-services.json is missing: push notifications are disabled in this build")
+val missingFirebaseSettings = firebaseSettings.filterValues { it.isEmpty() }.keys
+if (missingFirebaseSettings.isNotEmpty()) {
+    logger.warn("${missingFirebaseSettings.joinToString()} not set: push notifications are disabled in this build")
     gradle.taskGraph.whenReady {
         if (allTasks.any { it.project == project && it.name.contains("Release") }) {
-            throw GradleException("google-services.json is required for release builds to receive push notifications")
+            throw GradleException("${missingFirebaseSettings.joinToString()} must be set for release builds to receive push notifications")
         }
     }
 }

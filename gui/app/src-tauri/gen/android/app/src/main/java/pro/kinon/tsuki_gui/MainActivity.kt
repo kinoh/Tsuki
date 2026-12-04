@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.messaging.FirebaseMessaging
 import org.json.JSONObject
 
@@ -95,8 +96,16 @@ class MainActivity : TauriActivity() {
     /** 通知の許可を確かめてからトークンを取る。許可が無ければ通知は登録しない */
     private fun preparePush() {
         if (FirebaseApp.getApps(this).isEmpty()) {
-            Log.w("Tsuki", "Push notifications are disabled: this build has no Firebase configuration")
-            return
+            val settings = listOf(BuildConfig.FCM_APPLICATION_ID, BuildConfig.FCM_PROJECT_ID, BuildConfig.FCM_API_KEY)
+            if (settings.any { it.isEmpty() }) {
+                Log.w("Tsuki", "Push notifications are disabled: this build has no Firebase settings")
+                return
+            }
+            FirebaseApp.initializeApp(this, FirebaseOptions.Builder()
+                .setApplicationId(BuildConfig.FCM_APPLICATION_ID)
+                .setProjectId(BuildConfig.FCM_PROJECT_ID)
+                .setApiKey(BuildConfig.FCM_API_KEY)
+                .build())
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {

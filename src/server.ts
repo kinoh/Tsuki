@@ -7,14 +7,15 @@ import { parseArgs } from "node:util";
 import { browsePage } from "./browser.ts";
 import { Agent, type AgentEvent, type Utterance } from "./agent.ts";
 import { Clock } from "./clock.ts";
-import { loadConfig, saveMode } from "./config.ts";
+import { loadConfig, migrateSettings, saveMode } from "./config.ts";
 import { checkCommand, type Command } from "./contract.ts";
 import { loadPersona, loadSeedIntentions, loadSeedState } from "./data.ts";
 import { migrateConversationDesireConditions } from "./desire-migrations.ts";
+import { addRecallIntention } from "./intention-migrations.ts";
 import { FileLogger } from "./logger.ts";
 import { ImageRejectedError, IMAGE_LIMITS, MediaStore } from "./media-store.ts";
 import { OpenAIModels } from "./openai-models.ts";
-import { FcmSender, loadServiceAccount, PushTokens } from "./push.ts";
+import { FcmSender, pushConfigFromEnv, PushTokens } from "./push.ts";
 import { MemoryStore, StateStore } from "./state-store.ts";
 import { TraceStore } from "./trace-store.ts";
 
@@ -26,7 +27,9 @@ const { configPath, config, dataDirectory, seedDirectory, checkSeed, logger } = 
       "seed-dir": { type: "string" }, "data-dir": { type: "string" }, "check-seed": { type: "boolean" },
     } });
     const configPath = resolve(values.config);
-    const config = loadConfig(configPath);
+    // 事前確認では設定ファイルを書き換えない。
+    const { settings, added: addedSettings } = migrateSettings(configPath, !values["check-seed"]);
+    const config = loadConfig(configPath, settings);
     const seed = values["seed-dir"];
     const data = values["data-dir"];
     if (seed !== undefined && !seed.trim()) throw new Error("--seed-dir requires a path");
@@ -36,6 +39,9 @@ const { configPath, config, dataDirectory, seedDirectory, checkSeed, logger } = 
     const dataDirectory = data !== undefined ? resolve(data) : seed === undefined ? config.dataDir : null;
     if (dataDirectory === seedDirectory) throw new Error("seedDir and dataDir must be different directories");
     const logger = new FileLogger(dataDirectory === null ? undefined : join(dataDirectory, "logs"), config.logRetentionDays);
+    if (addedSettings.length) {
+      logger.log("settings_migrated", { path: configPath, added: Object.fromEntries(addedSettings.map((key) => [key, config[key as keyof typeof config]])), written: !values["check-seed"] });
+    }
     return { configPath, config, dataDirectory, seedDirectory, checkSeed: values["check-seed"], logger };
   } catch (error) {
     console.error(JSON.stringify({ at: new Date().toISOString(), event: "startup_failed", message: error instanceof Error ? error.message : String(error) }));
@@ -51,10 +57,8 @@ const { persona, data, store, loaded, push } = (() => {
     const loaded = store?.load(() => loadSeedIntentions(seedPath), { write: !checkSeed });
     const data = loaded?.state ?? loadSeedState(seedPath, config.defaultDesireDynamics, logger);
     migrateConversationDesireConditions(data.desires, persona.counterpart, loaded ? "saved_state" : "seed", logger);
-    if (!data.intentions.some((i) => i.tools.includes("recall"))) {
-      throw new Error("an intention with the recall tool is required to reach beliefs outside working memory");
-    }
-    const push = config.pushServiceAccountFile === null ? null : loadServiceAccount(config.pushServiceAccountFile);
+    addRecallIntention(data.intentions, loaded ? "saved_state" : "seed", logger);
+    const push = pushConfigFromEnv(process.env);
     if (checkSeed) {
       logger.log("startup_check_passed", { source: loaded ? "saved_state" : "seed", push: push !== null });
       process.exit(0);
@@ -98,7 +102,7 @@ const traceStore = dataDirectory === null ? undefined : new TraceStore(join(data
 const journal = store ?? new MemoryStore();
 const pushTokens = new PushTokens(dataDirectory, logger);
 const fcm = push ? new FcmSender(push, logger) : null;
-logger.log(fcm ? "push_enabled" : "push_disabled", fcm ? { projectId: push!.project_id, devices: pushTokens.list().length } : { reason: "pushServiceAccountFile is null" });
+logger.log(fcm ? "push_enabled" : "push_disabled", fcm ? { projectId: push!.projectId, devices: pushTokens.list().length } : { reason: "FCM_PROJECT_ID and GCP_SERVICE_ACCOUNT_KEY are not set" });
 
 /** 見ている画面が無いときに届いた発話を、登録された端末へ知らせる */
 function notify(utterance: Utterance): void {

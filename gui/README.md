@@ -31,7 +31,7 @@ npm run tauri -- android dev
 
 ### 通知
 
-通知を受け取るには、Firebase のプロジェクトから取得した `google-services.json` を `src-tauri/gen/android/app/` に置く。このファイルは非公開で、リポジトリには含めない。配布版のビルドはこのファイルが無いと失敗する。CI ではシークレット `FCM_GOOGLE_SERVICES_JSON` から書き出す。手元の debug ビルドはファイルが無くても作れるが、通知は登録しない。ファイルを置く場合は、debug 版のアプリ ID `pro.kinon.tsuki_gui.local.debug` も Firebase に登録しておく。
+通知を受け取るには、ビルド時に Firebase の `FCM_APPLICATION_ID`・`FCM_PROJECT_ID`・`FCM_API_KEY` を環境変数で渡す。旧ランタイムと同じ値で、CI では同名の GitHub Secrets から渡す。配布版のビルドはこれらが無いと失敗する。手元の debug ビルドは無くても作れるが、通知は登録しない。
 
 アプリは起動時に通知の許可を求め、取得した登録トークンを会話画面からサーバーへ登録する。サーバーは、会話画面を見ている端末が無いときに届いた発話だけを通知する。
 

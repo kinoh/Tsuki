@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { ADDED_SETTINGS } from "../src/config.ts";
 import { join } from "node:path";
 import { test } from "node:test";
 import { contractViolation } from "../src/contract.ts";
@@ -75,14 +76,14 @@ test("画像付きの入力を保存して認識し、画像と履歴を HTTP �
 test("見ている画面が無いときの発話を登録端末へ通知し、無効になった端末を外す。見ている間は通知しない", { timeout: 15000 }, async (t) => {
   const f = await fixture(t);
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  const account = join(f.directory, "service-account.json");
-  await writeFile(account, JSON.stringify({
-    project_id: "test-project", client_email: "push@test-project.example", token_uri: "https://oauth2.example.test/token",
+  const key = JSON.stringify({
+    type: "service_account", client_email: "push@test-project.example", token_uri: "https://oauth2.example.test/token",
     private_key: privateKey.export({ type: "pkcs8", format: "pem" }),
-  }));
-  const configPath = join(f.directory, "config.json");
-  await writeFile(configPath, JSON.stringify({ ...JSON.parse(await readFile(configPath, "utf8")), pushServiceAccountFile: account }));
-  const server = f.start("agent");
+  });
+  const half = f.start("agent", true, { FCM_PROJECT_ID: "test-project" });
+  assert.equal((await half.exited)[0], 1);
+  assert.ok(half.logs.some((log) => log.event === "startup_failed" && log.message === "FCM_PROJECT_ID and GCP_SERVICE_ACCOUNT_KEY must be set together"));
+  const server = f.start("agent", false, { FCM_PROJECT_ID: "test-project", GCP_SERVICE_ACCOUNT_KEY: key });
   await server.waitLog((log) => log.event === "push_enabled");
   await server.waitLog((log) => log.event === "listening");
   for (const token of ["device-1", "expired-device"]) assert.equal((await command(f.base, { type: "register_push", token })).ok, true);
@@ -171,4 +172,43 @@ test("会話画面で画像を添付して送り、内部の記録を会話に�
   assert.equal(await list.locator("li").count(), 1);
   await page.getByRole("searchbox", { name: "ログを検索" }).fill("(");
   await page.getByText("正規表現として読めないため、文字列として検索している").waitFor();
+});
+
+test("後から加えた設定項目と思い出す I が無ければ、起動時に書き足して記録し、事前確認では書き換えない", { timeout: 15000 }, async (t) => {
+  const f = await fixture(t);
+  const example = JSON.parse(await readFile(join(import.meta.dirname, "..", "config.example.json"), "utf8"));
+  for (const [key, value] of Object.entries(ADDED_SETTINGS)) assert.deepEqual(example[key], value);
+  const configPath = join(f.directory, "config.json");
+  const current = JSON.parse(await readFile(configPath, "utf8"));
+  for (const key of Object.keys(ADDED_SETTINGS)) delete current[key];
+  await writeFile(configPath, JSON.stringify(current));
+  const seedPath = join(f.seed, "state.json");
+  const seed = JSON.parse(await readFile(seedPath, "utf8"));
+  seed.intentions = seed.intentions.filter((i: { tools: string[] }) => !i.tools.includes("recall"));
+  await writeFile(seedPath, JSON.stringify(seed));
+
+  const check = f.start("agent", true);
+  assert.equal((await check.exited)[0], 0);
+  const checked = JSON.parse(await readFile(configPath, "utf8"));
+  for (const key of Object.keys(ADDED_SETTINGS)) assert.equal(key in checked, false);
+  assert.equal(check.logs.find((log) => log.event === "settings_migrated")?.written, false);
+  assert.ok(check.logs.some((log) => log.event === "intention_migrated" && log.source === "seed"));
+
+  const server = f.start("agent");
+  await server.waitLog((log) => log.event === "listening");
+  const migrated = JSON.parse(await readFile(configPath, "utf8"));
+  for (const [key, value] of Object.entries(ADDED_SETTINGS)) assert.deepEqual(migrated[key], value);
+  assert.equal(migrated.mode, current.mode);
+  const recall = (await f.snapshot()).intentions.filter((i) => i.tools.includes("recall"));
+  assert.equal(recall.length, 1);
+  assert.equal(recall[0].means, "recall");
+  await server.waitLog((log) => log.event === "state_saved");
+  await server.stop();
+
+  // 保存した状態から再開しても、二重に加えない。
+  const again = f.start("agent");
+  await again.waitLog((log) => log.event === "listening");
+  assert.deepEqual((await f.snapshot()).intentions.filter((i) => i.tools.includes("recall")), recall);
+  assert.equal(again.logs.some((log) => ["intention_migrated", "settings_migrated"].includes(log.event)), false);
+  await again.stop();
 });

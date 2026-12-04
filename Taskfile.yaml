@@ -8,7 +8,7 @@ tasks:
   deploy:
     desc: Build and roll out Tsuki from CI, then wait for service health
     requires:
-      vars: [DOCKER_HOST, OPENAI_API_KEY, FCM_SERVICE_ACCOUNT_JSON]
+      vars: [DOCKER_HOST, OPENAI_API_KEY]
     cmds:
       - docker compose build tsuki
       - |
@@ -51,7 +51,7 @@ tasks:
   restore:
     desc: Verify an archive (FILE=path), check that Tsuki starts from it, then replace the data volume
     requires:
-      vars: [FILE, OPENAI_API_KEY, FCM_SERVICE_ACCOUNT_JSON]
+      vars: [FILE, OPENAI_API_KEY]
     preconditions:
       - sh: test -f "{{.FILE}}"
         msg: "archive not found: {{.FILE}}"
@@ -62,5 +62,6 @@ tasks:
       - docker compose --profile tools run --rm --no-deps -T restore-check node src/server.ts --config /etc/tsuki/config.json --data-dir /restore --check-seed > /dev/null
       - docker compose stop tsuki
       - docker compose -f compose.tools.yaml run --rm -T backup sh -c "$(cat scripts/backup.sh)" backup apply
-      - docker compose up --no-build --detach --wait --wait-timeout 120 tsuki
+      # 止めたコンテナをそのまま起動し、配備時の環境変数を引き継ぐ
+      - docker compose start --wait --wait-timeout 120 tsuki
       - docker compose -f compose.tools.yaml run --rm -T backup sh -c "$(cat scripts/backup.sh)" backup clear

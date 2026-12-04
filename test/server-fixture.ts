@@ -38,13 +38,13 @@ export async function fixture(t: TestContext) {
   config.outputCharsPerSecond = 10000;
   await writeFile(join(directory, "config.json"), JSON.stringify(config));
   const base = `http://127.0.0.1:${port}`;
-  function start(dataDir: string | null = null, checkSeed = false) {
+  function start(dataDir: string | null = null, checkSeed = false, env: Record<string, string> = {}) {
     const path = join(directory, "config.json");
     const settings = JSON.parse(readFileSync(path, "utf8"));
     writeFileSync(path, JSON.stringify({ ...settings, seedDir: seed, dataDir }));
     const args = checkSeed ? ["--check-seed"] : [];
     const child = spawn(process.execPath, ["--import", join(import.meta.dirname, "fixtures/evaluation-fetch.mjs"), "src/server.ts", ...args], {
-      cwd: directory, env: { ...process.env, OPENAI_API_KEY: "test-secret-never-record" }, stdio: ["ignore", "pipe", "pipe"],
+      cwd: directory, env: { ...process.env, FCM_PROJECT_ID: "", GCP_SERVICE_ACCOUNT_KEY: "", OPENAI_API_KEY: "test-secret-never-record", ...env }, stdio: ["ignore", "pipe", "pipe"],
     });
     let stderr = "";
     child.stderr.on("data", (chunk) => { stderr += chunk; });

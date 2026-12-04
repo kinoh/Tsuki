@@ -7,8 +7,9 @@ services:
     init: true
     environment:
       OPENAI_API_KEY: ${OPENAI_API_KEY:?required}
-    secrets:
-      - fcm_service_account
+      # 通知の送信先とサービスアカウント鍵。どちらも空なら通知を使わない
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+      GCP_SERVICE_ACCOUNT_KEY: ${GCP_SERVICE_ACCOUNT_KEY:-}
     volumes:
       - data:/data
       - type: bind
@@ -46,7 +47,3 @@ volumes:
   data:
   # 復元前の起動確認に使う一時領域。compose.tools.yaml の backup サービスと共有する
   restore:
-secrets:
-  # 通知の送信に使う Firebase のサービスアカウント鍵。起動設定の pushServiceAccountFile が /run/secrets/fcm_service_account を指す
-  fcm_service_account:
-    environment: FCM_SERVICE_ACCOUNT_JSON

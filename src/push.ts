@@ -7,14 +7,28 @@ const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 /** FCM の通知本文に載せる最大文字数。超えた分は省略記号に置き換える */
 const BODY_LIMIT = 1000;
 
-type ServiceAccount = { project_id: string; client_email: string; private_key: string; token_uri: string };
+export type PushConfig = { projectId: string; clientEmail: string; privateKey: string; tokenUri: string };
 
-export function loadServiceAccount(path: string): ServiceAccount {
-  const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-  for (const key of ["project_id", "client_email", "private_key", "token_uri"]) {
-    if (typeof raw[key] !== "string" || !(raw[key] as string).trim()) throw new Error(`${path}: "${key}" is missing or invalid`);
+/**
+ * 通知の設定を環境変数から読む。旧ランタイムと同じく、FCM_PROJECT_ID に送信先のプロジェクト、
+ * GCP_SERVICE_ACCOUNT_KEY にサービスアカウント鍵の JSON を置く。
+ * どちらも無ければ通知を使わない。片方だけ、または鍵が不正なら起動を止める。
+ */
+export function pushConfigFromEnv(env: NodeJS.ProcessEnv): PushConfig | null {
+  const projectId = env.FCM_PROJECT_ID?.trim() ?? "";
+  const key = env.GCP_SERVICE_ACCOUNT_KEY?.trim() ?? "";
+  if (!projectId && !key) return null;
+  if (!projectId || !key) throw new Error("FCM_PROJECT_ID and GCP_SERVICE_ACCOUNT_KEY must be set together");
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(key) as Record<string, unknown>;
+  } catch (error) {
+    throw new Error(`GCP_SERVICE_ACCOUNT_KEY is not JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
-  return raw as ServiceAccount;
+  for (const field of ["client_email", "private_key", "token_uri"]) {
+    if (typeof raw[field] !== "string" || !(raw[field] as string).trim()) throw new Error(`GCP_SERVICE_ACCOUNT_KEY: "${field}" is missing or invalid`);
+  }
+  return { projectId, clientEmail: raw.client_email as string, privateKey: raw.private_key as string, tokenUri: raw.token_uri as string };
 }
 
 /** 端末の登録。dataDir があればファイルに残す */
@@ -68,12 +82,12 @@ export class PushTokens {
 
 /** FCM HTTP v1 API で通知を送る。アクセストークンは期限の 1 分前まで使い回す */
 export class FcmSender {
-  private readonly account: ServiceAccount;
+  private readonly account: PushConfig;
   private readonly logger: Logger;
   private readonly fetch: typeof globalThis.fetch;
   private accessToken: { value: string; expiresAt: number } | null = null;
 
-  constructor(account: ServiceAccount, logger: Logger, fetch: typeof globalThis.fetch = globalThis.fetch) {
+  constructor(account: PushConfig, logger: Logger, fetch: typeof globalThis.fetch = globalThis.fetch) {
     this.account = account;
     this.logger = logger;
     this.fetch = fetch;
@@ -82,7 +96,7 @@ export class FcmSender {
   /** 無効になった端末は "unregistered" で返す。それ以外の失敗は例外 */
   async send(token: string, title: string, body: string, tag: string): Promise<"sent" | "unregistered"> {
     const text = body.length > BODY_LIMIT ? `${body.slice(0, BODY_LIMIT - 1)}…` : body;
-    const response = await this.fetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(this.account.project_id)}/messages:send`, {
+    const response = await this.fetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(this.account.projectId)}/messages:send`, {
       method: "POST",
       headers: { authorization: `Bearer ${await this.token()}`, "content-type": "application/json" },
       body: JSON.stringify({
@@ -106,10 +120,10 @@ export class FcmSender {
     const issuedAt = Math.floor(now / 1000);
     const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
     const unsigned = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({
-      iss: this.account.client_email, scope: FCM_SCOPE, aud: this.account.token_uri, iat: issuedAt, exp: issuedAt + 3600,
+      iss: this.account.clientEmail, scope: FCM_SCOPE, aud: this.account.tokenUri, iat: issuedAt, exp: issuedAt + 3600,
     })}`;
-    const signature = createSign("RSA-SHA256").update(unsigned).sign(this.account.private_key).toString("base64url");
-    const response = await this.fetch(this.account.token_uri, {
+    const signature = createSign("RSA-SHA256").update(unsigned).sign(this.account.privateKey).toString("base64url");
+    const response = await this.fetch(this.account.tokenUri, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${unsigned}.${signature}` }),
