@@ -1,0 +1,274 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "Tsuki realtime API",
+    "version": "1.0.0",
+    "description": "会話・状態・内部記録を 1 本の WebSocket で送受信する。認証は前段の conoha-admin が行い、Origin は同一オリジンだけを受け付ける。テキストフレームの JSON だけを扱い、バイナリは 1003、JSON でない本文は 1007、正の整数 id の無いコマンドは 1008 で閉じる。契約に合わないコマンドは接続を保ったまま ok: false の result で理由を返す。"
+  },
+  "defaultContentType": "application/json",
+  "channels": {
+    "realtime": {
+      "address": "/ws",
+      "messages": {
+        "Input": {
+          "$ref": "#/components/messages/Input"
+        },
+        "SetMode": {
+          "$ref": "#/components/messages/SetMode"
+        },
+        "AdvanceClock": {
+          "$ref": "#/components/messages/AdvanceClock"
+        },
+        "Presence": {
+          "$ref": "#/components/messages/Presence"
+        },
+        "RegisterPush": {
+          "$ref": "#/components/messages/RegisterPush"
+        },
+        "InternalSessionEvent": {
+          "$ref": "#/components/messages/InternalSessionEvent"
+        },
+        "SnapshotEvent": {
+          "$ref": "#/components/messages/SnapshotEvent"
+        },
+        "InternalEvent": {
+          "$ref": "#/components/messages/InternalEvent"
+        },
+        "ModeEvent": {
+          "$ref": "#/components/messages/ModeEvent"
+        },
+        "DeltaEvent": {
+          "$ref": "#/components/messages/DeltaEvent"
+        },
+        "TickSkippedEvent": {
+          "$ref": "#/components/messages/TickSkippedEvent"
+        },
+        "ResultEvent": {
+          "$ref": "#/components/messages/ResultEvent"
+        }
+      }
+    }
+  },
+  "operations": {
+    "receiveInput": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/realtime"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/realtime/messages/Input"
+        }
+      ]
+    },
+    "receiveSetMode": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/realtime"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/realtime/messages/SetMode"
+        }
+      ]
+    },
+    "receiveAdvanceClock": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/realtime"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/realtime/messages/AdvanceClock"
+        }
+      ]
+    },
+    "receivePresence": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/realtime"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/realtime/messages/Presence"
+        }
+      ]
+    },
+    "receiveRegisterPush": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/realtime"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/realtime/messages/RegisterPush"
+        }
+      ]
+    },
+    "sendInternalSessionEvent": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/realtime"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/realtime/messages/InternalSessionEvent"
+        }
+      ]
+    },
+    "sendSnapshotEvent": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/realtime"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/realtime/messages/SnapshotEvent"
+        }
+      ]
+    },
+    "sendInternalEvent": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/realtime"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/realtime/messages/InternalEvent"
+        }
+      ]
+    },
+    "sendModeEvent": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/realtime"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/realtime/messages/ModeEvent"
+        }
+      ]
+    },
+    "sendDeltaEvent": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/realtime"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/realtime/messages/DeltaEvent"
+        }
+      ]
+    },
+    "sendTickSkippedEvent": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/realtime"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/realtime/messages/TickSkippedEvent"
+        }
+      ]
+    },
+    "sendResultEvent": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/realtime"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/realtime/messages/ResultEvent"
+        }
+      ]
+    }
+  },
+  "components": {
+    "messages": {
+      "Input": {
+        "name": "input",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "./commands.schema.json#/$defs/Input"
+        }
+      },
+      "SetMode": {
+        "name": "set_mode",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "./commands.schema.json#/$defs/SetMode"
+        }
+      },
+      "AdvanceClock": {
+        "name": "advance_clock",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "./commands.schema.json#/$defs/AdvanceClock"
+        }
+      },
+      "Presence": {
+        "name": "presence",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "./commands.schema.json#/$defs/Presence"
+        }
+      },
+      "RegisterPush": {
+        "name": "register_push",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "./commands.schema.json#/$defs/RegisterPush"
+        }
+      },
+      "InternalSessionEvent": {
+        "name": "internal_session",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "./events.schema.json#/$defs/InternalSessionEvent"
+        }
+      },
+      "SnapshotEvent": {
+        "name": "snapshot",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "./events.schema.json#/$defs/SnapshotEvent"
+        }
+      },
+      "InternalEvent": {
+        "name": "internal",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "./events.schema.json#/$defs/InternalEvent"
+        }
+      },
+      "ModeEvent": {
+        "name": "mode",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "./events.schema.json#/$defs/ModeEvent"
+        }
+      },
+      "DeltaEvent": {
+        "name": "delta",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "./events.schema.json#/$defs/DeltaEvent"
+        }
+      },
+      "TickSkippedEvent": {
+        "name": "tick_skipped",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "./events.schema.json#/$defs/TickSkippedEvent"
+        }
+      },
+      "ResultEvent": {
+        "name": "result",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "./events.schema.json#/$defs/ResultEvent"
+        }
+      }
+    }
+  }
+}

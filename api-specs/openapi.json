@@ -1,0 +1,169 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Tsuki HTTP API",
+    "version": "1.0.0",
+    "description": "画面・履歴・画像・内部記録の取得。認証は前段の conoha-admin が行う。"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "稼働確認",
+        "responses": {
+          "204": {
+            "description": "稼働中"
+          }
+        }
+      }
+    },
+    "/": {
+      "get": {
+        "summary": "状態と内部記録の画面",
+        "responses": {
+          "200": {
+            "description": "HTML",
+            "content": {
+              "text/html": {}
+            }
+          }
+        }
+      }
+    },
+    "/gui": {
+      "get": {
+        "summary": "会話画面",
+        "responses": {
+          "200": {
+            "description": "HTML",
+            "content": {
+              "text/html": {}
+            }
+          }
+        }
+      }
+    },
+    "/history": {
+      "get": {
+        "summary": "before より前の履歴を新しい側から limit 件",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "この時刻より前。省略すると最新から。"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "古い順の履歴",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./http.schema.json#/$defs/History"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "不正な指定",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./http.schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/media/{id}": {
+      "get": {
+        "summary": "ユーザーが見せた画像",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "./events.schema.json#/$defs/ImageId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "画像のバイト列。保存時の種類で返す。",
+            "content": {
+              "image/png": {},
+              "image/jpeg": {},
+              "image/webp": {},
+              "image/gif": {}
+            }
+          },
+          "404": {
+            "description": "画像が無い",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./http.schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal-events/{id}": {
+      "get": {
+        "summary": "判断・生成・ツールの記録の本文。メモリになければ保持期間内の保存から探す",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "./events.schema.json#/$defs/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "記録",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./http.schema.json#/$defs/Trace"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "記録が無い",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./http.schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
