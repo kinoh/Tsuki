@@ -49,6 +49,7 @@ jobs:
         env:
           DOCKER_HOST: ssh://${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          FCM_SERVICE_ACCOUNT_JSON: ${{ secrets.FCM_SERVICE_ACCOUNT_JSON }}
         run: task deploy
       - name: Annotate deployment success
         run: |

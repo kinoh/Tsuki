@@ -7,6 +7,8 @@ services:
     init: true
     environment:
       OPENAI_API_KEY: ${OPENAI_API_KEY:?required}
+    secrets:
+      - fcm_service_account
     volumes:
       - data:/data
       - type: bind
@@ -33,17 +35,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
-  # バックアップと復元の作業用。通常の起動では動かない。
-  backup:
-    profiles: [tools]
-    image: debian:bookworm-slim
-    user: root
-    network_mode: none
-    working_dir: /
-    volumes:
-      - data:/data
-      - backups:/backups
-      - restore:/restore
   # 復元するデータで起動できるかを、運用中のデータに触れずに確かめる
   restore-check:
     profiles: [tools]
@@ -53,7 +44,9 @@ services:
       - restore:/restore
 volumes:
   data:
-  # 配備前の自動バックアップ。新しい 10 件を残す。
-  backups:
-  # 復元前の起動確認に使う一時領域
+  # 復元前の起動確認に使う一時領域。compose.tools.yaml の backup サービスと共有する
   restore:
+secrets:
+  # 通知の送信に使う Firebase のサービスアカウント鍵。起動設定の pushServiceAccountFile が /run/secrets/fcm_service_account を指す
+  fcm_service_account:
+    environment: FCM_SERVICE_ACCOUNT_JSON

@@ -67,7 +67,7 @@ Compose はこのディレクトリを `/run/tsuki/seed` に読み取り専用�
 
 ## バックアップと復元
 
-運用ボリューム（`data`）の全体を、全ファイルの SHA-256 の目録（`MANIFEST.sha256`）と作成時刻（`CREATED_AT`）付きの tar.gz にする。手元から実行するときは、配備と同じ `DOCKER_HOST` を設定し、リポジトリのルートで実行する。
+運用ボリューム（`data`）の全体を、全ファイルの SHA-256 の目録（`MANIFEST.sha256`）と作成時刻（`CREATED_AT`）付きの tar.gz にする。手元から実行するときは、配備と同じ `DOCKER_HOST` を設定し、リポジトリのルートで実行する。作業用のサービスは `compose.tools.yaml` にあり、`compose.yaml` と同じプロジェクトのボリュームを使う。バックアップの取得と一覧には Tsuki の鍵は要らない。
 
 - Deploy は切り替えの前に `task backup:snapshot` を実行し、配備先の `backups` ボリュームにアーカイブを残す。新しい 10 件だけを残す。
 - `task backup` は、その時点のアーカイブを手元の `./backup/`（`BACKUP_DIR` で変更できる）に取る。

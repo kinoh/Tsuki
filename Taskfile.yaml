@@ -8,7 +8,7 @@ tasks:
   deploy:
     desc: Build and roll out Tsuki from CI, then wait for service health
     requires:
-      vars: [DOCKER_HOST, OPENAI_API_KEY]
+      vars: [DOCKER_HOST, OPENAI_API_KEY, FCM_SERVICE_ACCOUNT_JSON]
     cmds:
       - docker compose build tsuki
       - |
@@ -21,7 +21,7 @@ tasks:
   backup:snapshot:
     desc: Save the data volume on the Docker host, keeping the newest 10 snapshots
     cmds:
-      - docker compose --profile tools run --rm --no-deps -T backup sh -c "$(cat scripts/backup.sh)" backup archive snapshot
+      - docker compose -f compose.tools.yaml run --rm -T backup sh -c "$(cat scripts/backup.sh)" backup archive snapshot
   backup:
     desc: Download a fresh archive of the data volume with its manifest to BACKUP_DIR (default ./backup)
     vars:
@@ -30,14 +30,14 @@ tasks:
         sh: echo "tsuki-data-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
     cmds:
       - mkdir -p "{{.BACKUP_DIR}}"
-      - docker compose --profile tools run --rm --no-deps -T backup sh -c "$(cat scripts/backup.sh)" backup archive stdout > "{{.BACKUP_DIR}}/{{.NAME}}.partial"
+      - docker compose -f compose.tools.yaml run --rm -T backup sh -c "$(cat scripts/backup.sh)" backup archive stdout > "{{.BACKUP_DIR}}/{{.NAME}}.partial"
       - tar -xzOf "{{.BACKUP_DIR}}/{{.NAME}}.partial" MANIFEST.sha256 > /dev/null
       - mv "{{.BACKUP_DIR}}/{{.NAME}}.partial" "{{.BACKUP_DIR}}/{{.NAME}}"
       - echo "saved {{.BACKUP_DIR}}/{{.NAME}}"
   backup:list:
     desc: List the snapshots kept on the Docker host
     cmds:
-      - docker compose --profile tools run --rm --no-deps -T backup ls -l /backups
+      - docker compose -f compose.tools.yaml run --rm -T backup ls -l /backups
   backup:fetch:
     desc: Download a snapshot kept on the Docker host (NAME=tsuki-data-....tar.gz) to BACKUP_DIR
     requires:
@@ -46,21 +46,21 @@ tasks:
       BACKUP_DIR: '{{.BACKUP_DIR | default "./backup"}}'
     cmds:
       - mkdir -p "{{.BACKUP_DIR}}"
-      - docker compose --profile tools run --rm --no-deps -T backup cat "/backups/{{base .NAME}}" > "{{.BACKUP_DIR}}/{{base .NAME}}.partial"
+      - docker compose -f compose.tools.yaml run --rm -T backup cat "/backups/{{base .NAME}}" > "{{.BACKUP_DIR}}/{{base .NAME}}.partial"
       - mv "{{.BACKUP_DIR}}/{{base .NAME}}.partial" "{{.BACKUP_DIR}}/{{base .NAME}}"
   restore:
     desc: Verify an archive (FILE=path), check that Tsuki starts from it, then replace the data volume
     requires:
-      vars: [FILE]
+      vars: [FILE, OPENAI_API_KEY, FCM_SERVICE_ACCOUNT_JSON]
     preconditions:
       - sh: test -f "{{.FILE}}"
         msg: "archive not found: {{.FILE}}"
     cmds:
       - echo "Saving the current data before restoring"
       - task: backup:snapshot
-      - docker compose --profile tools run --rm --no-deps -T backup sh -c "$(cat scripts/backup.sh)" backup check < "{{.FILE}}"
+      - docker compose -f compose.tools.yaml run --rm -T backup sh -c "$(cat scripts/backup.sh)" backup check < "{{.FILE}}"
       - docker compose --profile tools run --rm --no-deps -T restore-check node src/server.ts --config /etc/tsuki/config.json --data-dir /restore --check-seed > /dev/null
       - docker compose stop tsuki
-      - docker compose --profile tools run --rm --no-deps -T backup sh -c "$(cat scripts/backup.sh)" backup apply
+      - docker compose -f compose.tools.yaml run --rm -T backup sh -c "$(cat scripts/backup.sh)" backup apply
       - docker compose up --no-build --detach --wait --wait-timeout 120 tsuki
-      - docker compose --profile tools run --rm --no-deps -T backup sh -c "$(cat scripts/backup.sh)" backup clear
+      - docker compose -f compose.tools.yaml run --rm -T backup sh -c "$(cat scripts/backup.sh)" backup clear

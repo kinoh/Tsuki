@@ -1,0 +1,17 @@
+# 運用データのバックアップと復元の作業用。compose.yaml と同じプロジェクトのボリュームを使い、Tsuki の鍵は要らない。
+name: tsuki
+services:
+  backup:
+    image: debian:bookworm-slim
+    user: root
+    network_mode: none
+    working_dir: /
+    volumes:
+      - data:/data
+      - backups:/backups
+      - restore:/restore
+volumes:
+  data:
+  # 配備前の自動バックアップ。新しい 10 件を残す。
+  backups:
+  restore:
