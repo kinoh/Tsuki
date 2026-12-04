@@ -28,7 +28,7 @@ case "$mode" in
     if [ "$target" = stdout ]; then
       archive
     elif [ "$target" = snapshot ]; then
-      name="tsuki-data-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+      name="tsuki-data-$(date -u +%Y%m%dT%H%M%S%3NZ).tar.gz"
       archive > "/backups/$name.partial"
       mv "/backups/$name.partial" "/backups/$name"
       ls -1 /backups | grep -E '^tsuki-data-[0-9TZ]+\.tar\.gz$' | LC_ALL=C sort -r | tail -n +11 | while IFS= read -r old; do
