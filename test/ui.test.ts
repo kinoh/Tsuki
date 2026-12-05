@@ -57,30 +57,22 @@ function page(fetch?: typeof globalThis.fetch, command?: (type: string, fields: 
   return { node, send: (event: unknown) => receive(event) };
 }
 
-test("I 欄は起動時から意図を表示し、実行の終了後も表示を保つ", () => {
+test("最後の操作が終わっても高覚醒の状態が表示される", () => {
   const { node, send } = page();
   const snapshot: Snapshot = {
-    clock: { now: "2026-11-15T00:00:00Z", advancedMs: 0, canAdvance: true }, beliefs: [], desires: [], history: [], execution: null, activeIntentionId: null,
-    memory: { workingMemoryChars: 24000, usedChars: 0, archivedBeliefs: 0 },
-    intentions: [{
-      id: "speak", text: "相手に話す", means: "speech", tools: ["emit_message"],
-      modes: [{ value: "雑談する", when: "相手が語る・訊く" }],
-    }],
+    clock: { now: "2026-11-15T00:00:00Z", advancedMs: 0, canAdvance: true }, beliefs: [], desires: [], history: [], execution: null,
+    arousal: "low", memory: { workingMemoryChars: 24000, usedChars: 0, archivedBeliefs: 0 },
   };
   const render = () => send({ type: "snapshot", snapshot });
   render();
-  assert.match(node("intention").text(), /相手に話す/);
-  assert.match(node("intention").text(), /未選択/);
-  assert.match(node("intention").text(), /雑談する/);
-  snapshot.activeIntentionId = "speak";
-  snapshot.execution = { id: "run-1", intentionId: "speak", call: { name: "emit_message", arguments: { text: "やあ" } } };
+  assert.equal(node("arousal").textContent, "低覚醒");
+  snapshot.arousal = "high";
+  snapshot.execution = { id: "run-1", call: { name: "emit_message", arguments: { text: "やあ" } } };
   render();
-  assert.match(node("intention").text(), /実行中/);
+  assert.match(node("arousal").textContent, /高覚醒.*emit_message/);
   snapshot.execution = null;
   render();
-  assert.match(node("intention").text(), /相手に話す/);
-  assert.match(node("intention").text(), /継続中/);
-  assert.doesNotMatch(node("intention").text(), /なし/);
+  assert.equal(node("arousal").textContent, "高覚醒");
 });
 
 test("自発行動はサーバーの値を表示し、保存に失敗したら元に戻す", async () => {
@@ -104,7 +96,7 @@ test("時刻操作は検証モードにだけ表示する", () => {
   for (const canAdvance of [false, true]) {
     send({ type: "snapshot", snapshot: {
       clock: { now: "2026-11-16T00:00:00Z", advancedMs: 0, canAdvance },
-      beliefs: [], desires: [], intentions: [], activeIntentionId: null, execution: null, history: [],
+      beliefs: [], desires: [], arousal: "low", execution: null, history: [],
     } });
     for (const id of ["clock-custom", "clock-minutes", "clock-advanced"]) {
       assert.equal(node(id).hidden, !canAdvance);
@@ -130,8 +122,8 @@ test("待機の評価だけ表示を切り替え、履歴の順番と開いた�
   const details = waitingRow.elements("details")[0];
   details.open = true;
   await details.dispatch("toggle");
-  for (const action of ["set_intention", "change_intention"]) {
-    send({ type: "internal", record: { ...evaluationRecord, id: action, waiting: false, decision: { decision: { action, intentionId: "speak" } } } });
+  for (const action of ["wake", "defer"]) {
+    send({ type: "internal", record: { ...evaluationRecord, id: action, waiting: false, decision: { decision: { action } } } });
   }
   for (const kind of ["generation", "tool"]) {
     send({ type: "internal", record: { ...evaluationRecord, id: kind, kind, decision: null, appraisal: null } });
@@ -183,7 +175,7 @@ test("評価は行動判断と D の評価を1行にまとめ、API 入出力を
   const event = { type: "internal", record: evaluationRecord };
   send({ type: "internal_session", id: "session1" });
   send({ type: "snapshot", snapshot: {
-    clock: { now: "2026-11-15T00:00:00Z", advancedMs: 0 }, beliefs: [], intentions: [], history: [], execution: null, activeIntentionId: null,
+    clock: { now: "2026-11-15T00:00:00Z", advancedMs: 0 }, beliefs: [], history: [], execution: null, arousal: "low",
     desires: [{ id: "desire-uuid", text: "知識を広げたい", baseline: 0.5, level: 0.8, tickThreshold: 0.65, actionThreshold: 0.45, eligible: true }],
   } });
   assert.match(node("desires").text(), /行動閾値 0.450/);
@@ -234,7 +226,7 @@ test("失敗の詳細を開き、取得失敗を再試行できる", async () =>
 test("生成・配信の状態を同じ行へ更新し、開いた詳細も最新の入出力に更新する", async () => {
   let trace: any = { kind: "generation", request: { input: "生成入力" }, response: null, result: null };
   const { node, send } = page(async () => Response.json(trace));
-  const generation = { ...evaluationRecord, id: "generation", kind: "generation", means: "speech", status: "running", revision: 1, decision: undefined, appraisal: undefined };
+  const generation = { ...evaluationRecord, id: "generation", kind: "generation", status: "running", revision: 1, decision: undefined, appraisal: undefined };
   send({ type: "internal", record: generation });
   const details = node("internal-events").elements("details")[0];
   details.open = true;
@@ -256,22 +248,22 @@ test("生成・配信の状態を同じ行へ更新し、開いた詳細も最�
 
 
 test("decision の結果・確率と appraisal の値は元の用語を表示する", async () => {
-  const d = { action: "set_intention", intentionId: "research", confidence: 1, probabilities: [
-    { intentionId: "research", probability: 0.8 },
-    { intentionId: "speak", probability: 0.2 },
+  const d = { action: "wake", confidence: 1, probabilities: [
+    { action: "wake", probability: 0.8 },
+    { action: "defer", probability: 0.2 },
   ] };
   const record = { ...evaluationRecord, waiting: false, decision: { decision: d } };
   const trace = { ...record, calls: {} };
   const { node, send } = page(async () => Response.json(trace));
   send({ type: "internal", record });
   const details = node("internal-events").elements("details")[0];
-  assert.match(details.elements("summary")[0].text(), /decision.*set_intention/);
+  assert.match(details.elements("summary")[0].text(), /decision.*wake/);
   details.open = true;
   await details.dispatch("toggle");
-  for (const term of ["set_intention", "probabilities", "induced"]) assert.ok(details.text().includes(term));
+  for (const term of ["wake", "probabilities", "induced"]) assert.ok(details.text().includes(term));
   assert.doesNotMatch(details.text(), /行動判断|実行開始|実行切替|実行継続|待機/);
-  send({ type: "internal", record: { ...record, revision: 3, decision: { ...record.decision, decision: { ...d, action: "change_intention" } } } });
-  assert.match(details.elements("summary")[0].text(), /decision.*change_intention/);
+  send({ type: "internal", record: { ...record, revision: 3, decision: { ...record.decision, decision: { ...d, action: "defer" } } } });
+  assert.match(details.elements("summary")[0].text(), /decision.*defer/);
 });
 
 test("評価の詳細で選ばれた充足条件と変化量がわかる", async () => {

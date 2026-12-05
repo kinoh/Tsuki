@@ -13,7 +13,7 @@ import { test } from "node:test";
 import { fixture } from "./server-fixture.ts";
 import type { AgentState, Snapshot } from "../src/agent.ts";
 
-test("指定先へ更新時に保存し、強制終了後も同じ BDI・会話から再開する。指定なしは従来どおり", { timeout: 10000 }, async (t) => {
+test("指定先へ更新時に保存し、強制終了後も同じ覚醒状態・会話から再開する。指定なしは従来どおり", { timeout: 10000 }, async (t) => {
   const f = await fixture(t);
   const stateDirectory = join(f.directory, "agent data");
   const statePath = join(stateDirectory, "state.json");
@@ -26,18 +26,17 @@ test("指定先へ更新時に保存し、強制終了後も同じ BDI・会話�
   await command(f.base, { type: "input", text: "GENERATE_REPLY 保存する会話" });
   await first.waitLog((log) => log.event === "evaluation_completed" && log.trace.context.observation?.type === "agent_utterance");
   const saved: AgentState = JSON.parse(await readFile(statePath, "utf8"));
-  assert.equal(saved.version, 5);
-  assert.equal(saved.activeIntentionId, saved.intentions[0].id);
+  assert.equal(saved.version, 6);
+  assert.ok(saved.activationId);
   assert.ok(saved.beliefs.some((b) => b.source === "user" && b.text.includes("保存する会話")));
-  assert.ok(saved.history.some((h) => h.type === "intention" && h.status === "completed" && h.output === "こんにちは"));
+  assert.ok(saved.history.some((h) => h.type === "execution" && h.status === "completed" && h.output === "こんにちは"));
   await first.stop("SIGKILL");
   const second = f.start(stateDirectory);
   await second.waitLog((log) => log.event === "listening");
   const restored = await f.snapshot();
   assert.deepEqual(restored.beliefs, saved.beliefs);
-  assert.deepEqual(restored.intentions, saved.intentions);
   assert.deepEqual(restored.history, saved.history);
-  assert.equal(restored.activeIntentionId, saved.activeIntentionId);
+  assert.equal(restored.arousal, "high");
   assert.equal(restored.execution, null);
   assert.equal(restored.clock.advancedMs, 0);
   assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")).desires, saved.desires);
@@ -50,7 +49,7 @@ test("指定先へ更新時に保存し、強制終了後も同じ BDI・会話�
   assert.equal(debugListening.logFile.startsWith(join(homedir(), ".local/state/tsuki/logs/")), true);
   const fresh = await f.snapshot();
   assert.deepEqual(fresh.history, []);
-  assert.equal(fresh.activeIntentionId, null);
+  assert.equal(fresh.arousal, "low");
   assert.ok(!fresh.beliefs.some((b) => b.text.includes("保存する会話")));
   assert.equal(fresh.clock.canAdvance, true);
   assert.equal((await command(f.base, { type: "advance_clock", seconds: 60 })).ok, true);
@@ -102,7 +101,7 @@ test("旧会話Dを初期化と復元で移行し、事前確認では保存せ�
   const saved: AgentState = JSON.parse(await readFile(statePath, "utf8"));
   assert.deepEqual(saved.desires[0].activatedBy, [`${counterpart}から話しかけられる`]);
   const newConditions = { activatedBy: saved.desires[0].activatedBy, satisfiedBy: saved.desires[0].satisfiedBy };
-  assert.ok(saved.history.some((h) => h.type === "intention" && h.output === "こんにちは"));
+  assert.ok(saved.history.some((h) => h.type === "execution" && h.output === "こんにちは"));
   Object.assign(saved.desires[0], oldConditions, { level: 0.6161234 });
   const previous = JSON.stringify(saved);
   await writeFile(statePath, previous);
@@ -249,7 +248,7 @@ test("通常起動と配備前チェックは初期 BDI ファイルがなくて
   assert.ok(badIdentity.logs.some((log) => log.event === "startup_failed" && log.message.includes("subject")));
 });
 
-test("初回は初期 BDI が必須で、旧状態の移行には初期の I だけを使う", { timeout: 10000 }, async (t) => {
+test("初回は初期状態が必要で、旧形式を復元するときは保存済みの情報で移行する", { timeout: 10000 }, async (t) => {
   const f = await fixture(t);
   const seedPath = join(f.seed, "state.json");
   const first = f.start("agent");
@@ -257,21 +256,19 @@ test("初回は初期 BDI が必須で、旧状態の移行には初期の I だ
   await first.stop();
   const stateFile = join(f.directory, "agent", "state.json");
   const saved = JSON.parse(await readFile(stateFile, "utf8"));
-  const legacy = JSON.stringify({ ...saved, version: 3, intentions: saved.intentions.filter((i: { means: string }) => i.means === "speech") });
+  const legacy = JSON.stringify({ ...saved, version: 3, activeIntentionId: "old-conversation" });
   await writeFile(stateFile, legacy);
   await rm(seedPath);
-  const missing = f.start("agent", true);
-  assert.equal((await missing.exited)[0], 1);
+  const check = f.start("agent", true);
+  assert.equal((await check.exited)[0], 0);
   assert.equal(await readFile(stateFile, "utf8"), legacy);
-
-  await writeFile(seedPath, JSON.stringify({ version: 2, intentions: saved.intentions }));
   const migrating = f.start("agent");
   await migrating.waitLog((log) => log.event === "listening");
-  assert.deepEqual((await f.snapshot()).intentions, saved.intentions);
+  assert.equal((await f.snapshot()).arousal, "high");
   await migrating.stop();
   const fresh = f.start("fresh", true);
   assert.equal((await fresh.exited)[0], 1);
-  assert.ok(fresh.logs.some((log) => log.event === "startup_failed" && log.message.includes("beliefs")));
+  assert.ok(fresh.logs.some((log) => log.event === "startup_failed" && log.message.includes("state.json")));
 });
 
 test("会話画面は小窓と携帯で同じ発話を受け取り、送信失敗時は下書きを残す", { timeout: 10000 }, async (t) => {

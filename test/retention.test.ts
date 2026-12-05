@@ -59,13 +59,12 @@ test("メモリに置くトレースは上限までで、確定した古いも�
     perceive: async () => [],
     appraise: async (ctx) => ctx.desires.map((d) => ({ desireId: d.id, effect: "none", confidence: 1, probabilities: [{ effect: "none", probability: 1 }] })),
     decide: async () => { throw new Error("unexpected decision"); },
-    continueIntention: async () => { throw new Error("unexpected continuation"); },
-    act: async () => { throw new Error("unexpected action"); },
+    act: async () => ({ name: "end_activity", arguments: {} }),
   };
   const agent = new Agent({
     clock: new Clock(Date.now), models, browse: async () => { throw new Error("unexpected"); }, logger: { log() {} },
     initialBeliefs: [], initialDesires: [{ text: "会話", baseline: 0.1, returnSeconds: 60, tickThreshold: 0.9, satisfyAmount: 0.1, induceAmount: 0.1 }],
-    initialIntentions: [], idleIntentionReviewSeconds: 1800, outputCharsPerSecond: 1000,
+    outputCharsPerSecond: 1000,
     workingMemoryChars: 10000, recallLimits: { maxBeliefs: 1, maxChars: 100 }, traceLimit: 3,
     emit() {}, recordTrace: (t) => recorded.push(t),
   });
@@ -75,11 +74,12 @@ test("メモリに置くトレースは上限までで、確定した古いも�
   }
   const records = agent.internalHistory();
   assert.equal(records.length, 3);
-  assert.equal(recorded.length, 5);
+  assert.equal(recorded.length, 10);
   assert.equal(agent.internalTrace(recorded[0].id), undefined);
-  assert.equal(agent.internalTrace(recorded[4].id)?.id, recorded[4].id);
+  assert.equal(agent.internalTrace(recorded.at(-1)!.id)?.id, recorded.at(-1)!.id);
   // 記録には B と履歴の全体を複製しない。
-  const context = recorded[4].kind === "evaluation" ? recorded[4].context as Record<string, unknown> : {};
+  const latest = recorded.at(-1)!;
+  const context = latest.kind === "evaluation" ? latest.context as Record<string, unknown> : {};
   assert.equal(context.beliefs, undefined);
   assert.equal(context.history, undefined);
 });

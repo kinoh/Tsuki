@@ -1,24 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { EvaluationContext, ModelIO, ExecutionContext, Intention } from "../src/agent.ts";
+import type { EvaluationContext, ModelIO, ExecutionContext } from "../src/agent.ts";
 import { inputForModel, stateForModel } from "../src/model-state.ts";
 import { OpenAIModels } from "../src/openai-models.ts";
 
-const intention: Intention = {
-  id: "ANALYTICS_INTENTION_UUID", text: "相手に話す", means: "speech", tools: ["emit_message"],
-  modes: [{ value: "確かめる", when: "曖昧な情報がある" }],
-};
 function context(): ExecutionContext {
   return {
     now: "2026-11-15T00:00:00Z", clock: { now: "ANALYTICS_CLOCK", advancedMs: 987654, canAdvance: true },
     beliefs: [{ id: "ANALYTICS_BELIEF_UUID", text: "ユーザーは紅茶について確かめたいと言った", source: "user",
-      recordedAt: "ANALYTICS_TIMESTAMP", keys: ["ANALYTICS_KEYS"], metadata: { executionId: "ANALYTICS_EXECUTION_UUID", intentionId: intention.id } }],
+      recordedAt: "ANALYTICS_TIMESTAMP", keys: ["ANALYTICS_KEYS"], metadata: { executionId: "ANALYTICS_EXECUTION_UUID" } }],
     desires: [{ id: "ANALYTICS_DESIRE_UUID", text: "知識を広げたい", baseline: 0.5, level: 0.6, tickThreshold: 0.45, actionThreshold: 0.45, eligible: true }],
     memory: { workingMemoryChars: 1000, usedChars: 20, archivedBeliefs: 0 },
-    intentions: [intention], activeIntentionId: intention.id,
-    execution: { id: "ANALYTICS_EXECUTION_UUID", intentionId: intention.id, call: null },
+    arousal: "high",
+    execution: { id: "ANALYTICS_EXECUTION_UUID", call: null },
     history: [{ type: "user_input", at: "ANALYTICS_TIMESTAMP", text: "ANALYTICS_HISTORY_ONLY" }],
-    trigger: { type: "user_message", text: "ANALYTICS_TRIGGER_ONLY" }, intention,
+    trigger: { type: "user_message", text: "ANALYTICS_TRIGGER_ONLY" }, messages: [], feedback: null,
   };
 }
 const models = () => new OpenAIModels({ apiKey: "test-only", decisionModel: "stub", response: { model: "stub" },
@@ -26,7 +22,7 @@ const models = () => new OpenAIModels({ apiKey: "test-only", decisionModel: "stu
   loadImage: (id) => ({ mimeType: "image/png", data: Buffer.from(`IMAGE_BYTES_${id}`) }) });
 const toolOutput = (name: string, args: unknown) => ({ type: "function_call", call_id: "ANALYTICS_PROVIDER_CALL", name, arguments: JSON.stringify(args) });
 
-test("実行リクエストは I の発話ツールを許可し、分析メタデータや別の会話コンテキストを渡さない", async (t) => {
+test("実行リクエストは行動と覚醒制御のツールを渡し、分析メタデータや別の会話コンテキストを渡さない", async (t) => {
   let request: Record<string, any>;
   t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
     request = JSON.parse(init.body as string);
@@ -35,7 +31,7 @@ test("実行リクエストは I の発話ツールを許可し、分析メタ�
   });
   const call = await models().act(context(), new AbortController().signal);
   assert.deepEqual(call, { name: "emit_message", arguments: { text: "紅茶" } });
-  assert.deepEqual(request!.tools.map((tool: { name: string }) => tool.name), ["emit_message"]);
+  assert.deepEqual(request!.tools.map((tool: { name: string }) => tool.name), ["emit_message", "browse_page", "recall", "wait_for_input", "end_activity"]);
   assert.equal(request!.tool_choice, "required");
   assert.equal(request!.parallel_tool_calls, false);
   assert.equal(request!.store, false);
@@ -49,50 +45,29 @@ test("実行リクエストは I の発話ツールを許可し、分析メタ�
   assert.deepEqual(input.beliefs, [context().beliefs[0].text]);
 });
 
-test("decision は更新済み B を受け、番号による選択を内部の I・D の ID に戻す", async (t) => {
+test("decisionModel は更新済み B を受け、起床と待機から選ぶ", async (t) => {
   const ctx = context();
   let request: Record<string, any>;
   t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
     request = JSON.parse(init.body as string);
     return new Response(JSON.stringify({ model: "stub", answers: [
-      { name: "action", type: "choice", choice: "intention:0", confidence: 1, probabilities: [{ value: "intention:0", probability: 1 }] },
+      { name: "wake", type: "choice", choice: "wake", confidence: 1, probabilities: [{ value: "wake", probability: 1 }] },
       { name: "desire_0", type: "choice", choice: "induced", confidence: 1, probabilities: [{ value: "induced", probability: 1 }] },
     ] }), { headers: { "content-type": "application/json" } });
   });
   const evaluation: EvaluationContext = {
     ...ctx, execution: null, input: { type: "belief_update" }, observedBeliefs: ctx.beliefs,
-    observation: { type: "execution_ended", call: null, intentionId: intention.id, executionId: "ANALYTICS_EXECUTION_UUID", status: "failed" },
+    observation: { type: "execution_ended", call: null, executionId: "ANALYTICS_EXECUTION_UUID", status: "failed" },
   };
   const model = models();
   const appraisals = await model.appraise(evaluation);
   assert.equal(appraisals[0].desireId, ctx.desires[0].id);
   assert.deepEqual(request!.questions.map((q: { name: string }) => q.name), ["desire_0"]);
-  const selection = { ...evaluation, intentions: [intention, { ...intention, id: "second" }], eligibleDesireIds: [ctx.desires[0].id] };
-  const decision = await model.decide(selection);
-  assert.equal(decision.intentionId, intention.id);
-  assert.deepEqual(request!.questions.map((q: { name: string }) => q.name), ["action"]);
-  assert.deepEqual(request!.questions[0].choices.map((c: { value: string }) => c.value), ["intention:0", "intention:1"]);
+  const decision = await model.decide({ ...evaluation, eligibleDesireIds: [ctx.desires[0].id] });
+  assert.equal(decision.action, "wake");
+  assert.deepEqual(request!.questions[0].choices.map((c: { value: string }) => c.value), ["wake", "defer"]);
   assert.deepEqual(request!.input[1].content[0].data.eligible_desires, ["知識を広げたい"]);
   assert.ok(!JSON.stringify(request!).includes("ANALYTICS_"));
-  const input = request!.input[1].content[0].data;
-  assert.deepEqual(input.new_beliefs, input.beliefs);
-  assert.equal(input.observation, undefined);
-  assert.equal(input.history, undefined);
-});
-
-test("I が 1 つなら通信せずに確定し、複数の候補から no_op が返れば拒否する", async (t) => {
-  const ctx = context();
-  const selection = { ...ctx, observedBeliefs: [], observation: null, input: ctx.trigger, eligibleDesireIds: [ctx.desires[0].id] };
-  let calls = 0;
-  t.mock.method(globalThis, "fetch", async () => {
-    calls++;
-    return Response.json({ answers: [{ name: "action", type: "choice", choice: "no_op", confidence: 1, probabilities: [] }] });
-  });
-  const model = models();
-  assert.equal((await model.decide(selection)).intentionId, intention.id);
-  assert.equal(calls, 0);
-  await assert.rejects(model.decide({ ...selection, intentions: [intention, { ...intention, id: "second" }] }), /unknown choice/);
-  assert.equal(calls, 1);
 });
 
 test("各 D の充足条件を判定の選択肢に対応付け、候補にない条件は拒否する", async (t) => {
@@ -134,7 +109,7 @@ test("通常の文章・複数呼び出し・未許可ツール・不正引数�
   const call = toolOutput("emit_message", { text: "紅茶" });
   for (const invalid of [
     [], [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "hello" }] }], [call, call],
-    [toolOutput("unknown", { text: "hello" })], [toolOutput("emit_message", { text: "" })],
+    [toolOutput("end_activity", { ignored: true })], [toolOutput("unknown", { text: "hello" })], [toolOutput("emit_message", { text: "" })],
   ]) {
     output = invalid;
     await assert.rejects(model.act(context(), signal));
@@ -146,8 +121,8 @@ test("通常の文章・複数呼び出し・未許可ツール・不正引数�
 
 
 test("沈黙の長さは判断に渡し、未配信の発話や分析用時刻は渡さない", () => {
-  assert.deepEqual(inputForModel({ type: "tick", secondsSinceStart: 999, secondsSinceUserInput: 300, secondsSinceAgentOutput: 120 }), {
-    type: "tick", secondsSinceUserInput: 300, secondsSinceAgentOutput: 120,
+  assert.deepEqual(inputForModel({ type: "tick", secondsSinceStart: 999, secondsSinceUserInput: 300, secondsSinceAgentOutput: 120, secondsSinceFeedback: 30 }), {
+    type: "tick", secondsSinceUserInput: 300, secondsSinceAgentOutput: 120, secondsSinceFeedback: 30,
   });
   const ctx = context();
   ctx.execution!.call = { name: "emit_message", arguments: { text: "UNDELIVERED_TEXT" } };
@@ -229,6 +204,7 @@ test("画像を見せた入力への判断と実行には画像そのものを�
   const image = "c".repeat(64);
   const ctx = context();
   ctx.trigger = { type: "user_message", text: "見て", images: [image] };
+  ctx.messages = [{ type: "user_input", at: ctx.now, text: "見て", images: [image] }];
   const captured: ModelIO[] = [];
   await models().act(ctx, new AbortController().signal, (io) => captured.push(io));
   const content = requests[0].input[0].content;

@@ -1,7 +1,6 @@
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
-import { TOOL_NAMES, type ToolName } from "./tools.ts";
-import { INTENTION_MEANS, type Belief, type DesireConfig, type DesireDynamics, type Intention, type Logger, type SatisfactionCondition } from "./agent.ts";
+import { type Belief, type DesireConfig, type DesireDynamics, type Logger, type SatisfactionCondition } from "./agent.ts";
 
 export type Persona = {
   personality: string;
@@ -12,7 +11,6 @@ export type Persona = {
 type SeedState = {
   beliefs: Omit<Belief, "source">[];
   desires: DesireConfig[];
-  intentions: Intention[];
 };
 
 function invalid(path: string, key: string): never {
@@ -91,26 +89,6 @@ function seedRecord(value: unknown, path: string, key: string, ids: Set<string>)
   return { item, id, text: str(item.text, path, `${key}.text`) };
 }
 
-function parseIntentions(value: unknown, path: string, ids: Set<string>): Intention[] {
-  return list(value, path, "intentions").map((value, i): Intention => {
-    const key = `intentions[${i}]`;
-    const { item, id, text } = seedRecord(value, path, key, ids);
-    if (!INTENTION_MEANS.includes(item.means as Intention["means"])) invalid(path, `${key}.means`);
-    const tools = strings(item.tools, path, `${key}.tools`);
-    if (!tools.length || new Set(tools).size !== tools.length || tools.some((name) => !TOOL_NAMES.includes(name as ToolName))) invalid(path, `${key}.tools`);
-    const modes = list(item.modes, path, `${key}.modes`).map((value, j) => {
-      const at = `${key}.modes[${j}]`;
-      const entry = object(value, path, at);
-      return { value: str(entry.value, path, `${at}.value`), when: str(entry.when, path, `${at}.when`) };
-    });
-    return { id, text, means: item.means as Intention["means"], tools: tools as ToolName[], modes };
-  });
-}
-
-export function loadSeedIntentions(path: string): Intention[] {
-  return parseIntentions(readSeed(path).intentions, path, new Set());
-}
-
 export function loadSeedState(path: string, defaultDesireDynamics: DesireDynamics, logger: Logger): SeedState {
   const raw = readSeed(path);
   const ids = new Set<string>();
@@ -137,11 +115,10 @@ export function loadSeedState(path: string, defaultDesireDynamics: DesireDynamic
       satisfiedBy: parseSatisfactionConditions(item.satisfiedBy, path, `${key}.satisfiedBy`),
     };
   });
-  const intentions = parseIntentions(raw.intentions, path, ids);
   logger.log("seed_state_loaded", {
     statePath: path,
-    beliefs: beliefs.length, desires: desires.length, intentions: intentions.length,
+    beliefs: beliefs.length, desires: desires.length,
     defaultedDesireIds, defaultDesireDynamics,
   });
-  return { beliefs, desires, intentions };
+  return { beliefs, desires };
 }

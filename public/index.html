@@ -26,7 +26,7 @@
   li { padding: 4px 0; border-bottom: 1px solid var(--line); }
   .id { font: 11px ui-monospace, monospace; color: var(--dim); margin-right: 6px; }
   .tag { font-size: 11px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--line); margin-right: 6px; }
-  .tag.set_intention, .tag.change_intention { border-color: var(--accent); color: var(--accent); }
+  .tag.wake { border-color: var(--accent); color: var(--accent); }
   .err { color: var(--bad); }
   summary { cursor: pointer; overflow-wrap: anywhere; }
   .event-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -78,7 +78,7 @@
     <button type="button" id="clock-custom">進める</button>
   </div>
   <div id="state">
-    <h2>I（意図）</h2><ul id="intention"></ul>
+    <h2>覚醒状態</h2><div id="arousal"></div>
     <h2>D（願望）</h2><ul id="desires"></ul>
     <h2>内部イベント（開始が新しい順）</h2>
     <label class="event-filter"><input id="show-waiting" type="checkbox" checked>待機を表示</label>
@@ -96,7 +96,7 @@ const el = (tag, cls, text) => {
   return e;
 };
 const time = (iso) => new Date(iso).toLocaleTimeString();
-let snapshot = { clock: null, beliefs: [], desires: [], intentions: [], activeIntentionId: null, execution: null, history: [] };
+let snapshot = { clock: null, beliefs: [], desires: [], arousal: "low", execution: null, history: [] };
 
 // 時計の出どころはサーバー。届いた時刻を基準に、次の更新が届くまでの表示だけを補間する
 let clockBase = null;
@@ -161,20 +161,7 @@ function renderList(id, items) {
 }
 
 function renderState() {
-  $("intention").replaceChildren(...snapshot.intentions.map((intention) => {
-    const li = el("li");
-    const running = snapshot.execution?.intentionId === intention.id;
-    li.append(
-      el("span", "id", intention.id),
-      el("span", "tag", running ? "実行中" : snapshot.activeIntentionId === intention.id ? "継続中" : "未選択"),
-      document.createTextNode(intention.text),
-    );
-    li.append(el("div", "meta", intention.tools.join(" · ")));
-    for (const mode of intention.modes) {
-      li.append(el("div", "meta", `${mode.value}（${mode.when}）`));
-    }
-    return li;
-  }));
+  $("arousal").textContent = [snapshot.arousal === "high" ? "高覚醒" : "低覚醒", snapshot.execution?.call?.name].filter(Boolean).join("　");
   $("desires").replaceChildren(...snapshot.desires.map((d) => {
     const li = el("li");
     const pass = d.eligible;
@@ -209,7 +196,7 @@ function describeInput(input) {
   if (input.type === "user_message") return `user: ${input.text}`;
   if (input.type === "belief_update") return "B更新";
   const s = (v) => (v === null ? "-" : `${v}s`);
-  return `tick (user ${s(input.secondsSinceUserInput)} / agent ${s(input.secondsSinceAgentOutput)})`;
+  return `${input.type} (user ${s(input.secondsSinceUserInput)} / agent ${s(input.secondsSinceAgentOutput)})`;
 }
 
 const eventRows = new Map();
@@ -223,13 +210,12 @@ function renderEventVisibility(row) {
 $("show-waiting").addEventListener("change", () => {
   for (const row of eventRows.values()) renderEventVisibility(row);
 });
-const intentionName = (id) => snapshot.intentions.find((item) => item.id === id)?.text ?? "不明な意図";
 const desireName = (id) => snapshot.desires.find((item) => item.id === id)?.text ?? "不明な願望";
 function eventName(record) {
   return record.kind === "tool" ? `tool　${record.tool}` : record.kind;
 }
 function actionText(decision) {
-  return `${decision.action}${decision.intentionId ? `　${intentionName(decision.intentionId)}` : ""}`;
+  return decision.action;
 }
 function loadTrace(id, revision) {
   if (eventRequests.get(id)?.revision !== revision) {
@@ -284,7 +270,7 @@ function renderEventDetail(body, trace) {
       show("decision", {
         result: actionText(d), confidence: d.confidence,
         staleExecution: trace.decision.staleExecution, superseded: trace.decision.superseded,
-        probabilities: d.probabilities.map((p) => ({ choice: p.action ?? intentionName(p.intentionId), probability: p.probability })),
+        probabilities: d.probabilities.map((p) => ({ choice: p.action ?? p.intentionId, probability: p.probability })),
       });
     }
     if (trace.appraisal) show("appraisal（D の評価）", trace.appraisal.results.map((result) => {
@@ -448,7 +434,7 @@ function receive(event) {
     serverMode = event.mode;
     renderMode();
   } else if (event.type === "delta") {
-    const entry = snapshot.history.find((h) => h.type === "intention" && h.id === event.executionId);
+    const entry = snapshot.history.find((h) => h.type === "execution" && h.id === event.executionId);
     if (entry) { entry.output += event.delta; renderChat(); }
   } else if (event.type === "internal") {
     addInternal(event.record);

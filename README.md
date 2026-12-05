@@ -2,7 +2,7 @@
 
 ### Features
 
-- **Conversation**: Chat and spontaneous speech driven by beliefs, desires, and intentions
+- **Conversation**: Chat and spontaneous speech guided by beliefs, desires, and low or high arousal
 - **Web Research**: Read public web pages during conversations
 - **Memory**: Keep recent beliefs in working memory and recall older ones by searching for them
 - **Images**: Look at images shown in the conversation
@@ -31,6 +31,8 @@ cd gui/app
 npm ci
 npm run dev
 ```
+
+High arousal delivers a heartbeat to the response model every `heartbeatIntervalSeconds` (60 seconds in the example configuration). The response model can read a page, follow its links, and reply in the same activity. It can wait for feedback or end the activity and return to low arousal.
 
 ### Architecture
 

@@ -1,158 +1,86 @@
 import assert from "node:assert/strict";
-import { command, connect } from "./realtime-client.ts";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
-import { homedir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { contractViolation } from "../src/contract.ts";
+import { command, connect } from "./realtime-client.ts";
+import { fixture } from "./server-fixture.ts";
 
-test("HTTP から判断・評価・失敗の全文を取得し、再接続でも履歴を参照できる（外部 API なし）", { timeout: 10000 }, async (t) => {
-  const root = join(import.meta.dirname, "..");
-  const parent = join(homedir(), ".local/state/tsuki/tests");
-  await mkdir(parent, { recursive: true });
-  const dir = await mkdtemp(join(parent, "evaluation-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  for (const path of ["src", "public", "api-specs", "package.json"]) await cp(join(root, path), join(dir, path), { recursive: true });
-  await symlink(join(root, "node_modules"), join(dir, "node_modules"), "dir");
-  const portServer = createServer();
-  portServer.listen(0, "127.0.0.1");
-  await once(portServer, "listening");
-  const address = portServer.address();
-  assert.ok(address && typeof address !== "string");
-  const port = address.port;
-  await new Promise<void>((resolve) => portServer.close(() => resolve()));
-  const config = JSON.parse(await readFile(join(root, "config.example.json"), "utf8"));
-  config.host = "127.0.0.1";
-  config.port = port;
-  config.seedDir = join(import.meta.dirname, "fixtures/seed");
-  config.dataDir = null;
-  config.tickIntervalSeconds = 3600;
-  config.outputCharsPerSecond = 10000;
-  await writeFile(join(dir, "config.json"), JSON.stringify(config));
-  const child = spawn(process.execPath, ["--import", join(import.meta.dirname, "fixtures/evaluation-fetch.mjs"), "src/server.ts"], {
-    cwd: dir, env: { ...process.env, OPENAI_API_KEY: "test-secret-never-record" }, stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stderr = "";
-  child.stderr.on("data", (chunk) => { stderr += chunk; });
-  const exited = once(child, "exit");
-  t.after(async () => { child.kill("SIGTERM"); await exited; });
-  const lines = createInterface({ input: child.stdout });
-  let logFile = "";
-  await new Promise<void>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("exit", (code) => reject(new Error(`server exited ${code}: ${stderr}`)));
-    lines.on("line", (line) => {
-      const event = JSON.parse(line);
-      if (event.event === "listening") { logFile = event.logFile; resolve(); }
-    });
-  });
-  const base = `http://127.0.0.1:${port}`;
-  const { events: stream } = await connect(base);
-  t.after(() => stream.return(undefined));
-  async function next(type: string) {
-    for (let value = await stream.next(); !value.done; value = await stream.next()) {
-      assert.equal(contractViolation("events.schema.json", value.value), null, JSON.stringify(value.value).slice(0, 300));
-      if (value.value.type === type) return value.value;
-    }
-    throw new Error(`missing ${type}`);
-  }
-  const session = await next("internal_session");
-  assert.equal((await fetch(`${base}/internal-events/00000000-0000-4000-8000-000000000000`)).status, 404);
-  const text = "入力".repeat(10000) + "入力の末尾";
-  assert.equal((await command(base, { type: "input", text })).ok, true);
-  async function completed(kind: string) {
-    while (true) {
-      const event = await next("internal");
-      if (event.record.kind === kind && event.record.status !== "running") return event;
-    }
-  }
-  const decision = await completed("evaluation");
-  assert.equal(decision.record.waiting, true);
-  assert.equal(decision.record.decision, undefined);
-  assert.equal(decision.record.id, decision.record.appraisal.id);
-  assert.ok(decision.record.appraisal.results.every((result: { before: number; after: number }) => result.after === result.before));
-  const detailResponse = await fetch(`${base}/internal-events/${decision.record.id}`);
-  assert.equal(detailResponse.headers.get("cache-control"), "no-store");
-  const trace = await detailResponse.json();
+test("高覚醒の heartbeat は設定した間隔で届き、保留された入力とともに応答側が終了を決める", { timeout: 10000 }, async (t) => {
+  const f = await fixture(t);
+  const path = join(f.directory, "config.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  await writeFile(path, JSON.stringify({ ...config, mode: "passive", heartbeatIntervalSeconds: 120 }));
+  const server = f.start();
+  await server.waitLog((l) => l.event === "listening");
+  const send = async (fields: Record<string, unknown>) => assert.equal((await command(f.base, fields)).ok, true);
+  await send({ type: "input", text: "GENERATE_REPLY" });
+  await server.waitLog((l) => l.event === "response_control" && l.call.name === "wait_for_input");
+  assert.equal((await f.snapshot()).arousal, "high");
+  await send({ type: "input", text: "相槌" });
+  await server.waitLog((l) => l.event === "decision" && l.decision.action === "defer");
+  const beats = () => server.logs.filter(l => l.event === "generation_start" && l.trace.context.trigger.type === "heartbeat");
+  await send({ type: "advance_clock", seconds: 110 });
+  assert.equal(beats().length, 0);
+  await send({ type: "advance_clock", seconds: 11 });
+  await server.waitLog((l) => l.event === "arousal_changed" && l.arousal === "low");
+  assert.equal(beats().length, 1);
+  assert.equal((await f.snapshot()).arousal, "low");
+  const trace = await (await fetch(`${f.base}/internal-events/${beats()[0].trace.id}`)).json();
   assert.equal(contractViolation("http.schema.json#/$defs/Trace", trace), null);
-  assert.equal(trace.status, "completed");
-  assert.equal(trace.context.input.text, text);
-  assert.ok(JSON.stringify(trace.calls.appraisal.request).includes("入力の末尾"));
-  assert.equal(trace.calls.appraisal.response.extra, "応答の末尾");
-  assert.equal(trace.calls.appraisal.response.usage.total_tokens, 42);
-  assert.equal(trace.calls.appraisal.httpStatus, 200);
-  assert.equal(trace.calls.selection, undefined);
-  assert.ok(!JSON.stringify(trace).includes("test-secret-never-record"));
-  assert.equal(trace.context.evaluationTraces, undefined);
-  await command(base, { type: "input", text: "FAIL_EVALUATION" });
-  const failure = await completed("evaluation");
-  const failed = await (await fetch(`${base}/internal-events/${failure.record.id}`)).json();
-  assert.equal(failed.status, "failed");
-  assert.equal(failed.calls.appraisal.httpStatus, 400);
-  assert.equal(failed.calls.appraisal.response.extra, "エラー本文の末尾");
-  assert.ok(failed.calls.appraisal.request);
-  assert.ok(failed.error.message.includes("評価失敗"));
-  assert.deepEqual(await (await fetch(`${base}/internal-events/${decision.record.id}`)).json(), trace);
-  await command(base, { type: "input", text: "GENERATE_REPLY" });
-  const generation = await completed("generation");
-  const generated = await (await fetch(`${base}/internal-events/${generation.record.id}`)).json();
-  assert.equal(generated.status, "completed");
-  assert.equal(generated.request.tool_choice, "required");
+  const input = JSON.parse(trace.request.input);
+  assert.deepEqual(input.messages, [{ text: "相槌", imageCount: 0 }]);
+  assert.ok(input.input.secondsSinceFeedback >= 120);
+  assert.equal(trace.result.name, "end_activity");
+  await send({ type: "advance_clock", seconds: 240 });
+  assert.equal(beats().length, 1);
+});
+
+test("再接続後も発火、評価・生成の失敗、実行結果を元の API 入出力まで追える", { timeout: 10000 }, async (t) => {
+  const f = await fixture(t);
+  const server = f.start();
+  const listening = await server.waitLog((l) => l.event === "listening");
+  const traceFor = async (id: string) => {
+    const res = await fetch(`${f.base}/internal-events/${id}`);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    const trace = await res.json();
+    assert.equal(contractViolation("http.schema.json#/$defs/Trace", trace), null);
+    return trace;
+  };
+  assert.equal((await fetch(`${f.base}/internal-events/00000000-0000-4000-8000-000000000000`)).status, 404);
+  const text = "入力".repeat(10000) + "GENERATE_REPLY 入力の末尾";
+  await command(f.base, { type: "input", text });
+  const tool = await server.waitLog((l) => l.event === "tool_end");
+  const executed = await traceFor(tool.trace.id);
+  const generated = await traceFor(executed.generationId);
+  const evaluated = await traceFor(generated.evaluationId);
+  assert.equal(evaluated.context.input.text, text);
+  assert.equal(evaluated.generationId, generated.id);
+  assert.equal(evaluated.decision, null);
+  assert.equal(evaluated.calls.appraisal.response.extra, "応答の末尾");
   assert.equal(generated.response.extra, "生成応答の末尾");
-  assert.equal(generated.response.usage.total_tokens, 24);
-  assert.deepEqual(generated.result, { name: "emit_message", arguments: { text: "こんにちは" } });
-  const tool = await completed("tool");
-  const executed = await (await fetch(`${base}/internal-events/${tool.record.id}`)).json();
-  assert.equal(executed.result.output, "こんにちは");
-  assert.equal(executed.generationId, generated.id);
-  assert.equal(executed.executionId, generated.executionId);
-  const parentTrace = await (await fetch(`${base}/internal-events/${generated.evaluationId}`)).json();
-  assert.equal(parentTrace.calls.selection.request.questions[0].name, "action");
-  assert.equal(parentTrace.calls.appraisal.request.questions[0].name, "desire_0");
-  assert.equal(parentTrace.generationId, generated.id);
-  assert.equal(parentTrace.executionId, executed.id);
-  assert.ok(!JSON.stringify(generated.request).includes(parentTrace.id));
   assert.ok(!JSON.stringify(generated.request).includes(executed.id));
-  const followup = await completed("evaluation");
-  const followupTrace = await (await fetch(`${base}/internal-events/${followup.record.id}`)).json();
-  assert.equal(followupTrace.causeExecutionId, executed.id);
-  assert.equal(followupTrace.decision.decision.action, "hold");
-  const elapsed = 6.5 * 3600;
-  assert.equal((await command(base, { type: "advance_clock", seconds: elapsed })).ok, true);
-  const review = await completed("evaluation");
-  const reviewed = await (await fetch(`${base}/internal-events/${review.record.id}`)).json();
-  const reviewInput = reviewed.calls.continuation.request.input[1].content[0].data;
-  assert.ok(reviewInput.input.idleReviewAfterSeconds >= elapsed);
-  assert.ok(reviewInput.eligible_desires.includes("知識を広げたい"));
-  assert.equal(reviewed.decision.decision.action, "finish");
-  assert.equal((await next("snapshot")).snapshot.activeIntentionId, null);
-  await command(base, { type: "input", text: "FAIL_GENERATION" });
-  const generationFailure = await completed("generation");
-  const failedGeneration = await (await fetch(`${base}/internal-events/${generationFailure.record.id}`)).json();
-  assert.equal(failedGeneration.status, "failed");
-  assert.equal(failedGeneration.httpStatus, 502);
-  assert.equal(failedGeneration.response, "生成失敗の本文");
-  assert.ok(failedGeneration.request);
-  await completed("evaluation"); // 失敗を B に反映した後の判断
-  await stream.return(undefined);
-  const replay: unknown[] = [];
-  for await (const event of (await connect(base)).events) {
+  assert.deepEqual(executed.result, { output: "こんにちは" });
+  await server.waitLog((l) => l.event === "response_control");
+  await command(f.base, { type: "input", text: "FAIL_EVALUATION" });
+  const failure = await server.waitLog((l) => l.event === "evaluation_failed");
+  assert.equal((await traceFor(failure.id)).calls.appraisal.httpStatus, 400);
+  await command(f.base, { type: "input", text: "FAIL_GENERATION" });
+  const generationFailure = await server.waitLog((l) => l.event === "generation_ended" && l.trace.status === "failed");
+  const failed = await traceFor(generationFailure.trace.id);
+  assert.equal(failed.httpStatus, 502);
+  assert.equal(failed.response, "生成失敗の本文");
+  const ids = new Set<string>();
+  for await (const event of (await connect(f.base)).events) {
+    assert.equal(contractViolation("events.schema.json", event), null);
     if (event.type === "mode") break;
-    replay.push(event);
+    if (event.type === "internal") {
+      assert.ok(!ids.has(event.record.id));
+      ids.add(event.record.id);
+    }
   }
-  assert.deepEqual(replay[0], session);
-  const records = replay.filter((event: any) => event.type === "internal").map((event: any) => event.record);
-  assert.equal(new Set(records.map((record) => record.id)).size, records.length);
-  assert.equal(records.filter((record) => record.kind === "generation").length, 2);
-  assert.equal(records.filter((record) => record.kind === "tool").length, 1);
-  assert.deepEqual(records.find((record) => record.id === decision.record.id), decision.record);
-  assert.deepEqual(records.find((record) => record.id === failure.record.id), failure.record);
-  for (const record of records) assert.match(record.id, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
-  const log = await readFile(logFile, "utf8");
+  for (const id of [executed.id, generated.id, evaluated.id, failure.id, failed.id]) assert.ok(ids.has(id));
+  const log = await readFile(listening.logFile, "utf8");
   assert.ok(log.includes("evaluation_io"));
   assert.ok(!log.includes("test-secret-never-record"));
 });

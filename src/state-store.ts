@@ -2,11 +2,11 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rm
 import { open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { INTENTION_MEANS, StateSaveError, trimHistory, type AgentState, type Belief, type HistoryEntry, type Input, type Intention, type Logger } from "./agent.ts";
+import { StateSaveError, trimHistory, type AgentState, type Belief, type HistoryEntry, type Input, type Logger } from "./agent.ts";
 import { parseDynamics, parseSatisfactionConditions } from "./data.ts";
-import { parseToolCall, TOOL_NAMES, type ToolName } from "./tools.ts";
+import { parseToolCall } from "./tools.ts";
 
-export const STATE_VERSION = 5;
+export const STATE_VERSION = 6;
 
 /** Agent が要求する書き込み。呼び出しはすべて非同期で、要求の順に永続化する */
 export interface AgentStore {
@@ -64,7 +64,7 @@ export class StateStore implements AgentStore {
    * 保存済みの状態を読む。旧形式は移行し、移行結果をその場で保存してから返す。
    * write: false の事前確認では、どのファイルも書き換えない。
    */
-  load(loadSeedIntentions: () => Intention[] = () => [], options: { write?: boolean } = {}): LoadedState | undefined {
+  load(options: { write?: boolean } = {}): LoadedState | undefined {
     const write = options.write ?? true;
     let contents: string;
     try {
@@ -85,28 +85,17 @@ export class StateStore implements AgentStore {
       const raw = JSON.parse(contents);
       state = parseState(raw, this.path);
       fromVersion = raw.version;
-      if (fromVersion < 4) {
-        const added = loadSeedIntentions().filter((i) => i.tools.includes("browse_page") && !state.intentions.some((stored) => stored.id === i.id));
-        state.intentions.push(...structuredClone(added));
-        this.logger.log("state_migrated", {
-          path: this.path, fromVersion, toVersion: 4, addedIntentionIds: added.map((i) => i.id), lastBeliefChangeAt: state.lastBeliefChangeAt,
-        });
-      }
       if (fromVersion < 5) {
-        const added = loadSeedIntentions().filter((i) => i.tools.includes("recall") && !state.intentions.some((stored) => stored.id === i.id));
-        state.intentions.push(...structuredClone(added));
         // 全履歴を持つ旧形式は、確定した履歴をジャーナルへ移し、直近だけを残す。
         migratedHistory = state.history.filter((entry) => entry.type === "user_input" || entry.status !== "running");
         state.history = trimHistory(state.history);
-        this.logger.log("state_migrated", {
-          path: this.path, fromVersion, toVersion: 5, addedIntentionIds: added.map((i) => i.id),
-          journaledEntries: migratedHistory.length, keptEntries: state.history.length,
-        });
       }
+      if (fromVersion < STATE_VERSION) this.logger.log("state_migrated", { path: this.path, fromVersion, toVersion: STATE_VERSION,
+        arousal: state.activationId ? "high" : "low", journaledEntries: migratedHistory.length });
       archive = this.readArchive();
       this.logger.log("state_loaded", {
         path: this.path, savedAt: state.savedAt,
-        beliefs: state.beliefs.length, archivedBeliefs: archive.length, desires: state.desires.length, intentions: state.intentions.length,
+        beliefs: state.beliefs.length, archivedBeliefs: archive.length, desires: state.desires.length, arousal: state.activationId ? "high" : "low",
       });
     } catch (error) {
       this.logger.log("state_load_failed", { path: this.path, message: message(error) });
@@ -318,7 +307,7 @@ export class MemoryStore implements AgentStore {
 }
 
 function historyKey(entry: HistoryEntry): string {
-  return entry.type === "intention" ? `intention:${entry.id}` : `user_input:${entry.at}:${entry.text}`;
+  return entry.type === "execution" ? `execution:${entry.id}` : `user_input:${entry.at}:${entry.text}`;
 }
 
 async function appendDurably(path: string, text: string): Promise<void> {
@@ -384,7 +373,7 @@ export function parseBelief(value: unknown, key: string, path: string): Belief {
     const meta = object(item.metadata, `${key}.metadata`);
     metadata = {
       ...(meta.executionId === undefined ? {} : { executionId: text(meta.executionId, `${key}.metadata.executionId`) }),
-      ...(meta.intentionId === undefined ? {} : { intentionId: text(meta.intentionId, `${key}.metadata.intentionId`) }),
+      ...(meta.activationId === undefined ? {} : { activationId: text(meta.activationId, `${key}.metadata.activationId`) }),
     };
   }
   return {
@@ -403,14 +392,12 @@ function parseInput(value: unknown, key: string, path: string): Input {
     const images = item.images === undefined ? undefined : strings(item.images, `${key}.images`);
     return { type: item.type, text: text(item.text, `${key}.text`, images !== undefined), ...(images ? { images } : {}) };
   }
-  if (item.type !== "tick") return invalid(`${key}.type`);
+  if (item.type !== "tick" && item.type !== "heartbeat") return invalid(`${key}.type`);
   return {
     type: item.type, secondsSinceStart: number(item.secondsSinceStart, `${key}.secondsSinceStart`),
     secondsSinceUserInput: nullableNumber(item.secondsSinceUserInput, `${key}.secondsSinceUserInput`),
     secondsSinceAgentOutput: nullableNumber(item.secondsSinceAgentOutput, `${key}.secondsSinceAgentOutput`),
-    ...(item.idleReviewAfterSeconds === undefined ? {} : {
-      idleReviewAfterSeconds: number(item.idleReviewAfterSeconds, `${key}.idleReviewAfterSeconds`),
-    }),
+    ...(item.secondsSinceFeedback === undefined ? {} : { secondsSinceFeedback: number(item.secondsSinceFeedback, `${key}.secondsSinceFeedback`) }),
   };
 }
 
@@ -423,14 +410,15 @@ export function parseHistoryEntry(value: unknown, key: string, path: string): Hi
     if (images && !images.length) invalid(`${key}.images`);
     return { type: item.type, at, text: text(item.text, `${key}.text`, images !== undefined), ...(images ? { images } : {}) };
   }
-  if (item.type !== "intention") return invalid(`${key}.type`);
+  if (item.type !== "intention" && item.type !== "execution") return invalid(`${key}.type`);
   if (!["running", "completed", "interrupted", "failed"].includes(item.status as string)) invalid(`${key}.status`);
   const endedAt = item.endedAt === null ? null : date(item.endedAt, `${key}.endedAt`);
   if ((item.status === "running") !== (endedAt === null)) invalid(`${key}.endedAt`);
   const callData = item.call === null ? null : object(item.call, `${key}.call`);
   const call = callData === null ? null : parseToolCall(text(callData.name, `${key}.call.name`), callData.arguments);
   return {
-    type: "intention", id: text(item.id, `${key}.id`), intentionId: text(item.intentionId, `${key}.intentionId`), at, endedAt, call,
+    type: "execution", id: text(item.id, `${key}.id`), at, endedAt, call,
+    ...(item.activationId === undefined ? {} : { activationId: text(item.activationId, `${key}.activationId`) }),
     status: item.status as "running" | "completed" | "interrupted" | "failed",
     trigger: parseInput(item.trigger, `${key}.trigger`, path), output: text(item.output, `${key}.output`, true),
   };
@@ -447,7 +435,7 @@ function parseState(value: unknown, path: string): AgentState {
     return { item, id, text: text(item.text, `${key}.text`) };
   };
   const raw = object(value, "state");
-  if (![1, 2, 3, 4, STATE_VERSION].includes(raw.version as number)) invalid("version");
+  if (![1, 2, 3, 4, 5, STATE_VERSION].includes(raw.version as number)) invalid("version");
   const savedAt = date(raw.savedAt, "savedAt");
   const beliefs = list(raw.beliefs, "beliefs").map((v, i): Belief => {
     const key = `beliefs[${i}]`;
@@ -466,21 +454,14 @@ function parseState(value: unknown, path: string): AgentState {
       ...(item.satisfiedBy === undefined ? {} : { satisfiedBy: parseSatisfactionConditions(item.satisfiedBy, path, `${key}.satisfiedBy`) }),
     };
   });
-  const intentions = list(raw.intentions, "intentions").map((v, i): Intention => {
-    const key = `intentions[${i}]`;
-    const { item, id, text: body } = record(v, key);
-    if (!INTENTION_MEANS.includes(item.means as Intention["means"])) invalid(`${key}.means`);
-    const tools = strings(item.tools, `${key}.tools`);
-    if (!tools.length || new Set(tools).size !== tools.length || tools.some((tool) => !TOOL_NAMES.includes(tool as ToolName))) invalid(`${key}.tools`);
-    const modes = list(item.modes, `${key}.modes`).map((v, j) => {
-      const at = `${key}.modes[${j}]`;
-      const mode = object(v, at);
-      return { value: text(mode.value, `${at}.value`), when: text(mode.when, `${at}.when`) };
-    });
-    return { id, text: body, means: item.means as Intention["means"], tools: tools as ToolName[], modes };
-  });
-  const activeIntentionId = raw.activeIntentionId === null ? null : text(raw.activeIntentionId, "activeIntentionId");
-  if (activeIntentionId !== null && !intentions.some((i) => i.id === activeIntentionId)) invalid("activeIntentionId");
+  // 旧版の選択中の I は、進行中だった会話の覚醒期間として引き継ぐ。
+  function restoredActivation(): string | null {
+    if (raw.version === STATE_VERSION) return raw.activationId === null ? null : text(raw.activationId, "activationId");
+    if (raw.activeIntentionId === null) return null;
+    text(raw.activeIntentionId, "activeIntentionId");
+    return randomUUID();
+  }
+  const activationId = restoredActivation();
   const executionIds = new Set<string>();
   const history = list(raw.history, "history").map((v, i): HistoryEntry => {
     const key = `history[${i}]`;
@@ -488,9 +469,6 @@ function parseState(value: unknown, path: string): AgentState {
     if (entry.type === "user_input") return entry;
     if (executionIds.has(entry.id)) invalid(`${key}.id (duplicate)`);
     executionIds.add(entry.id);
-    const intention = intentions.find((i) => i.id === entry.intentionId);
-    if (!intention) return invalid(`${key}.intentionId`);
-    if (entry.call && !intention.tools.includes(entry.call.name)) invalid(`${key}.call`);
     return entry;
   });
   const lastUserInputAt = nullableNumber(raw.lastUserInputAt, "lastUserInputAt");
@@ -504,12 +482,18 @@ function parseState(value: unknown, path: string): AgentState {
       }
     }
     for (const entry of history) {
-      if (entry.type === "intention" && entry.endedAt) latest = Math.max(latest, Date.parse(entry.endedAt));
+      if (entry.type === "execution" && entry.endedAt) latest = Math.max(latest, Date.parse(entry.endedAt));
     }
     return Number.isFinite(latest) ? latest : Date.parse(savedAt);
   }
   return {
-    version: STATE_VERSION, lastReviewAt: Number(raw.version) >= 3 ? number(raw.lastReviewAt, "lastReviewAt") : Date.parse(savedAt), savedAt, beliefs, desires, intentions, activeIntentionId, history, lastUserInputAt, lastAgentOutputAt,
+    version: STATE_VERSION, savedAt, beliefs, desires, activationId,
+    pendingMessages: raw.version === STATE_VERSION ? list(raw.pendingMessages, "pendingMessages").map((v, i) => {
+      const key = `pendingMessages[${i}]`;
+      const message = parseHistoryEntry(v, key, path);
+      return message.type === "user_input" ? message : invalid(key);
+    }) : [],
+    history, lastUserInputAt, lastAgentOutputAt,
     lastBeliefChangeAt: raw.version === 1 ? legacyBeliefChangeAt() : number(raw.lastBeliefChangeAt, "lastBeliefChangeAt"),
   };
 }

@@ -18,11 +18,11 @@ jq '. + {host:"0.0.0.0", port:4310, seedDir:"/run/tsuki/seed", dataDir:"/data"}'
   sudo install -m 0600 -o 1000 -g 1000 /dev/stdin /etc/tsuki/config/config.json
 ```
 
-作業記憶・トレース・ログの設定（`workingMemoryChars`、`recall`、`traceLimit`、`traceRetentionDays`、`logRetentionDays`）が無い設定ファイルには、起動時に決めた値を書き足し、ログに `settings_migrated` を残す。各値の根拠は [現行ランタイムの記憶・保存・入出力](../../core/spec/realtime-runtime.md) を参照する。
+heartbeat・作業記憶・トレース・ログの設定（`heartbeatIntervalSeconds`、`workingMemoryChars`、`recall`、`traceLimit`、`traceRetentionDays`、`logRetentionDays`）が無い設定ファイルには、起動時に決めた値を書き足し、ログに `settings_migrated` を残す。各値の根拠は [現行ランタイムの記憶・保存・入出力](../../core/spec/realtime-runtime.md) を参照する。
 
 ## 初回の配備前に初期データを置く
 
-配備先ホストの `/srv/tsuki/seed` に `personality.md`、`identity.json`、初期 B・D・I の `state.json`（version 2）を置く。名前が旧 seed の `state.json` に入っている場合は、転送前に非公開ディレクトリで次のコマンドを一度実行する。
+配備先ホストの `/srv/tsuki/seed` に `personality.md`、`identity.json`、初期 B・D の `state.json`（version 2）を置く。名前が旧 seed の `state.json` に入っている場合は、転送前に非公開ディレクトリで次のコマンドを一度実行する。
 
 ```sh
 (umask 077; set -C; jq -e '{subject, counterpart} | select(all(.[]; type == "string" and length > 0))' state.json > identity.json)
@@ -35,9 +35,7 @@ sudo install -d -m 0700 -o 1000 -g 1000 /srv/tsuki/seed
 sudo install -m 0400 -o 1000 -g 1000 personality.md identity.json state.json /srv/tsuki/seed/
 ```
 
-作業記憶から外れた B は、`tools: ["recall"]` を持つ `means: "recall"` の I で思い出す。初期データにこの I があれば、保存済みの状態（version 4 以前）へ起動時に一度だけ加える。初期データにも保存状態にも無ければ、一般的な文面の I を加えてログに `intention_migrated` を残す。
-
-Compose はこのディレクトリを `/run/tsuki/seed` に読み取り専用でマウントする。初期データの用意は初回に一度必要。通常の再起動では人格と名前の2ファイルを読み直し、BDI は運用ボリュームから復元する。初期 `state.json` が必要なのは初期化時と旧形式（version 1〜3）からの移行時。
+Compose はこのディレクトリを `/run/tsuki/seed` に読み取り専用でマウントする。初期データの用意は初回に一度必要。通常の再起動では人格と名前の2ファイルを読み直し、作業記憶・願望・覚醒状態は運用ボリュームから復元する。初期 `state.json` は空のボリュームを初期化するときに使う。
 
 ## 配備
 
@@ -46,7 +44,7 @@ Compose はこのディレクトリを `/run/tsuki/seed` に読み取り専用�
 - GitHub Secrets に `OPENAI_API_KEY`、通知用の `FCM_PROJECT_ID`・`GCP_SERVICE_ACCOUNT_KEY`（Android のビルドには加えて `FCM_APPLICATION_ID`・`FCM_API_KEY`）、接続用の `SSH_PRIVATE_KEY`、`SERVER_HOST`、`SERVER_USER`、配備記録用の `GRAFANA_HOST`、`GRAFANA_TOKEN` を設定する。
 - 画面で切り替えた「自発行動」は即時に反映され、配備先の `/etc/tsuki/config/config.json` に保存される。通常の再配備でも値を引き継ぐ。
 - Compose の `data` ボリューム（ホスト上の名前は `tsuki_data`）に、状態・会話のジャーナル・長期記憶・トレース・ログ・画像・通知の端末を保存する。中身と保持期間は [現行ランタイムの記憶・保存・入出力](../../core/spec/realtime-runtime.md) を参照する。初回は非公開の初期データで開始し、次回はこのボリュームから復元する。旧サービスのボリュームは移行対象外。
-- 旧「会話したい」の誘起・充足条件は、起動時に初期データと保存済み状態のどちらからも移行する。誘起条件が空で、充足条件が `counterpart` の「続きを返す」（0.1）と「話したかったことを十分にやり取りできた」（0.4）の2件に完全一致する D が対象。呼びかけを誘起条件に加え、小さい充足を自分の発話への返事に限定し、履歴・B・I・D の水準と数値を保持する。`desire_conditions_migrated` の `source`・`desireId`・変更前後の条件を確認する。`--check-seed` はメモリ上の移行だけを検証し、通常起動時の保存で運用状態に反映する。初期ファイルは書き換えない。移行後の状態は次回から再移行しない。
+- 旧「会話したい」の誘起・充足条件は、起動時に初期データと保存済み状態のどちらからも移行する。誘起条件が空で、充足条件が `counterpart` の「続きを返す」（0.1）と「話したかったことを十分にやり取りできた」（0.4）の2件に完全一致する D が対象。呼びかけを誘起条件に加え、小さい充足を自分の発話への返事に限定し、履歴・B・D の水準と数値を保持する。`desire_conditions_migrated` の `source`・`desireId`・変更前後の条件を確認する。`--check-seed` はメモリ上の移行だけを検証し、通常起動時の保存で運用状態に反映する。初期ファイルは書き換えない。移行後の状態は次回から再移行しない。
 
 - ヘッドレス Chromium はビルド時にイメージへ組み込み、`tsuki` サービスの node ユーザーで必要なときだけ起動する。公開 HTTPS の資料を読むため、サーバーには DNS と外向き TCP 443 の接続が必要。調査の URL・結果・失敗の原因は内部イベントの tool 詳細で確認できる。
 

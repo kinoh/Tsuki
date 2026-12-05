@@ -1,14 +1,23 @@
 import { pageUrl } from "./browser.ts";
 import type { FunctionTool } from "openai/resources/responses/responses";
 
-export const TOOL_NAMES = ["emit_message", "browse_page", "recall"] as const;
+export const TOOL_NAMES = ["emit_message", "browse_page", "recall", "wait_for_input", "end_activity"] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 export type ToolCall =
   | { name: "emit_message"; arguments: { text: string } }
   | { name: "browse_page"; arguments: { url: string } }
-  | { name: "recall"; arguments: { query: string } };
+  | { name: "recall"; arguments: { query: string } }
+  | { name: "wait_for_input" | "end_activity"; arguments: Record<string, never> };
 
 const definitions: Record<ToolName, FunctionTool> = {
+  wait_for_input: {
+    type: "function", name: "wait_for_input", description: "高覚醒のまま入力や heartbeat を待つ。実行中の操作は続ける。", strict: true,
+    parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
+  },
+  end_activity: {
+    type: "function", name: "end_activity", description: "用件を終え、低覚醒へ戻る。", strict: true,
+    parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
+  },
   emit_message: {
     type: "function", name: "emit_message", description: "会話相手へメッセージを届ける。", strict: true,
     parameters: { type: "object", properties: { text: { type: "string", minLength: 1 } }, required: ["text"], additionalProperties: false },
@@ -24,7 +33,7 @@ const definitions: Record<ToolName, FunctionTool> = {
   },
 };
 
-export function toolDefinitions(names: ToolName[]): FunctionTool[] {
+export function toolDefinitions(names: readonly ToolName[]): FunctionTool[] {
   return names.map((name) => definitions[name]);
 }
 
@@ -33,6 +42,7 @@ export function parseToolCall(name: string, value: unknown): ToolCall {
   const fail = (): never => { throw new Error(`invalid arguments for tool: ${name}`); };
   if (!value || typeof value !== "object" || Array.isArray(value)) return fail();
   const args = value as Record<string, unknown>;
+  if ((name === "wait_for_input" || name === "end_activity") && Object.keys(args).length === 0) return { name, arguments: {} };
   const nonempty = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
   if (name === "emit_message" && Object.keys(args).length === 1 && nonempty(args.text)) {
     return { name, arguments: { text: args.text } };

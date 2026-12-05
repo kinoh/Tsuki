@@ -9,9 +9,8 @@ import { Agent, type AgentEvent, type Utterance } from "./agent.ts";
 import { Clock } from "./clock.ts";
 import { loadConfig, migrateSettings, saveMode } from "./config.ts";
 import { checkCommand, type Command } from "./contract.ts";
-import { loadPersona, loadSeedIntentions, loadSeedState } from "./data.ts";
+import { loadPersona, loadSeedState } from "./data.ts";
 import { migrateConversationDesireConditions } from "./desire-migrations.ts";
-import { addRecallIntention } from "./intention-migrations.ts";
 import { FileLogger } from "./logger.ts";
 import { ImageRejectedError, IMAGE_LIMITS, MediaStore } from "./media-store.ts";
 import { OpenAIModels } from "./openai-models.ts";
@@ -54,10 +53,9 @@ const { persona, data, store, loaded, push } = (() => {
     const seedPath = join(seedDirectory, "state.json");
     const store = dataDirectory === null ? undefined : new StateStore(dataDirectory, logger);
     // 事前確認では保存状態を移行しても書き戻さない。
-    const loaded = store?.load(() => loadSeedIntentions(seedPath), { write: !checkSeed });
+    const loaded = store?.load({ write: !checkSeed });
     const data = loaded?.state ?? loadSeedState(seedPath, config.defaultDesireDynamics, logger);
     migrateConversationDesireConditions(data.desires, persona.counterpart, loaded ? "saved_state" : "seed", logger);
-    addRecallIntention(data.intentions, loaded ? "saved_state" : "seed", logger);
     const push = pushConfigFromEnv(process.env);
     if (checkSeed) {
       logger.log("startup_check_passed", { source: loaded ? "saved_state" : "seed", push: push !== null });
@@ -89,7 +87,18 @@ const sockets = new WebSocketServer({
 });
 /** 接続ごとの、画面が見えているかの申告。申告の無い接続は見えていないものとして扱う */
 const visible = new Map<WebSocket, boolean>();
+let heartbeat: AbortController | undefined;
+function syncHeartbeat(arousal: "low" | "high"): void {
+  if (arousal === "low") {
+    heartbeat?.abort();
+    heartbeat = undefined;
+  } else if (!heartbeat) {
+    heartbeat = new AbortController();
+    void runTimer(heartbeat.signal, config.heartbeatIntervalSeconds, () => agent.heartbeat());
+  }
+}
 function broadcast(event: ServerEvent): void {
+  if (event.type === "snapshot") syncHeartbeat(event.snapshot.arousal);
   if (!sockets.clients.size) return;
   const data = JSON.stringify(event);
   for (const socket of sockets.clients) {
@@ -143,11 +152,9 @@ try {
     logger,
     initialBeliefs: [...config.initialBeliefs, ...data.beliefs],
     initialDesires: data.desires,
-    initialIntentions: data.intentions,
     restoredState: loaded?.state,
     archivedBeliefs: loaded?.archive,
     store: journal,
-    idleIntentionReviewSeconds: config.idleIntentionReviewSeconds,
     outputCharsPerSecond: config.outputCharsPerSecond,
     workingMemoryChars: config.workingMemoryChars,
     recallLimits: config.recall,
@@ -178,7 +185,7 @@ function applyMode(mode: typeof config.mode): void {
   config.mode = mode;
   if (mode === "active" && !ticker) {
     ticker = new AbortController();
-    void runTicker(ticker.signal);
+    void runTimer(ticker.signal, config.tickIntervalSeconds, () => agent.tick());
     logger.log("tick_started", { intervalSeconds: config.tickIntervalSeconds });
   } else if (mode === "passive" && ticker) {
     ticker.abort();
@@ -186,15 +193,15 @@ function applyMode(mode: typeof config.mode): void {
     logger.log("tick_stopped", {});
   }
 }
-async function runTicker(signal: AbortSignal): Promise<void> {
+async function runTimer(signal: AbortSignal, intervalSeconds: number, fire: () => void): Promise<void> {
   while (!signal.aborted) {
     try {
-      await clock.sleep(config.tickIntervalSeconds * 1000, signal);
+      await clock.sleep(intervalSeconds * 1000, signal);
     } catch (error) {
       if (!signal.aborted) throw error;
       return;
     }
-    if (!signal.aborted) agent.tick();
+    if (!signal.aborted) fire();
   }
 }
 // Commands run synchronously so their effects and acknowledgement stay in order on a connection.
@@ -385,6 +392,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.once(signal, () => {
     if (stopping) return;
     stopping = true;
+    heartbeat?.abort();
     ticker?.abort();
     logger.log("shutdown", { signal });
     store?.requestSave("now");
@@ -401,6 +409,7 @@ server.on("error", (error) => {
 });
 
 server.listen(config.port, config.host, () => {
+  syncHeartbeat(agent.arousal);
   applyMode(config.mode);
   logger.log("listening", {
     mode: config.mode,
@@ -409,6 +418,6 @@ server.listen(config.port, config.host, () => {
     stateFile: store?.path ?? null,
     decisionModel: config.decisionModel,
     responseModel: config.responseModel,
-    workingMemoryChars: config.workingMemoryChars,
+    workingMemoryChars: config.workingMemoryChars, heartbeatIntervalSeconds: config.heartbeatIntervalSeconds,
   });
 });

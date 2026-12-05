@@ -7,6 +7,8 @@ import { Agent, HISTORY_TAIL, StateSaveError, type AgentOptions, type AgentState
 import { Clock } from "../src/clock.ts";
 import { StateStore } from "../src/state-store.ts";
 
+const endActivity = { name: "end_activity", arguments: {} } as const;
+
 function fixture(t: TestContext, storeOptions: { throttleMs?: number } = {}) {
   const parent = join(homedir(), ".local/state/tsuki/tests");
   mkdirSync(parent, { recursive: true });
@@ -20,7 +22,6 @@ function fixture(t: TestContext, storeOptions: { throttleMs?: number } = {}) {
   const fatal: StateSaveError[] = [];
   const models: Models = {
     perceive: async (input) => input.images.map(() => "湯気の立つ紅茶"),
-    continueIntention: async () => ({ action: "hold", confidence: 1, probabilities: [] }),
     appraise: async (ctx) => {
       evaluations.push(ctx);
       const effect = ctx.input.type === "user_message" ? "induced" : "satisfied";
@@ -30,21 +31,19 @@ function fixture(t: TestContext, storeOptions: { throttleMs?: number } = {}) {
     },
     decide: async (ctx) => {
       evaluations.push(ctx);
-      return { intentionId: "speak", confidence: 1, probabilities: [] };
+      return { action: "wake", confidence: 1, probabilities: [] };
     },
-    act: async () => ({ name: "emit_message", arguments: { text: "こんにちは" } }),
+    act: async (ctx) => ctx.trigger.type === "tick" ? { name: "emit_message", arguments: { text: "こんにちは" } } : endActivity,
   };
   const create = (overrides: Partial<AgentOptions> = {}) => {
     const agent = new Agent({
       browse: async () => { throw new Error("unexpected browser action"); },
-      idleIntentionReviewSeconds: 1800,
       clock: new Clock(() => now, false), models, logger,
       initialBeliefs: [{ id: "memory", text: "お茶が好き", recordedAt: "2026-02-09", keys: ["お茶"] }],
       initialDesires: [{
         id: "desire", text: "会話したい", baseline: 0.2, returnSeconds: 60, tickThreshold: 0.65,
         induceAmount: 0.234567, satisfyAmount: 0.4, activatedBy: ["呼びかけ"], satisfiedBy: ["返答"],
       }],
-      initialIntentions: [{ id: "speak", text: "話す", means: "speech", tools: ["emit_message"], modes: [] }],
       outputCharsPerSecond: 10000, emit() {}, store,
       workingMemoryChars: 100000, recallLimits: { maxBeliefs: 20, maxChars: 6000 }, traceLimit: 1000,
       ...overrides,
@@ -88,7 +87,7 @@ test("B の属性と丸め前の D を保存し、停止中の実時間を含め
   const tick = f.evaluations.find((ctx) => ctx.input.type === "tick")?.input;
   assert.ok(tick?.type === "tick");
   assert.equal(tick.secondsSinceUserInput, 60);
-  assert.deepEqual(restored.snapshot().history.at(-1)?.type, "intention");
+  assert.deepEqual(restored.snapshot().history.at(-1)?.type, "execution");
 });
 
 test("version 1 の運用状態から最後の観測時刻を復元し、元の D の設定を引き継ぐ", async (t) => {
@@ -99,13 +98,13 @@ test("version 1 の運用状態から最後の観測時刻を復元し、元の 
   await f.store.flush();
   f.advance(40_000);
   const { lastBeliefChangeAt, ...prior } = agent.state();
-  writeFileSync(f.store.path, JSON.stringify({ ...prior, version: 1 }));
+  writeFileSync(f.store.path, JSON.stringify({ ...prior, version: 1, activeIntentionId: null }));
   const { state: migrated } = f.store.load()!;
   assert.equal(migrated.lastBeliefChangeAt, lastBeliefChangeAt);
   assert.deepEqual(migrated.desires, prior.desires);
   const restored = f.create({ restoredState: migrated, store: undefined });
   assert.ok(restored.snapshot().desires[0].actionThreshold < 0.65);
-  assert.equal(f.store.load()!.state.version, 5);
+  assert.equal(f.store.load()!.state.version, 6);
   assert.ok(f.logs.some((entry) => entry.event === "state_migrated"));
 });
 
@@ -129,8 +128,8 @@ test("配信途中の状態は中断として復元し、全文やツールを�
       const effect = ctx.input.type === "user_message" ? "induced" : "satisfied";
       return { desireId: d.id, effect, confidence: 1, probabilities: [{ effect, probability: 1 }] };
     }),
-    decide: async () => ({ intentionId: "speak", confidence: 1, probabilities: [] }),
-    act: async () => { executionCalls++; return { name: "emit_message", arguments: { text: "こんにちは" } }; },
+    decide: async () => ({ action: "wake", confidence: 1, probabilities: [] }),
+    act: async (ctx) => { if (ctx.trigger.type === "belief_update") return endActivity; executionCalls++; return { name: "emit_message", arguments: { text: "こんにちは" } }; },
   };
   let agent: Agent | undefined = undefined;
   agent = f.create({
@@ -146,10 +145,10 @@ test("配信途中の状態は中断として復元し、全文やツールを�
   await recovered.idle();
   assert.equal(executionCalls, 1);
   assert.equal(recovered.snapshot().execution, null);
-  assert.equal(recovered.snapshot().activeIntentionId, "speak");
-  const entry = recovered.snapshot().history.find((h) => h.type === "intention");
-  assert.equal(entry?.type, "intention");
-  if (entry?.type === "intention") {
+  assert.equal(recovered.arousal, "high");
+  const entry = recovered.snapshot().history.find((h) => h.type === "execution");
+  assert.equal(entry?.type, "execution");
+  if (entry?.type === "execution") {
     assert.equal(entry.status, "interrupted");
     assert.equal(entry.output, "こ");
     assert.ok(entry.endedAt);
@@ -164,7 +163,7 @@ test("配信中の保存は間引き、判断の前には観測を必ず保存�
   const f = fixture(t, { throttleMs: 40 });
   const text = "あ".repeat(300);
   const agent = f.create({
-    models: { ...f.models, act: async () => ({ name: "emit_message", arguments: { text } }) },
+    models: { ...f.models, act: async (ctx) => ctx.trigger.type === "belief_update" ? endActivity : { name: "emit_message", arguments: { text } } },
     initialDesires: [{ text: "会話", baseline: 0.5, tickThreshold: 0.4, returnSeconds: 60, induceAmount: 0.3, satisfyAmount: 0.4 }],
     outputCharsPerSecond: 1000,
   });
@@ -177,7 +176,7 @@ test("配信中の保存は間引き、判断の前には観測を必ず保存�
   const evaluation = f.logs.findLastIndex((log) => log.event === "evaluation_start");
   const savedBefore = f.logs.slice(0, evaluation).findLast((log) => log.event === "state_saved");
   assert.ok(savedBefore);
-  assert.equal(f.store.load()!.state.history.at(-1)?.type === "intention" && (f.store.load()!.state.history.at(-1) as { output: string }).output, text);
+  assert.ok(f.store.load()!.state.history.some(h => h.type === "execution" && h.output === text));
 });
 
 test("不正な保存状態を初期データで上書きしない", async (t) => {
@@ -186,14 +185,13 @@ test("不正な保存状態を初期データで上書きしない", async (t) =
   const variants: [unknown, RegExp][] = [
     [null, /state/],
     [{ ...valid, lastBeliefChangeAt: null }, /lastBeliefChangeAt/],
-    [{ ...valid, version: 6 }, /version/],
+    [{ ...valid, version: 7 }, /version/],
     [{ ...valid, savedAt: "invalid" }, /savedAt/],
     [{ ...valid, beliefs: [valid.beliefs[0], valid.beliefs[0]] }, /duplicate/],
     [{ ...valid, beliefs: [{ ...valid.beliefs[0], source: "unknown" }] }, /source/],
     [{ ...valid, desires: [{ ...valid.desires[0], level: 2 }] }, /level/],
     [{ ...valid, desires: [{ ...valid.desires[0], returnSeconds: 0 }] }, /returnSeconds/],
-    [{ ...valid, activeIntentionId: "unknown" }, /activeIntentionId/],
-    [{ ...valid, intentions: [{ ...valid.intentions[0], tools: ["unknown"] }] }, /tools/],
+    [{ ...valid, activationId: 123 }, /activationId/],
     [{ ...valid, history: [{ type: "unknown", at: valid.savedAt }] }, /type/],
     [{ ...valid, lastUserInputAt: "yesterday" }, /lastUserInputAt/],
   ];
@@ -238,15 +236,9 @@ test("状態を保存できなければ未保存の入力の評価や実行へ�
   assert.ok(statSync(f.store.path).isDirectory());
 });
 
-const research: AgentState["intentions"][number] = {
-  id: "read", text: "資料を読む", means: "research", tools: ["browse_page"], modes: [],
-};
-const remember: AgentState["intentions"][number] = {
-  id: "remember", text: "思い出す", means: "recall", tools: ["recall"], modes: [],
-};
 const article = { url: "https://example.org/tea", title: "お茶", text: "記事の本文", truncated: false, links: [] };
 
-test("旧状態へは初期データにある調査と想起の I を一度だけ加え、履歴をジャーナルへ移して直近だけを残す", async (t) => {
+test("旧状態の継続中の会話を高覚醒で復元し、確定した履歴をジャーナルへ移す", async (t) => {
   const f = fixture(t);
   const valid = f.create({ store: undefined }).state();
   const history: AgentState["history"] = Array.from({ length: HISTORY_TAIL + 10 }, (_, i) => ({
@@ -254,14 +246,13 @@ test("旧状態へは初期データにある調査と想起の I を一度だ�
   }));
   const old = { ...valid, version: 3, activeIntentionId: "speak", history };
   writeFileSync(f.store.path, JSON.stringify(old));
-  const { state: migrated } = f.store.load(() => [research, remember])!;
-  assert.deepEqual(migrated.intentions, [...old.intentions, research, remember]);
-  assert.equal(migrated.activeIntentionId, "speak");
+  const { state: migrated } = f.store.load()!;
+  assert.ok(migrated.activationId);
   assert.deepEqual(migrated.history, history.slice(-HISTORY_TAIL));
-  assert.equal(JSON.parse(readFileSync(f.store.path, "utf8")).version, 5);
+  assert.equal(JSON.parse(readFileSync(f.store.path, "utf8")).version, 6);
   assert.deepEqual(readdirSync(f.store.journalDirectory).sort(), ["2026-10.jsonl", "2026-11.jsonl"]);
-  // 再読み込みで I も履歴も重複しない。
-  assert.deepEqual(f.store.load(() => [research, remember])!.state, migrated);
+  // 再読み込みで覚醒期間の ID と履歴を保つ。
+  assert.deepEqual(f.store.load()!.state, migrated);
   assert.deepEqual(await f.store.readHistory(null, 1000), history);
   assert.deepEqual(await f.store.readHistory(history[20].at, 5), history.slice(15, 20));
 });
@@ -270,7 +261,7 @@ test("確定した会話はジャーナルに残り、state と画面には直�
   const f = fixture(t);
   const agent = f.create({
     initialDesires: [{ text: "会話", baseline: 1, tickThreshold: 0.5, returnSeconds: 60, induceAmount: 0.3, satisfyAmount: 0 }],
-    models: { ...f.models, continueIntention: async (ctx) => ({ action: ctx.input.type === "user_message" ? "advance" : "hold", confidence: 1, probabilities: [] }) },
+    models: f.models,
   });
   for (let i = 0; i < 30; i++) {
     agent.userMessage(`話題${i}`);
@@ -283,7 +274,7 @@ test("確定した会話はジャーナルに残り、state と画面には直�
   assert.deepEqual(agent.snapshot().history, state.history);
   const all = await f.store.readHistory(null, 1000);
   assert.equal(all.filter((h) => h.type === "user_input").length, 30);
-  assert.equal(all.filter((h) => h.type === "intention").length, 30);
+  assert.equal(all.filter((h) => h.type === "execution").length, 30);
   assert.ok(all.every((h) => h.type === "user_input" || h.status !== "running"));
   assert.deepEqual(all.slice(-HISTORY_TAIL), state.history);
 });
@@ -294,18 +285,14 @@ test("作業記憶の予算を超えた B は古い順に長期記憶へ移り�
   const agent = f.create({
     workingMemoryChars: 120,
     initialDesires: [{ text: "会話", baseline: 1, tickThreshold: 0.5, returnSeconds: 60, induceAmount: 0.3, satisfyAmount: 0 }],
-    initialIntentions: [{ id: "speak", text: "話す", means: "speech", tools: ["emit_message"], modes: [] }, remember],
     initialBeliefs: [
       { id: "tea", text: "ユーザーはＨＯＵＪＩ茶をよく飲む", recordedAt: "2026-02-09", keys: ["ほうじ茶"] },
       { id: "cat", text: "ユーザーは猫を飼っている", recordedAt: "2026-02-10", keys: ["ペット"] },
     ],
     models: {
       ...f.models,
-      decide: async (ctx) => ({
-        intentionId: ctx.observedBeliefs.some((b) => /何だっけ|覚えてる/.test(b.text)) ? "remember" : "speak", confidence: 1, probabilities: [],
-      }),
-      continueIntention: async () => ({ action: "finish", confidence: 1, probabilities: [] }),
-      act: async (ctx) => ctx.intention.id === "remember"
+      act: async (ctx) => ctx.trigger.type === "belief_update" ? endActivity
+        : ctx.trigger.type === "user_message" && /何だっけ|覚えてる/.test(ctx.trigger.text)
         ? { name: "recall", arguments: { query } }
         : { name: "emit_message", arguments: { text: "うん" } },
     },
@@ -353,12 +340,12 @@ test("調査結果は外部の観測として再評価・永続化し、中断�
     const f = fixture(t);
     const started = Promise.withResolvers<void>();
     const agent = f.create({
-      initialIntentions: [research],
       initialDesires: [{ baseline: 1, returnSeconds: 60, tickThreshold: 0.5, satisfyAmount: 0.1, induceAmount: 0.1, text: "調べたい" }],
       models: {
-        ...f.models, decide: async () => ({ intentionId: research.id, confidence: 1, probabilities: [] }),
-        act: async () => ({ name: "browse_page", arguments: { url: article.url } }),
-        continueIntention: async () => ({ action: "finish", confidence: 1, probabilities: [] }),
+        ...f.models,
+        act: async (ctx) => ctx.trigger.type === "user_message" && ctx.trigger.text === article.url
+          ? { name: "browse_page", arguments: { url: article.url } }
+          : endActivity,
       },
       browse: async (url, signal) => {
         assert.equal(url, article.url);
@@ -379,7 +366,7 @@ test("調査結果は外部の観測として再評価・永続化し、中断�
       assert.ok(observed[0].text.includes(article.url) && observed[0].text.includes(article.text));
       assert.ok(f.evaluations.some((ctx) => ctx.observation?.type === "page_read" && ctx.observedBeliefs[0].id === observed[0].id));
     }
-    assert.ok(state.history.some((h) => h.type === "intention" && h.call?.name === "browse_page" && h.status === (interrupt ? "interrupted" : "completed")));
+    assert.ok(state.history.some((h) => h.type === "execution" && h.call?.name === "browse_page" && h.status === (interrupt ? "interrupted" : "completed")));
     assert.equal(state.lastAgentOutputAt, null);
   }
 });
@@ -392,7 +379,7 @@ test("画像は認識した説明を B に残し、その入力への判断と�
     models: {
       ...f.models,
       perceive: () => perceived.promise,
-      act: async (ctx) => { executed.push({ trigger: ctx.trigger }); return { name: "emit_message", arguments: { text: "いいね" } }; },
+      act: async (ctx) => { if (ctx.trigger.type === "belief_update") return endActivity; executed.push({ trigger: ctx.trigger }); return { name: "emit_message", arguments: { text: "いいね" } }; },
     },
   });
   agent.userMessage("これ見て", ["a".repeat(64)]);
@@ -419,4 +406,147 @@ test("画像を認識できなかったことも観測として残す", async (t
   const belief = f.evaluations.find((ctx) => ctx.observation?.type === "user_message")?.observedBeliefs[0];
   assert.equal(belief?.text, "ユーザーは画像を1枚見せたが、画像の内容を認識できなかった。");
   assert.ok(f.logs.some((l) => l.event === "perception_failed" && l.data.message === "model unavailable"));
+});
+
+test("同じ覚醒期間に資料を読み、その結果を使って発話し、heartbeat を受けて自分で低覚醒へ戻る", async (t) => {
+  const f = fixture(t);
+  const actions: string[] = [];
+  const agent = f.create({
+    initialDesires: [],
+    browse: async (url) => { assert.equal(url, article.url); return article; },
+    models: {
+      ...f.models,
+      decide: async () => assert.fail("資料の結果と heartbeat は直接応答側に届く"),
+      act: async (ctx) => {
+        actions.push(ctx.feedback?.type ?? ctx.trigger.type);
+        if (ctx.trigger.type === "heartbeat") return endActivity;
+        if (ctx.feedback?.type === "page_read") return { name: "emit_message", arguments: { text: ctx.feedback.page.text } };
+        if (ctx.feedback?.type === "agent_utterance") return { name: "wait_for_input", arguments: endActivity.arguments };
+        return { name: "browse_page", arguments: { url: article.url } };
+      },
+    },
+  });
+  agent.userMessage(article.url);
+  await agent.idle();
+  assert.deepEqual(actions, ["user_message", "page_read", "agent_utterance"]);
+  const steps = agent.snapshot().history.filter(h => h.type === "execution");
+  assert.deepEqual(steps.map(s => s.call?.name), ["browse_page", "emit_message", "wait_for_input"]);
+  assert.ok(steps[0].activationId);
+  assert.equal(new Set(steps.map(s => s.activationId)).size, 1);
+  assert.equal(steps[1].output, article.text);
+  assert.equal(agent.arousal, "high");
+  agent.heartbeat();
+  await agent.idle();
+  assert.equal(agent.arousal, "low");
+  agent.heartbeat();
+  await agent.idle();
+  assert.deepEqual(actions, ["user_message", "page_read", "agent_utterance", "heartbeat"]);
+});
+
+test("割り込みを見送った入力を復元し、次の heartbeat で画像を含め一度だけ届ける", async (t) => {
+  const f = fixture(t);
+  const wait = { name: "wait_for_input", arguments: {} } as const;
+  const agent = f.create({ models: {
+    ...f.models, decide: async () => ({ action: "defer", confidence: 1, probabilities: [] }), act: async () => wait,
+  } });
+  agent.userMessage("ここで待って");
+  await agent.idle();
+  const images = ["a".repeat(64)];
+  agent.userMessage("これも", images);
+  await agent.idle();
+  await f.store.flush();
+  const { state } = f.store.load()!;
+  assert.equal(state.pendingMessages.length, 1);
+  const received: string[][] = [];
+  const restored = f.create({ restoredState: state, models: { ...f.models, act: async (ctx) => {
+    assert.equal(ctx.trigger.type, "heartbeat");
+    received.push(ctx.messages.flatMap(m => m.images ?? []));
+    return received.length === 1 ? wait : endActivity;
+  } } });
+  restored.heartbeat();
+  await restored.idle();
+  restored.heartbeat();
+  await restored.idle();
+  assert.deepEqual(received, [images, []]);
+  assert.equal(restored.arousal, "low");
+});
+
+test("生成が進行中でも割り込みを判定し、古い生成が遅れて完了してもツールを実行しない", async (t) => {
+  const f = fixture(t);
+  const started = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<void>();
+  const agent = f.create({ initialDesires: [], models: { ...f.models,
+    act: async (ctx, signal) => {
+      if (ctx.messages.length === 1 && ctx.messages[0].text === "読んで") {
+        signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+        started.resolve();
+        await aborted.promise;
+        return { name: "emit_message", arguments: { text: "古い返事" } };
+      }
+      assert.deepEqual(ctx.messages.map(m => m.text), ["読んで", "もういいよ"]);
+      return endActivity;
+    },
+  } });
+  agent.userMessage("読んで");
+  await started.promise;
+  agent.userMessage("もういいよ");
+  await agent.idle();
+  assert.equal(agent.arousal, "low");
+  assert.equal(agent.snapshot().history.some(h => h.type === "execution" && h.output.length), false);
+  assert.ok(f.logs.some(l => l.event === "decision"));
+});
+
+test("旧ジャーナルの発話も /history と同じ実行形式で読める", async (t) => {
+  const f = fixture(t);
+  const at = "2026-11-16T12:00:00.000Z";
+  const entry = { type: "intention", id: "previous", intentionId: "speak", at, endedAt: at, status: "completed",
+    trigger: { type: "user_message", text: "お茶は？" }, call: { name: "emit_message", arguments: { text: "紅茶" } }, output: "紅茶" };
+  writeFileSync(join(f.store.journalDirectory, "2026-11.jsonl"), JSON.stringify({ entry }) + "\n");
+  const [restored] = await f.store.readHistory(null, 10);
+  assert.ok(restored.type === "execution");
+  assert.equal(restored.output, "紅茶");
+  assert.equal(restored.id, entry.id);
+});
+
+test("終了の生成中に届いた新しい呼びかけは、新しい覚醒期間へ引き継ぐ", async (t) => {
+  const f = fixture(t);
+  const first = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const deferred = Promise.withResolvers<void>();
+  const messages: string[][] = [];
+  const agent = f.create({ initialDesires: [], models: { ...f.models,
+    decide: async () => { deferred.resolve(); return { action: "defer", confidence: 1, probabilities: [] }; },
+    act: async (ctx) => {
+      messages.push(ctx.messages.map(m => m.text));
+      if (messages.length === 1) { first.resolve(); await release.promise; }
+      return endActivity;
+    },
+  } });
+  agent.userMessage("ここまで");
+  await first.promise;
+  agent.userMessage("もうひとつ");
+  await deferred.promise;
+  release.resolve();
+  await agent.idle();
+  assert.deepEqual(messages, [["ここまで"], ["もうひとつ"]]);
+  assert.equal(new Set(agent.snapshot().history.filter(h => h.type === "execution").map(h => h.activationId)).size, 2);
+  assert.equal(agent.arousal, "low");
+});
+
+test("v5 の保存状態は発話本文と ID を保って一度だけ高覚醒へ移行する", async (t) => {
+  const f = fixture(t);
+  const initial = f.create({ store: undefined }).state();
+  const entry = { type: "intention", id: "previous", intentionId: "talk", at: initial.savedAt, endedAt: initial.savedAt,
+    trigger: { type: "belief_update" }, call: { name: "emit_message", arguments: { text: "またあとで" } },
+    status: "completed", output: "またあとで" };
+  const { activationId, pendingMessages, ...common } = initial;
+  const legacy = { ...common, version: 5, lastReviewAt: Date.parse(initial.savedAt), history: [entry],
+    activeIntentionId: "talk", intentions: [{ id: "talk", text: "話す", means: "speech", tools: ["emit_message"], modes: [] }] };
+  writeFileSync(f.store.path, JSON.stringify(legacy));
+  const { state } = f.store.load()!;
+  assert.ok(state.activationId);
+  const step = state.history[0];
+  assert.ok(step.type === "execution");
+  assert.deepEqual([step.id, step.output], [entry.id, entry.output]);
+  assert.deepEqual(f.store.load()!.state, state);
 });

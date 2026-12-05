@@ -5,7 +5,7 @@
   "port": 4310,
   "mode": "active",
   "tickIntervalSeconds": 10,
-  "idleIntentionReviewSeconds": 1800,
+  "heartbeatIntervalSeconds": 60,
   "outputCharsPerSecond": 12,
   "decisionModel": "gpt-6-luna",
   "responseModel": {

@@ -174,7 +174,7 @@ test("会話画面で画像を添付して送り、内部の記録を会話に�
   await page.getByText("正規表現として読めないため、文字列として検索している").waitFor();
 });
 
-test("後から加えた設定項目と思い出す I が無ければ、起動時に書き足して記録し、事前確認では書き換えない", { timeout: 15000 }, async (t) => {
+test("後から加えた設定項目が無ければ、起動時に書き足して記録し、事前確認では書き換えない", { timeout: 15000 }, async (t) => {
   const f = await fixture(t);
   const example = JSON.parse(await readFile(join(import.meta.dirname, "..", "config.example.json"), "utf8"));
   for (const [key, value] of Object.entries(ADDED_SETTINGS)) assert.deepEqual(example[key], value);
@@ -182,33 +182,23 @@ test("後から加えた設定項目と思い出す I が無ければ、起動�
   const current = JSON.parse(await readFile(configPath, "utf8"));
   for (const key of Object.keys(ADDED_SETTINGS)) delete current[key];
   await writeFile(configPath, JSON.stringify(current));
-  const seedPath = join(f.seed, "state.json");
-  const seed = JSON.parse(await readFile(seedPath, "utf8"));
-  seed.intentions = seed.intentions.filter((i: { tools: string[] }) => !i.tools.includes("recall"));
-  await writeFile(seedPath, JSON.stringify(seed));
-
   const check = f.start("agent", true);
   assert.equal((await check.exited)[0], 0);
   const checked = JSON.parse(await readFile(configPath, "utf8"));
   for (const key of Object.keys(ADDED_SETTINGS)) assert.equal(key in checked, false);
   assert.equal(check.logs.find((log) => log.event === "settings_migrated")?.written, false);
-  assert.ok(check.logs.some((log) => log.event === "intention_migrated" && log.source === "seed"));
 
   const server = f.start("agent");
   await server.waitLog((log) => log.event === "listening");
   const migrated = JSON.parse(await readFile(configPath, "utf8"));
   for (const [key, value] of Object.entries(ADDED_SETTINGS)) assert.deepEqual(migrated[key], value);
   assert.equal(migrated.mode, current.mode);
-  const recall = (await f.snapshot()).intentions.filter((i) => i.tools.includes("recall"));
-  assert.equal(recall.length, 1);
-  assert.equal(recall[0].means, "recall");
   await server.waitLog((log) => log.event === "state_saved");
   await server.stop();
 
   // 保存した状態から再開しても、二重に加えない。
   const again = f.start("agent");
   await again.waitLog((log) => log.event === "listening");
-  assert.deepEqual((await f.snapshot()).intentions.filter((i) => i.tools.includes("recall")), recall);
   assert.equal(again.logs.some((log) => ["intention_migrated", "settings_migrated"].includes(log.event)), false);
   await again.stop();
 });

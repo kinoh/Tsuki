@@ -9,7 +9,7 @@ export type Belief = {
   text: string;
   source: "initial" | "action" | "user" | "external";
   /** 分析用。LLM には渡さない */
-  metadata?: { executionId?: string; intentionId?: string };
+  metadata?: { executionId?: string; activationId?: string };
   recordedAt?: string;
   keys?: string[];
 };
@@ -40,15 +40,14 @@ export type Observation =
   | { type: "user_message"; text: string; images?: string[] }
   | {
       type: "agent_utterance";
-      intentionId: string;
       executionId: string;
-      status: Exclude<IntentionStatus, "running">;
+      status: Exclude<ExecutionStatus, "running">;
       /** ユーザーに届いた分の発話 */
       output: string;
     }
-  | { type: "page_read"; intentionId: string; executionId: string; page: BrowserReading }
-  | { type: "recalled"; intentionId: string; executionId: string; recall: RecallResult }
-  | { type: "execution_ended"; intentionId: string; executionId: string; call: ToolCall | null; status: "failed" | "interrupted" };
+  | { type: "page_read"; executionId: string; page: BrowserReading }
+  | { type: "recalled"; executionId: string; recall: RecallResult }
+  | { type: "execution_ended"; executionId: string; call: ToolCall | null; error?: string; status: "failed" | "interrupted" };
 
 export type DesireEffect = "satisfied" | "induced" | "none";
 export type AppraisalChoice = { effect: DesireEffect; conditionIndex?: number };
@@ -73,7 +72,7 @@ export type Desire = {
   satisfiedBy?: SatisfactionCondition[];
 };
 
-export type TickSkipReason = "decision_in_flight" | "desires_below_threshold" | "no_new_threshold_crossing";
+export type TickSkipReason = "decision_in_flight" | "desires_below_threshold";
 
 type DesireState = DesireConfig & { id: string; level: number; updatedAt: number };
 
@@ -82,15 +81,14 @@ export type RecallResult = { query: string; total: number; beliefIds: string[] }
 
 /** 復元用の状態。画面用の丸めた D やデバッグ時計のオフセットは保存しない */
 export type AgentState = {
-  version: 5;
-  lastReviewAt: number;
+  version: 6;
   savedAt: string;
   lastBeliefChangeAt: number;
   /** 作業記憶にある B。長期記憶へ移った B は含まない */
   beliefs: Belief[];
   desires: DesireState[];
-  intentions: Intention[];
-  activeIntentionId: string | null;
+  activationId: string | null;
+  pendingMessages: UserInputEntry[];
   /** 直近の履歴。確定した履歴はジャーナルにも残る */
   history: HistoryEntry[];
   lastUserInputAt: number | null;
@@ -100,60 +98,42 @@ export type AgentState = {
 /** 保存失敗をモデル・ツールの失敗として処理して運転を続けない */
 export class StateSaveError extends Error {}
 
-export type IntentionStatus = "running" | "completed" | "interrupted" | "failed";
-
-/** 保持している意図。個々の実行が終わっても残る */
-export const INTENTION_MEANS = ["speech", "research", "recall"] as const;
-export type Intention = {
-  id: string;
-  means: (typeof INTENTION_MEANS)[number];
-  text: string;
-  tools: ToolName[];
-  modes: { value: string; when: string }[];
-};
+export type ExecutionStatus = "running" | "completed" | "interrupted" | "failed";
 
 /** images は保存した画像の ID。画像だけの入力では text が空になる */
 export type UserInputEntry = { type: "user_input"; at: string; text: string; images?: string[] };
-export type IntentionEntry = {
-  type: "intention";
+export type ExecutionEntry = {
+  type: "execution";
   /** 実行の ID */
   id: string;
-  /** 実行した意図の ID */
-  intentionId: string;
+  /** 同じ覚醒期間の手順を結ぶ。旧履歴には存在しない */
+  activationId?: string;
   at: string;
   endedAt: string | null;
-  /** この I を始めさせた入力。発話の内容は実行系がここから決める */
+  /** この一手を始めさせた入力。発話の内容は実行系がここから決める */
   trigger: Input;
   call: ToolCall | null;
-  status: IntentionStatus;
+  status: ExecutionStatus;
   /** ユーザーに届いた分の発話 */
   output: string;
 };
-export type HistoryEntry = UserInputEntry | IntentionEntry;
+export type HistoryEntry = UserInputEntry | ExecutionEntry;
 
 export type Input =
   | { type: "belief_update" }
   | { type: "user_message"; text: string; images?: string[] }
   | {
-      type: "tick";
+      type: "tick" | "heartbeat";
       secondsSinceStart: number;
       secondsSinceUserInput: number | null;
       secondsSinceAgentOutput: number | null;
-      /** 手の空いた I を時間で再判断するときの、最後の B 更新からの秒数 */
-      idleReviewAfterSeconds?: number;
+      secondsSinceFeedback?: number;
     };
 
 export type Decision = {
-  intentionId: string;
+  action: "wake" | "defer";
   confidence: number;
-  probabilities: { intentionId: string; probability: number }[];
-};
-
-export type ContinuationAction = "advance" | "hold" | "finish";
-export type Continuation = {
-  action: ContinuationAction;
-  confidence: number;
-  probabilities: { action: ContinuationAction; probability: number }[];
+  probabilities: { action: "wake" | "defer"; probability: number }[];
 };
 
 export type Snapshot = {
@@ -164,9 +144,8 @@ export type Snapshot = {
   /** 作業記憶の使用量と、長期記憶にある B の件数 */
   memory: { workingMemoryChars: number; usedChars: number; archivedBeliefs: number };
   desires: Desire[];
-  intentions: Intention[];
-  activeIntentionId: string | null;
-  execution: { id: string; intentionId: string; call: ToolCall | null } | null;
+  arousal: "low" | "high";
+  execution: { id: string; call: ToolCall | null } | null;
   history: HistoryEntry[];
 };
 
@@ -184,19 +163,19 @@ export type ModelIO = { request: unknown; response: unknown; httpStatus: number 
 type TraceBase = {
   id: string;
   at: string;
-  status: IntentionStatus;
+  status: ExecutionStatus;
   error: { name: string; message: string; status?: number; body?: unknown } | null;
   latencyMs: number | null;
 };
 /**
  * 記録に残す評価の状況。B と履歴の全体はモデルへの入力（calls）に実際に渡した分だけを残し、ここでは複製しない
  */
-export type EvaluationTraceContext = Pick<EvaluationContext, "now" | "desires" | "activeIntentionId" | "execution" | "observation" | "observedBeliefs" | "input">;
-export type GenerationTraceContext = Pick<ExecutionContext, "now" | "trigger" | "intention">;
+export type EvaluationTraceContext = Pick<EvaluationContext, "now" | "desires" | "arousal" | "execution" | "observation" | "observedBeliefs" | "input">;
+export type GenerationTraceContext = Pick<ExecutionContext, "now" | "trigger">;
 export type EvaluationTrace = TraceBase & {
   kind: "evaluation";
   context: EvaluationTraceContext;
-  calls: Partial<Record<"appraisal" | "selection" | "continuation", ModelIO>>;
+  calls: Partial<Record<"appraisal" | "wake", ModelIO>>;
   gate: { lastBeliefChangeAt: number; desires: Desire[] } | null;
   decision: DecisionRecord | null;
   appraisal: AppraisalRecord | null;
@@ -226,7 +205,7 @@ export type InternalRecord = {
   revision: number;
   kind: InternalTrace["kind"];
   at: string;
-  status: IntentionStatus;
+  status: ExecutionStatus;
   latencyMs: number | null;
   title: string;
   error: string | null;
@@ -234,16 +213,14 @@ export type InternalRecord = {
   decision?: DecisionRecord;
   appraisal?: AppraisalRecord;
   tool?: ToolName;
-  means?: Intention["means"];
 };
-export type ExecutionContext = Snapshot & { now: string; trigger: Input; intention: Intention };
+export type ExecutionContext = Snapshot & { now: string; trigger: Input; messages: UserInputEntry[]; feedback: Observation | null };
 
 export interface Models {
   /** 画像ごとの説明。ids は保存した画像の ID */
   perceive(input: { text: string; images: string[] }, capture?: (io: ModelIO) => void): Promise<string[]>;
   appraise(ctx: EvaluationContext, capture?: (io: ModelIO) => void): Promise<DesireAppraisal[]>;
-  decide(ctx: SelectionContext, capture?: (io: ModelIO) => void): Promise<Decision>;
-  continueIntention(ctx: EvaluationContext, capture?: (io: ModelIO) => void): Promise<Continuation>;
+  decide(ctx: SelectionContext, capture?: (io: ModelIO) => void, signal?: AbortSignal): Promise<Decision>;
   act(ctx: ExecutionContext, signal: AbortSignal, capture?: (io: ModelIO) => void): Promise<ToolCall>;
 }
 
@@ -255,9 +232,9 @@ export type DecisionRecord = {
   id: string;
   at: string;
   input: Input;
-  decision: (Decision & { action: "set_intention" }) | (Continuation & { intentionId: string });
+  decision: Decision;
   latencyMs: number;
-  /** 判断時の実行 ID。change_intention の適用時に既に終わっていれば stale */
+  /** 判定の開始時に進行中だった一手 */
   executionAtDecision: string | null;
   staleExecution: boolean;
   superseded: boolean;
@@ -281,7 +258,7 @@ export type AgentEvent =
 export type RecallLimits = { maxBeliefs: number; maxChars: number };
 
 /** 発話の実行が終わり、届いた分が確定したことの通知。通知の配信を担う側が受け取る */
-export type Utterance = { executionId: string; status: Exclude<IntentionStatus, "running">; text: string; at: string };
+export type Utterance = { executionId: string; status: Exclude<ExecutionStatus, "running">; text: string; at: string };
 
 export type AgentOptions = {
   /** 時間の唯一の出どころ */
@@ -291,13 +268,11 @@ export type AgentOptions = {
   logger: Logger;
   initialBeliefs: (string | Omit<Belief, "source">)[];
   initialDesires: DesireConfig[];
-  initialIntentions: Intention[];
   restoredState?: AgentState;
   /** 長期記憶にある B。作業記憶と同じ ID の B は作業記憶を優先する */
   archivedBeliefs?: Belief[];
   /** 永続化先。省略するとプロセスの中だけで動く */
   store?: AgentStore;
-  idleIntentionReviewSeconds: number;
   /** 発話をユーザーに届ける速度。中断できる時間幅を作る */
   outputCharsPerSecond: number;
   /** モデルへ毎回渡す B（作業記憶）の本文の合計文字数の上限 */
@@ -319,16 +294,16 @@ export function trimHistory(history: HistoryEntry[]): HistoryEntry[] {
   const result = [...history];
   for (let i = 0; result.length > HISTORY_TAIL && i < result.length;) {
     const entry = result[i];
-    if (entry.type === "intention" && entry.status === "running") i++;
+    if (entry.type === "execution" && entry.status === "running") i++;
     else result.splice(i, 1);
   }
   return result;
 }
 
 /** B の観測と時間経過を、同じキューで順に処理する */
-type Task = { observation: Observation | null; observedBeliefs: Belief[]; input: Input };
+type Task = { pendingMessage?: UserInputEntry; activationId?: string | null; observation: Observation | null; observedBeliefs: Belief[]; input: Input };
 
-type Running = { entry: IntentionEntry; abort: AbortController; done: Promise<void>; deliveryBelief?: Belief };
+type Running = { entry: ExecutionEntry; abort: AbortController; done: Promise<void>; deliveryBelief?: Belief };
 
 export class Agent {
   private readonly models: Models;
@@ -336,7 +311,6 @@ export class Agent {
   private readonly logger: Logger;
   private readonly emit: (event: AgentEvent) => void;
   private readonly charIntervalMs: number;
-  private readonly idleReviewIntervalMs: number;
   private readonly clock: Clock;
   private readonly startedAt: number;
   private readonly store: AgentStore | undefined;
@@ -351,32 +325,31 @@ export class Agent {
   /** 長期記憶。作業記憶へ移った順に並ぶ */
   private readonly archive = new Map<string, Belief>();
   private desires: DesireState[] = [];
-  private readonly intentions: Intention[];
   private history: HistoryEntry[] = [];
   private current: Running | null = null;
-  private activeIntentionId: string | null = null;
+  private activationId: string | null;
+  private pendingMessages: UserInputEntry[] = [];
+  private readonly responses: { trace: EvaluationTrace; task: Task; activationId: string; message: UserInputEntry | null }[] = [];
+  private generating: { id: string; abort: AbortController; done: Promise<void> } | null = null;
+  private appraising: Promise<void> = Promise.resolve();
   private readonly traces = new Map<string, InternalTrace>();
   private readonly internalRecords = new Map<string, InternalRecord>();
 
   private queue: Task[] = [];
   /** 判断中の観測。その B は判断が終わるまで作業記憶に残す */
   private evaluating: Task | null = null;
+  private deciding: AbortController | null = null;
   private draining: Promise<void> | null = null;
   /** 画像の認識を待つ入力。後から届いた入力もこの順に観測する */
   private inputs: Promise<void> = Promise.resolve();
   private perceiving = 0;
   private lastBeliefChangeAt: number;
-  private lastReviewAt: number;
   private lastUserInputAt: number | null = null;
   private lastAgentOutputAt: number | null = null;
 
   constructor(options: AgentOptions) {
     if (!(options.outputCharsPerSecond > 0)) {
       throw new Error(`outputCharsPerSecond must be positive: ${options.outputCharsPerSecond}`);
-    }
-    this.idleReviewIntervalMs = options.idleIntentionReviewSeconds * 1000;
-    if (!Number.isFinite(this.idleReviewIntervalMs) || this.idleReviewIntervalMs <= 0) {
-      throw new Error(`idleIntentionReviewSeconds must be finite and positive: ${options.idleIntentionReviewSeconds}`);
     }
     for (const [name, value] of [
       ["workingMemoryChars", options.workingMemoryChars], ["recallLimits.maxBeliefs", options.recallLimits.maxBeliefs],
@@ -386,7 +359,6 @@ export class Agent {
     }
     this.clock = options.clock;
     this.startedAt = this.clock.now();
-    this.lastReviewAt = options.restoredState?.lastReviewAt ?? this.startedAt;
     this.lastBeliefChangeAt = options.restoredState?.lastBeliefChangeAt ?? this.startedAt;
     this.clock.onAdvance((advancedMs) => {
       this.log("clock_advanced", { advancedMs, totalAdvancedMs: this.clock.advancedMs() });
@@ -404,30 +376,28 @@ export class Agent {
     this.onUtterance = options.onUtterance;
     this.charIntervalMs = 1000 / options.outputCharsPerSecond;
     const restored = options.restoredState && structuredClone(options.restoredState);
-    this.intentions = restored?.intentions ?? structuredClone(options.initialIntentions);
-    this.log("intentions_loaded", { intentions: this.intentions, idleIntentionReviewSeconds: options.idleIntentionReviewSeconds });
+    this.activationId = restored?.activationId ?? null;
     if (restored) {
       this.beliefs = restored.beliefs;
       this.desires = restored.desires;
       this.history = restored.history;
-      this.activeIntentionId = restored.activeIntentionId;
+      this.pendingMessages = restored.pendingMessages;
       this.lastUserInputAt = restored.lastUserInputAt;
       this.lastAgentOutputAt = restored.lastAgentOutputAt;
       // プロセスをまたいで生成や外部ツールを再実行しない。配信済みの本文だけを残す。
       for (const entry of this.history) {
-        if (entry.type !== "intention" || entry.status !== "running") continue;
+        if (entry.type !== "execution" || entry.status !== "running") continue;
         this.lastBeliefChangeAt = this.clock.now();
         entry.status = "interrupted";
         entry.endedAt = this.clock.iso();
         const delivered = this.beliefs.find((b) => b.source === "action" && b.metadata?.executionId === entry.id);
         if (delivered && entry.call?.name === "emit_message") delivered.text = actionBelief(entry);
         else {
-          const intention = this.intentions.find((i) => i.id === entry.intentionId)!;
-          this.addBelief(`意図「${intention.text}」の実行はプロセスの停止により中断した。`, "action",
-            { executionId: entry.id, intentionId: entry.intentionId });
+          this.addBelief("行動の実行はプロセスの停止により中断した。", "action",
+            { executionId: entry.id, activationId: entry.activationId });
         }
         this.store?.appendHistory(entry);
-        this.log("execution_recovered", { executionId: entry.id, intentionId: entry.intentionId, status: entry.status, output: entry.output });
+        this.log("execution_recovered", { executionId: entry.id, activationId: entry.activationId, status: entry.status, output: entry.output });
       }
     } else {
       for (const belief of options.initialBeliefs) {
@@ -449,13 +419,14 @@ export class Agent {
     }
     this.enforceWorkingMemory();
     this.checkpoint();
+    if (!this.activationId) this.resumePendingInput();
   }
 
   state(): AgentState {
     return structuredClone({
-      version: 5, lastReviewAt: this.lastReviewAt, savedAt: this.clock.iso(), lastBeliefChangeAt: this.lastBeliefChangeAt,
-      beliefs: this.beliefs, desires: this.desires, intentions: this.intentions,
-      activeIntentionId: this.activeIntentionId, history: this.history,
+      version: 6, savedAt: this.clock.iso(), lastBeliefChangeAt: this.lastBeliefChangeAt,
+      beliefs: this.beliefs, desires: this.desires,
+      activationId: this.activationId, pendingMessages: this.pendingMessages, history: this.history,
       lastUserInputAt: this.lastUserInputAt, lastAgentOutputAt: this.lastAgentOutputAt,
     } satisfies AgentState);
   }
@@ -487,11 +458,9 @@ export class Agent {
       beliefs: this.beliefs,
       memory: { workingMemoryChars: this.workingMemoryChars, usedChars: beliefChars(this.beliefs), archivedBeliefs: this.archive.size },
       desires: this.desireLevels(this.clock.now()),
-      intentions: this.intentions,
-      activeIntentionId: this.activeIntentionId,
-      execution: this.current
-        ? { id: this.current.entry.id, intentionId: this.current.entry.intentionId, call: this.current.entry.call }
-        : null,
+      arousal: this.arousal,
+      execution: this.current ? { id: this.current.entry.id, call: this.current.entry.call }
+        : this.generating ? { id: this.generating.id, call: null } : null,
       history: this.history,
     });
   }
@@ -507,6 +476,7 @@ export class Agent {
 
   /** images は保存済みの画像の ID。画像は認識してから観測するため、後続の入力もその後に観測する */
   userMessage(text: string, images: string[] = []): void {
+    if (!this.activationId) this.deciding?.abort();
     this.lastUserInputAt = this.clock.now();
     const entry: UserInputEntry = { type: "user_input", at: this.clock.iso(), text, ...(images.length ? { images } : {}) };
     this.addHistory(entry);
@@ -548,62 +518,62 @@ export class Agent {
     }
   }
 
-  /**
-   * 定期 tick。判断が進行中なら積まずに捨てる。
-   * 新規開始は D の閾値、継続中は新たな閾値越えと手の空いた時間を調べる。
-   */
+  get arousal(): "low" | "high" {
+    return this.activationId === null ? "low" : "high";
+  }
+
   tick(): void {
-    if (this.draining) {
-      this.log("tick_skipped", { reason: "decision_in_flight" });
-      this.emit({ type: "tick_skipped", at: this.clock.iso(), reason: "decision_in_flight" });
-      return;
-    }
-    const now = this.clock.now();
-    const desires = this.desireLevels(now);
-    const idleReviewDue = this.activeIntentionId !== null && this.current === null
-      && now - Math.max(this.lastReviewAt, this.lastBeliefChangeAt) >= this.idleReviewIntervalMs;
-    let reason: TickSkipReason | undefined;
-    if (!idleReviewDue && !desires.some((d) => d.eligible)) reason = "desires_below_threshold";
-    else if (!idleReviewDue && this.activeIntentionId !== null) {
-      const crossed = this.desires.some((d, i) => {
-        // 各 D の直近の評価・B の更新以降に、時間だけで閾値に届いたか。
-        const since = Math.max(this.lastReviewAt, this.lastBeliefChangeAt, d.updatedAt);
-        const before = levelAt(d, since);
-        return desires[i].eligible
-          && (before <= 0 || before < thresholdAt(d, since, this.lastBeliefChangeAt));
-      });
-      if (!crossed) reason = "no_new_threshold_crossing";
-    }
-    if (reason) {
-      this.log("tick_skipped", { reason, desires, lastBeliefChangeAt: this.lastBeliefChangeAt });
+    if (this.activationId !== null) return;
+    if (this.draining || !this.desireLevels(this.clock.now()).some((d) => d.eligible)) {
+      const reason = this.draining ? "decision_in_flight" : "desires_below_threshold";
+      this.log("tick_skipped", { reason, desires: this.desireLevels(this.clock.now()) });
       this.emit({ type: "tick_skipped", at: this.clock.iso(), reason });
       this.emitSnapshot();
       return;
     }
-    const since = (t: number | null) => (t === null ? null : Math.round((now - t) / 1000));
-    this.enqueue({
-      observation: null,
-      observedBeliefs: [],
-      input: {
-        type: "tick",
-        secondsSinceStart: Math.round((now - this.startedAt) / 1000),
-        secondsSinceUserInput: since(this.lastUserInputAt),
-        secondsSinceAgentOutput: since(this.lastAgentOutputAt),
-        ...(idleReviewDue ? { idleReviewAfterSeconds: Math.round((now - this.lastBeliefChangeAt) / 1000) } : {}),
-      },
-    });
+    this.enqueueClock("tick");
   }
 
-  /** 入力の認識と判断キューが空になり、実行中の I も終わるまで待つ */
+  heartbeat(): void {
+    if (!this.activationId) return;
+    if (this.queue.some((task) => task.input.type === "heartbeat") || this.responses.some((r) => r.task.input.type === "heartbeat")) return;
+    this.deciding?.abort();
+    this.enqueueClock("heartbeat");
+  }
+
+  private enqueueClock(type: "tick" | "heartbeat"): void {
+    const now = this.clock.now();
+    const since = (time: number) => Math.round((now - time) / 1000);
+    this.enqueue({ observation: null, observedBeliefs: [], activationId: this.activationId, input: {
+      type, secondsSinceStart: since(this.startedAt), secondsSinceFeedback: since(this.lastBeliefChangeAt),
+      secondsSinceUserInput: this.lastUserInputAt === null ? null : since(this.lastUserInputAt),
+      secondsSinceAgentOutput: this.lastAgentOutputAt === null ? null : since(this.lastAgentOutputAt),
+    } });
+  }
+
   async idle(): Promise<void> {
-    while (this.perceiving || this.draining || this.current) {
+    do {
       await this.inputs;
       await this.draining;
+      await this.generating?.done;
       await this.current?.done;
-    }
+      await this.appraising;
+    } while (this.perceiving || this.draining || this.generating || this.current);
+  }
+
+  /** 休止への遷移と入力到着が重なったとき、未配送の入力で再び起床する。 */
+  private resumePendingInput(): void {
+    const message = this.pendingMessages.at(-1);
+    if (!message) return;
+    this.enqueue({ input: { type: "user_message", text: message.text, ...(message.images ? { images: message.images } : {}) },
+      observation: null, observedBeliefs: [], pendingMessage: message });
   }
 
   private enqueue(task: Task): void {
+    if (task.input.type === "belief_update" && task.observation && !("status" in task.observation && task.observation.status === "interrupted")
+      && !(task.observation.type === "execution_ended" && !task.observation.call)) {
+      this.deciding?.abort();
+    }
     this.queue.push(task);
     this.startDrain();
   }
@@ -631,12 +601,11 @@ export class Agent {
     }
   }
 
-  private hasPendingInput(): boolean {
-    return this.perceiving > 0 || this.queue.some((task) => needsDecision(task.observation));
-  }
-
   private async evaluate(task: Task): Promise<void> {
     const { observation, input } = task;
+    if (task.pendingMessage && !this.pendingMessages.includes(task.pendingMessage)) return;
+    if (input.type === "tick" && (this.perceiving || this.queue.some((t) => t.input.type === "user_message"))) return;
+    if ((input.type === "heartbeat" || input.type === "tick") && task.activationId !== this.activationId) return;
     const id = randomUUID();
     const elapsed = this.clock.stopwatch();
     const context: EvaluationContext = { ...this.snapshot(), now: this.clock.iso(), ...structuredClone(task) };
@@ -649,34 +618,42 @@ export class Agent {
     this.rememberTrace(trace);
     this.publishTrace(trace);
     this.log("evaluation_start", { id, context: trace.context });
-    const capture = (stage: "appraisal" | "selection" | "continuation") => (io: ModelIO) => {
+    const capture = (stage: "appraisal" | "wake") => (io: ModelIO) => {
       trace.calls[stage] = structuredClone(io);
       this.log("evaluation_io", { id, stage, ...io });
       this.publishTrace(trace);
     };
 
-    try {
-      if (observation && this.desires.length) {
-        const appraisals = await this.models.appraise(context, capture("appraisal"));
-        trace.appraisal = this.applyAppraisals(id, observation, appraisals, elapsed());
+    // 願望の更新は観測順。失敗や応答時間でユーザー入力の配送を止めない。
+    const appraisal = observation && this.desires.length ? this.appraising.then(async () => {
+      try {
+        const ctx = { ...context, desires: this.desireLevels(this.clock.now()) };
+        const results = await this.models.appraise(ctx, capture("appraisal"));
+        trace.appraisal = this.applyAppraisals(id, observation, results, elapsed());
+      } catch (error) {
+        this.log("appraisal_failed", { id, message: errorMessage(error) });
+        trace.error = traceError(error);
       }
-      const snapshot = this.snapshot();
-      trace.gate = { lastBeliefChangeAt: this.lastBeliefChangeAt, desires: snapshot.desires };
-      const eligibleDesireIds = snapshot.desires.filter((d) => d.eligible).map((d) => d.id);
-      this.log("action_threshold_checked", { id, ...trace.gate, eligibleDesireIds, pendingObservations: this.queue.length });
-      if (needsDecision(observation) && !this.hasPendingInput()) {
-        const selection: SelectionContext = { ...context, ...snapshot, now: snapshot.clock.now, eligibleDesireIds };
-        const selectElapsed = this.clock.stopwatch();
-        if (snapshot.activeIntentionId !== null) {
-          this.lastReviewAt = Date.parse(snapshot.clock.now);
-          const next = await this.models.continueIntention(selection, capture("continuation"));
-          await this.applyDecision(trace, selection, { ...next, intentionId: snapshot.activeIntentionId }, selectElapsed());
-        } else if (eligibleDesireIds.length && this.intentions.length) {
-          this.lastReviewAt = Date.parse(snapshot.clock.now);
-          const start = await this.models.decide(selection, capture("selection"));
-          if (!this.intentions.some((i) => i.id === start.intentionId)) throw new Error(`unknown intention: ${start.intentionId}`);
-          await this.applyDecision(trace, selection, { ...start, action: "set_intention" }, selectElapsed());
+    }) : null;
+    if (appraisal) this.appraising = appraisal;
+
+    try {
+      const message: UserInputEntry | null = task.pendingMessage ?? (input.type === "user_message"
+        ? { type: "user_input", at: context.now, text: input.text, ...(input.images ? { images: input.images } : {}) } : null);
+      if (message && !task.pendingMessage) {
+        this.pendingMessages.push(message);
+        this.checkpoint();
+      }
+      const respond = await this.shouldRespond(task, context, trace, capture("wake"));
+      if (respond && (!message || this.pendingMessages.includes(message))) {
+        if (!this.activationId) {
+          this.activationId = randomUUID();
+          this.log("arousal_changed", { arousal: "high", activationId: this.activationId, trigger: input.type });
+          this.emitSnapshot();
         }
+        if (input.type === "user_message") this.generating?.abort.abort();
+        this.responses.push({ trace, task, activationId: this.activationId, message });
+        this.startNextResponse();
       }
       trace.status = "completed";
     } catch (error) {
@@ -684,10 +661,51 @@ export class Agent {
       trace.status = "failed";
       trace.error = traceError(error);
     }
-    trace.latencyMs = elapsed();
-    this.log(trace.status === "failed" ? "evaluation_failed" : "evaluation_completed", { id, trace });
-    this.publishTrace(trace);
-    this.emitSnapshot();
+    const complete = () => {
+      if (trace.error) trace.status = "failed";
+      trace.latencyMs = elapsed();
+      this.log(trace.status === "failed" ? "evaluation_failed" : "evaluation_completed", { id, trace });
+      this.publishTrace(trace);
+      this.emitSnapshot();
+    };
+    if (appraisal) this.appraising = appraisal.then(complete);
+    else complete();
+  }
+
+  private async shouldRespond(task: Task, context: EvaluationContext, trace: EvaluationTrace, capture: (io: ModelIO) => void): Promise<boolean> {
+    switch (task.input.type) {
+      case "heartbeat": return true;
+      case "belief_update": {
+        const feedback = task.observation;
+        if (!this.activationId || task.activationId !== this.activationId || !feedback) return false;
+        if (feedback.type === "execution_ended") return feedback.status === "failed" && feedback.call !== null;
+        return feedback.type !== "agent_utterance" || feedback.status !== "interrupted";
+      }
+      case "user_message":
+        if (!this.activationId) return true;
+        break;
+      case "tick": break;
+    }
+
+    const eligibleDesireIds = context.desires.filter((d) => d.eligible).map((d) => d.id);
+    trace.gate = { lastBeliefChangeAt: this.lastBeliefChangeAt, desires: context.desires };
+    const controller = new AbortController();
+    this.deciding = controller;
+    const elapsed = this.clock.stopwatch();
+    try {
+      const decision = await this.models.decide({ ...context, eligibleDesireIds }, capture, controller.signal);
+      trace.decision = { id: trace.id, at: this.clock.iso(), input: task.input, decision, latencyMs: elapsed(),
+        executionAtDecision: context.execution?.id ?? null, staleExecution: context.execution?.id !== this.snapshot().execution?.id,
+        superseded: controller.signal.aborted };
+      this.log("decision", trace.decision);
+      return !controller.signal.aborted && (decision.action === "wake" || (task.input.type === "user_message" && !this.activationId));
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      this.log("wake_check_superseded", { id: trace.id, trigger: task.input.type });
+      return false;
+    } finally {
+      this.deciding = null;
+    }
   }
 
   private applyAppraisals(
@@ -726,121 +744,112 @@ export class Agent {
     return record;
   }
 
-  private async applyDecision(
-    trace: EvaluationTrace,
-    selection: SelectionContext,
-    decision: DecisionRecord["decision"],
-    latencyMs: number,
-  ): Promise<void> {
-    const id = trace.id;
-    const input = selection.input;
-    const executionAtDecision = selection.execution?.id ?? null;
-    const staleExecution = (this.current?.entry.id ?? null) !== executionAtDecision;
-    const superseded = this.hasPendingInput() || (decision.action === "set_intention" &&
-      !this.desireLevels(this.clock.now()).some((d) => d.eligible && selection.eligibleDesireIds.includes(d.id)));
-    const record: DecisionRecord = {
-      id, at: this.clock.iso(), input, decision, latencyMs, executionAtDecision, staleExecution, superseded,
-    };
-    trace.decision = record;
-    this.log("decision", record);
-
-    if (staleExecution || superseded || decision.action === "hold") return;
-    if (decision.action === "finish") {
-      this.activeIntentionId = null;
-      this.log("intention_finished", { evaluationId: id, intentionId: decision.intentionId });
-      this.checkpoint();
+  /** 判定キューは生成を待たない。応答の生成だけを直列化する。 */
+  private startNextResponse(): void {
+    if (this.generating) return;
+    let next = this.responses.shift();
+    while (next && (next.activationId !== this.activationId || (next.message && !this.pendingMessages.includes(next.message)))) {
+      next = this.responses.shift();
     }
-    if (this.current) {
+    if (!next) return;
+    const run = { id: randomUUID(), abort: new AbortController(), done: Promise.resolve() };
+    this.generating = run;
+    run.done = this.respond(next.trace, next.task, run.id, run.abort).finally(() => {
+      this.generating = null;
+      this.emitSnapshot();
+      this.startNextResponse();
+    });
+  }
+
+  private async respond(trace: EvaluationTrace, task: Task, executionId: string, abort: AbortController): Promise<void> {
+    const activationId = this.activationId!;
+    const evaluationId = trace.id;
+    const elapsed = this.clock.stopwatch();
+    const ctx: ExecutionContext = { ...this.snapshot(), now: this.clock.iso(), trigger: task.input,
+      messages: [...this.pendingMessages], feedback: task.observation };
+    const generation: GenerationTrace = {
+      id: randomUUID(), kind: "generation", evaluationId, executionId, at: ctx.now, status: "running",
+      context: { now: ctx.now, trigger: ctx.trigger }, request: null, response: null, httpStatus: null, result: null, error: null, latencyMs: null,
+    };
+    this.rememberTrace(generation);
+    trace.generationId = generation.id;
+    trace.executionId = executionId;
+    this.publishTrace(trace);
+    this.log("generation_start", { trace: generation });
+    this.publishTrace(generation);
+    let call: ToolCall;
+    try {
+      const selected = await this.models.act(ctx, abort.signal, (io) => {
+        Object.assign(generation, structuredClone(io));
+        this.log("generation_io", { id: generation.id, ...io });
+        this.publishTrace(generation);
+      });
+      abort.signal.throwIfAborted();
+      call = parseToolCall(selected.name, selected.arguments);
+      generation.result = call;
+      generation.status = "completed";
+    } catch (error) {
+      generation.status = abort.signal.aborted ? "interrupted" : "failed";
+      generation.error = abort.signal.aborted ? null : traceError(error);
+      const entry: ExecutionEntry = { type: "execution", id: executionId, activationId, at: ctx.now,
+        endedAt: this.clock.iso(), trigger: task.input, call: null, status: generation.status, output: "" };
+      this.addHistory(entry);
+      this.store?.appendHistory(entry);
+      this.observe({ type: "execution_ended", executionId, call: null, status: generation.status,
+        ...(generation.error ? { error: generation.error.message } : {}) }, { type: "belief_update" });
+      return;
+    } finally {
+      generation.latencyMs = elapsed();
+      this.log("generation_ended", { trace: generation });
+      this.publishTrace(generation);
+    }
+    // 待機を選んだ割り込みは、すでに配信・取得中の操作を続ける。
+    if (call.name !== "wait_for_input" && this.current) {
       this.current.abort.abort();
       await this.current.done;
     }
-    if (decision.action === "finish") return;
-    if (this.hasPendingInput()) {
-      record.superseded = true;
-      this.log("decision_superseded", { evaluationId: id });
+    if (abort.signal.aborted) return;
+    this.pendingMessages.splice(0, ctx.messages.length);
+    const entry: ExecutionEntry = { type: "execution", id: executionId, activationId, at: this.clock.iso(),
+      endedAt: null, trigger: task.input, call, status: "running", output: "" };
+    this.addHistory(entry);
+    if (call.name === "wait_for_input" || call.name === "end_activity") {
+      if (call.name === "end_activity") {
+        this.activationId = null;
+        this.log("arousal_changed", { arousal: "low", activationId, executionId });
+      }
+      entry.status = "completed";
+      entry.endedAt = this.clock.iso();
+      this.store?.appendHistory(entry);
+      this.log("response_control", { activationId, executionId, call });
+      this.emitSnapshot();
+      if (call.name === "end_activity") this.resumePendingInput();
       return;
     }
-    const executionId = randomUUID();
-    trace.executionId = executionId;
-    this.publishTrace(trace);
-    this.startIntention(input, decision.intentionId, id, executionId);
-  }
-
-  private startIntention(trigger: Input, intentionId: string, evaluationId: string, executionId: string): void {
-    const entry: IntentionEntry = {
-      type: "intention",
-      id: executionId,
-      intentionId,
-      at: this.clock.iso(),
-      endedAt: null,
-      trigger,
-      call: null,
-      status: "running",
-      output: "",
-    };
-    this.addHistory(entry);
-    this.activeIntentionId = intentionId;
-    const abort = new AbortController();
-    const running: Running = { entry, abort, done: Promise.resolve() };
+    const running: Running = { entry, abort: new AbortController(), done: Promise.resolve() };
     this.current = running;
-    this.log("intention_start", { id: entry.id, intentionId, evaluationId, trigger });
     this.checkpoint();
-    running.done = this.runIntention(running, evaluationId);
+    running.done = this.execute(running, generation);
   }
 
-  private async runIntention(running: Running, evaluationId: string): Promise<void> {
+  private async execute(running: Running, generation: GenerationTrace): Promise<void> {
     const { entry, abort } = running;
+    const call = entry.call!;
+    const evaluationId = generation.evaluationId;
     const signal = abort.signal;
     const elapsed = this.clock.stopwatch();
     let failure: string | null = null;
-    let generation: GenerationTrace | null = null;
-    let tool: ToolTrace | null = null;
     let page: BrowserReading | null = null;
     let recalled: { result: RecallResult; beliefs: Belief[] } | null = null;
-    let toolElapsed: (() => number) | null = null;
+    const tool: ToolTrace = {
+      id: entry.id, kind: "tool", evaluationId, generationId: generation.id, executionId: entry.id,
+      at: this.clock.iso(), status: "running", request: structuredClone(call), response: null,
+      httpStatus: null, result: null, error: null, latencyMs: null,
+    };
     try {
-      const intention = this.intentions.find((i) => i.id === entry.intentionId);
-      if (!intention) throw new Error(`unknown intention: ${entry.intentionId}`);
-      const ctx: ExecutionContext = {
-        ...this.snapshot(), now: this.clock.iso(), trigger: entry.trigger, intention: structuredClone(intention),
-      };
-      generation = {
-        id: randomUUID(), kind: "generation", evaluationId, executionId: entry.id,
-        at: this.clock.iso(), status: "running", context: { now: ctx.now, trigger: structuredClone(ctx.trigger), intention: structuredClone(ctx.intention) },
-        request: null, response: null, httpStatus: null, result: null, error: null, latencyMs: null,
-      };
-      const generationTrace = generation;
-      this.rememberTrace(generation);
-      const parent = this.traces.get(evaluationId);
-      if (parent?.kind === "evaluation") {
-        parent.generationId = generation.id;
-        this.publishTrace(parent);
-      }
-      this.log("generation_start", { trace: generation });
-      this.publishTrace(generation);
-      const selected = await this.models.act(ctx, signal, (io) => {
-        Object.assign(generationTrace, structuredClone(io));
-        this.log("generation_io", { id: generationTrace.id, ...io });
-        this.publishTrace(generationTrace);
-      });
-      generation.result = structuredClone(selected);
-      signal.throwIfAborted();
-      const call = parseToolCall(selected.name, selected.arguments);
-      if (!intention.tools.includes(call.name)) throw new Error(`tool ${call.name} is not allowed for intention ${intention.id}`);
-      entry.call = call;
-      generation.status = "completed";
-      generation.latencyMs = elapsed();
-      this.log("generation_completed", { trace: generation });
-      this.publishTrace(generation);
-      tool = {
-        id: entry.id, kind: "tool", evaluationId, generationId: generation.id, executionId: entry.id,
-        at: this.clock.iso(), status: "running", request: structuredClone(call), response: null,
-        httpStatus: null, result: null, error: null, latencyMs: null,
-      };
-      toolElapsed = this.clock.stopwatch();
       this.rememberTrace(tool);
       this.publishTrace(tool);
-      this.log("tool_start", { executionId: entry.id, intentionId: intention.id, call });
+      this.log("tool_start", { executionId: entry.id, activationId: entry.activationId, call });
       this.emitSnapshot();
       // 外部へ作用する前に、実行の開始を永続化する。
       await this.persisted();
@@ -851,7 +860,7 @@ export class Agent {
         page = reading;
       } else if (call.name === "recall") {
         recalled = this.recall(call.arguments.query);
-      } else {
+      } else if (call.name === "emit_message") {
         for (const char of call.arguments.text) {
           await this.clock.sleep(this.charIntervalMs, signal);
           signal.throwIfAborted();
@@ -861,7 +870,7 @@ export class Agent {
           // 実行中の発話も、届いた部分だけを B として判断可能にする。
           const text = `自分は現在「${entry.output}」まで発話している`;
           if (running.deliveryBelief) running.deliveryBelief.text = text;
-          else running.deliveryBelief = this.addBelief(text, "action", { executionId: entry.id, intentionId: entry.intentionId });
+          else running.deliveryBelief = this.addBelief(text, "action", { executionId: entry.id, activationId: entry.activationId });
           // 届いた分の保存は間引く。停止時に失うのは最後の保存以降の分だけ。
           this.checkpoint("throttled");
           this.emit({ type: "delta", executionId: entry.id, delta: char });
@@ -870,29 +879,21 @@ export class Agent {
     } catch (error) {
       if (error instanceof StateSaveError) throw error;
       if (!signal.aborted) failure = errorMessage(error);
-      const trace = tool ?? generation;
-      if (trace) trace.error = signal.aborted ? null : traceError(error);
+      tool.error = signal.aborted ? null : traceError(error);
     }
 
     entry.status = signal.aborted ? "interrupted" : failure === null ? "completed" : "failed";
     entry.endedAt = this.clock.iso();
-    if (tool) {
-      tool.status = entry.status;
-      tool.latencyMs = toolElapsed!();
-      tool.result = entry.call?.name === "browse_page" ? page
-        : entry.call?.name === "recall" ? (recalled ? { ...recalled.result, beliefs: recalled.beliefs.map((b) => ({ id: b.id, text: b.text })) } : null)
-        : { output: entry.output };
-      tool.response = tool.result;
-      this.log("tool_end", { trace: tool });
-      this.publishTrace(tool);
-    } else if (generation) {
-      generation.status = entry.status;
-      generation.latencyMs = elapsed();
-      this.log("generation_ended", { trace: generation });
-      this.publishTrace(generation);
-    }
-    this.log("intention_end", {
-      id: entry.id, intentionId: entry.intentionId, call: entry.call, status: entry.status,
+    tool.status = entry.status;
+    tool.latencyMs = elapsed();
+    tool.result = entry.call?.name === "browse_page" ? page
+      : entry.call?.name === "recall" ? (recalled ? { ...recalled.result, beliefs: recalled.beliefs.map((b) => ({ id: b.id, text: b.text })) } : null)
+      : { output: entry.output };
+    tool.response = tool.result;
+    this.log("tool_end", { trace: tool });
+    this.publishTrace(tool);
+    this.log("execution_end", {
+      id: entry.id, activationId: entry.activationId, call: entry.call, status: entry.status,
       output: entry.output, latencyMs: elapsed(), ...(failure === null ? {} : { message: failure }),
     });
     if (this.current === running) this.current = null;
@@ -901,7 +902,7 @@ export class Agent {
       this.onUtterance?.({ executionId: entry.id, status: entry.status as Utterance["status"], text: entry.output, at: entry.endedAt });
     }
 
-    const identity = { intentionId: entry.intentionId, executionId: entry.id };
+    const identity = { executionId: entry.id };
     if (running.deliveryBelief) {
       running.deliveryBelief.text = actionBelief(entry);
       this.log("belief_updated", { belief: running.deliveryBelief });
@@ -912,7 +913,7 @@ export class Agent {
     } else if (recalled && entry.status === "completed") {
       this.observe({ type: "recalled", ...identity, recall: recalled.result }, { type: "belief_update" }, undefined, recalled.beliefs);
     } else {
-      this.observe({ type: "execution_ended", ...identity, call: entry.call,
+      this.observe({ type: "execution_ended", ...identity, call: entry.call, ...(failure ? { error: failure } : {}),
         status: entry.status === "interrupted" ? "interrupted" : "failed" }, { type: "belief_update" });
     }
   }
@@ -945,7 +946,7 @@ export class Agent {
   /** すべての観測を B へ反映してから、共通の判断キューへ渡す */
   private observe(observation: Observation, input: Input, existing?: Belief[], recalled: Belief[] = []): void {
     const metadata = observation.type === "user_message" ? undefined
-      : { executionId: observation.executionId, intentionId: observation.intentionId };
+      : { executionId: observation.executionId, activationId: this.activationId ?? undefined };
     let observedBeliefs: Belief[];
     if (existing) observedBeliefs = existing;
     else if (observation.type === "user_message") {
@@ -960,15 +961,14 @@ export class Agent {
         : `「${query}」で思い出そうとして、${beliefIds.length}件を思い出した${total > beliefIds.length ? `（該当${total}件のうち新しいもの）` : ""}`;
       observedBeliefs = [this.addBelief(text, "action", metadata), ...recalled];
     } else if (observation.type === "execution_ended") {
-      const intention = this.intentions.find((i) => i.id === observation.intentionId)!;
-      const action = observation.call ? `${observation.call.name}({})` : "実行するツールの選択";
-      observedBeliefs = [this.addBelief(`意図「${intention.text}」の ${action} は${observation.status === "failed" ? "失敗" : "中断"}した。`, "action", metadata)];
+      const action = observation.call?.name ?? "行動の生成";
+      observedBeliefs = [this.addBelief(`${action} は${observation.status === "failed" ? "失敗" : "中断"}した。${observation.error ?? ""}`, "action", metadata)];
     } else {
       throw new Error("utterance observation must reference its delivered belief");
     }
     this.lastBeliefChangeAt = this.clock.now();
     this.log("observation", { observation, beliefIds: observedBeliefs.map((b) => b.id) });
-    this.enqueue({ observation, observedBeliefs, input });
+    this.enqueue({ observation, observedBeliefs, input, activationId: this.activationId });
     this.enforceWorkingMemory();
     this.emitSnapshot();
   }
@@ -1047,15 +1047,15 @@ export class Agent {
         : trace.context.observation?.type === "page_read" ? trace.context.observation.page.url
         : trace.context.observation?.type === "recalled" ? `思い出す: ${trace.context.observation.recall.query}`
         : trace.context.observation?.type === "execution_ended" ? "実行の終了" : "時間経過"
-      : trace.kind === "generation" ? trace.context.intention.text : (trace.request as ToolCall).name;
+      : trace.kind === "generation" ? trace.context.trigger.type : (trace.request as ToolCall).name;
     const record: InternalRecord = {
       id: trace.id, revision: (previous?.revision ?? 0) + 1, kind: trace.kind,
       at: trace.at, status: trace.status, latencyMs: trace.latencyMs, title, error: trace.error?.message ?? null,
       ...(trace.kind === "evaluation" ? {
-        waiting: trace.status === "completed" && (!trace.decision || trace.decision.decision.action === "hold"),
+        waiting: trace.status === "completed" && !trace.generationId && (!trace.decision || trace.decision.decision.action === "defer"),
         ...(trace.decision ? { decision: trace.decision } : {}),
         ...(trace.appraisal ? { appraisal: trace.appraisal } : {}),
-      } : trace.kind === "tool" ? { tool: (trace.request as ToolCall).name } : { means: trace.context.intention.means }),
+      } : trace.kind === "tool" ? { tool: (trace.request as ToolCall).name } : {}),
     };
     this.internalRecords.set(trace.id, structuredClone(record));
     this.emit({ type: "internal", record });
@@ -1064,8 +1064,8 @@ export class Agent {
 }
 
 function evaluationTraceContext(context: EvaluationContext): EvaluationTraceContext {
-  const { now, desires, activeIntentionId, execution, observation, observedBeliefs, input } = structuredClone(context);
-  return { now, desires, activeIntentionId, execution, observation, observedBeliefs, input };
+  const { now, desires, arousal, execution, observation, observedBeliefs, input } = structuredClone(context);
+  return { now, desires, arousal, execution, observation, observedBeliefs, input };
 }
 
 function beliefChars(beliefs: Belief[]): number {
@@ -1086,7 +1086,7 @@ function traceError(error: unknown): NonNullable<EvaluationTrace["error"]> {
   };
 }
 
-function actionBelief(entry: IntentionEntry): string {
+function actionBelief(entry: ExecutionEntry): string {
   const act =
     entry.trigger.type === "user_message"
       ? `ユーザーの「${entry.trigger.text}」への応答`
@@ -1100,13 +1100,8 @@ function actionBelief(entry: IntentionEntry): string {
     case "failed":
       return `自分は${act}に、${said}失敗した`;
     case "running":
-      throw new Error(`intention ${entry.id} is still running`);
+      throw new Error(`execution ${entry.id} is still running`);
   }
-}
-
-function needsDecision(observation: Observation | null): boolean {
-  // 判断が中断させた実行の終了通知。新たな入力への反応を追い越さない。
-  return !(observation && "status" in observation && observation.status === "interrupted");
 }
 
 function thresholdAt(d: DesireState, at: number, lastBeliefChangeAt: number): number {

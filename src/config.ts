@@ -12,7 +12,7 @@ export type Config = {
   dataDir: string | null;
   port: number;
   tickIntervalSeconds: number;
-  idleIntentionReviewSeconds: number;
+  heartbeatIntervalSeconds: number;
   outputCharsPerSecond: number;
   /** Decisions API のモデル */
   decisionModel: string;
@@ -36,7 +36,9 @@ export function loadConfig(path: string, settings?: Record<string, unknown>): Co
   };
   const str = (key: string) => (typeof raw[key] === "string" ? (raw[key] as string) : fail(key));
   const positive = (key: string) =>
-    typeof raw[key] === "number" && (raw[key] as number) > 0 ? (raw[key] as number) : fail(key);
+    typeof raw[key] === "number" && Number.isFinite(raw[key]) && (raw[key] as number) > 0 ? (raw[key] as number) : fail(key);
+  const heartbeatIntervalSeconds = positive("heartbeatIntervalSeconds");
+  if (heartbeatIntervalSeconds < 0.001 || heartbeatIntervalSeconds * 1000 > 2 ** 31 - 1) fail("heartbeatIntervalSeconds");
   const strings = (key: string) => {
     const value = raw[key];
     return Array.isArray(value) && value.every((v) => typeof v === "string")
@@ -66,7 +68,7 @@ export function loadConfig(path: string, settings?: Record<string, unknown>): Co
     host: str("host"),
     port: positive("port"),
     tickIntervalSeconds: positive("tickIntervalSeconds"),
-    idleIntentionReviewSeconds: positive("idleIntentionReviewSeconds"),
+    heartbeatIntervalSeconds,
     outputCharsPerSecond: positive("outputCharsPerSecond"),
     decisionModel: str("decisionModel"),
     responseModel: model("responseModel"),
@@ -88,6 +90,7 @@ export function saveMode(path: string, mode: Config["mode"]): void {
 
 /** 後から加えた設定項目と、その値。根拠は docs/core/spec/realtime-runtime.md */
 export const ADDED_SETTINGS = {
+  heartbeatIntervalSeconds: 60,
   workingMemoryChars: 24000,
   recall: { maxBeliefs: 20, maxChars: 6000 },
   traceLimit: 200,

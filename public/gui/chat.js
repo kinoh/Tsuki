@@ -41,7 +41,7 @@ function showError(message) {
 }
 
 function entryKey(entry) {
-  return entry.type === "intention" ? `intention:${entry.id}` : `user_input:${entry.at}:${entry.text}`;
+  return entry.type === "execution" ? `execution:${entry.id}` : `user_input:${entry.at}:${entry.text}`;
 }
 
 function historyRow(entry) {
@@ -138,7 +138,7 @@ function receive(event) {
     }
   } else if (event.type === "delta") {
     const text = replies.get(event.executionId);
-    const entry = history.find((h) => h.type === "intention" && h.id === event.executionId);
+    const entry = history.find((h) => h.type === "execution" && h.id === event.executionId);
     if (entry) entry.output += event.delta;
     if (!text) return;
     const stick = nearBottom();
