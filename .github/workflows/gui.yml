@@ -36,6 +36,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
+        shell: bash
         working-directory: gui/app
     steps:
       - uses: actions/checkout@v4
