@@ -231,6 +231,8 @@ export class StateStore implements AgentStore {
     const state = this.getState();
     await this.writeState(state);
     this.persisted = covered;
+    // 書き込み中の flush が同じ要求の完了を待っただけなら、次の保存は不要。
+    if (this.requested === covered) this.dirty = null;
     const waiters = this.waiters;
     this.waiters = waiters.filter((waiter) => waiter.target > covered);
     for (const waiter of waiters) if (waiter.target <= covered) waiter.resolve();

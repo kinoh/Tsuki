@@ -9,14 +9,21 @@ import { StateStore } from "../src/state-store.ts";
 
 const endActivity = { name: "end_activity", arguments: {} } as const;
 
-function fixture(t: TestContext, storeOptions: { throttleMs?: number } = {}) {
+function fixture(t: TestContext, options: { throttleMs?: number; expectSaveFailure?: boolean } = {}) {
   const parent = join(homedir(), ".local/state/tsuki/tests");
   mkdirSync(parent, { recursive: true });
   const directory = mkdtempSync(join(parent, "persistence-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
   const logs: { event: string; data: Record<string, unknown> }[] = [];
   const logger = { log: (event: string, data: Record<string, unknown>) => logs.push({ event, data }) };
-  const store = new StateStore(directory, logger, storeOptions);
+  const store = new StateStore(directory, logger, options);
+  t.after(async () => {
+    try {
+      if (options.expectSaveFailure) await assert.rejects(store.flush(), StateSaveError);
+      else await store.flush();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
   let now = Date.parse("2026-11-16T12:00:00Z");
   const evaluations: EvaluationContext[] = [];
   const fatal: StateSaveError[] = [];
@@ -159,6 +166,24 @@ test("配信途中の状態は中断として復元し、全文やツールを�
   assert.ok(f.logs.some((log) => log.event === "execution_recovered"));
 });
 
+test("保存中に flush を呼んでも同じ状態を二重に保存しない", async (t) => {
+  const f = fixture(t);
+  const state = f.create({ store: undefined }).state();
+  const started = Promise.withResolvers<void>();
+  let snapshots = 0;
+  f.store.bind(() => {
+    snapshots++;
+    started.resolve();
+    return state;
+  }, (error) => f.fatal.push(error));
+  f.store.requestSave("now");
+  await started.promise;
+  await f.store.flush();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(snapshots, 1);
+  assert.deepEqual(f.store.load()!.state, state);
+});
+
 test("配信中の保存は間引き、判断の前には観測を必ず保存する", async (t) => {
   const f = fixture(t, { throttleMs: 40 });
   const text = "あ".repeat(300);
@@ -208,7 +233,7 @@ test("不正な保存状態を初期データで上書きしない", async (t) =
 });
 
 test("保存失敗を記録して以後の書き込みを止め、直前の状態を壊さず一時ファイルを残さない", async (t) => {
-  const f = fixture(t);
+  const f = fixture(t, { expectSaveFailure: true });
   const state = f.create({ store: undefined }).state();
   await f.save(state);
   const before = readFileSync(f.store.path, "utf8");
@@ -224,7 +249,7 @@ test("保存失敗を記録して以後の書き込みを止め、直前の状�
 });
 
 test("状態を保存できなければ未保存の入力の評価や実行へ進まない", async (t) => {
-  const f = fixture(t);
+  const f = fixture(t, { expectSaveFailure: true });
   const agent = f.create();
   await f.store.flush();
   rmSync(f.store.path);
