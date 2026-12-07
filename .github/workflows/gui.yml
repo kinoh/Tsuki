@@ -124,10 +124,10 @@ jobs:
           : "${SIGNING_KEY:?ANDROID_KEY_BASE64 is required}" "${KEY_ALIAS:?ANDROID_KEY_ALIAS is required}" "${KEY_PASSWORD:?ANDROID_KEY_PASSWORD is required}"
           export NDK_HOME="$ANDROID_HOME/ndk/29.0.13113456"
           npm run tauri -- android build --ci --apk true --aab false
-          umask 077
           keyfile="$RUNNER_TEMP/tsuki-release.jks"
           trap 'rm -f "$keyfile"' EXIT
-          printf '%s' "$SIGNING_KEY" | base64 -d > "$keyfile"
+          # 鍵だけを本人限定で作る。署名済み APK は配布サーバーの nginx が読めるよう通常の権限で作る
+          (umask 077 && printf '%s' "$SIGNING_KEY" | base64 -d > "$keyfile")
           signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           apkdir=src-tauri/gen/android/app/build/outputs/apk/universal/release
           "$signer" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEY_PASSWORD \
