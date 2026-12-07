@@ -28,7 +28,6 @@ button:disabled { opacity: .5; }
   main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(32px, 26%) minmax(0, 1fr); }
   section { border-radius: 12px 12px 6px 6px; }
 }
-#older { display: block; margin: .2rem auto .4rem; font-size: .78rem; }
 .thumbs { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .3rem; }
 .thumbs img { max-width: 9rem; max-height: 9rem; border-radius: 6px; object-fit: cover; }
 .message.internal { background: #efecf2; color: #4b4356; font-size: .78rem; max-width: 100%; width: auto; padding: .3rem .6rem; }

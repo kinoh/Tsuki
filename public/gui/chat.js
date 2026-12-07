@@ -13,14 +13,13 @@ const attachments = $("attachments");
 /** 画像の上限。サーバーの契約と同じ値 */
 const IMAGE_LIMITS = { maxImages: 4, maxBytes: 4 * 1024 * 1024, maxEdge: 2048 };
 const INTERNAL_KEY = "tsuki:show-internal";
-const PAGE = 50;
+const PAGE = 20;
 
 let connected = false;
 let sending = false;
-let history = [];
-/** スナップショットより前の履歴。/history から読む */
-let older = [];
-let olderExhausted = false;
+let messages = new Map();
+let pageLimit = PAGE;
+let pages;
 const internal = new Map();
 /** 発話の実行 ID ごとの本文の要素。届いた文字を追記する */
 const replies = new Map();
@@ -35,18 +34,18 @@ function updateButton() {
 function nearBottom() {
   return historyElement.scrollHeight - historyElement.scrollTop - historyElement.clientHeight < 40;
 }
-function showError(message) {
+function showError(message, source = "") {
+  errorText.dataset.source = source;
   errorText.textContent = message;
   errorText.hidden = false;
 }
 
 function entryKey(entry) {
-  return entry.type === "execution" ? `execution:${entry.id}` : `user_input:${entry.at}:${entry.text}`;
+  return entry.type === "execution" ? `execution:${entry.id}` : `user_input:${entry.at}:${JSON.stringify([entry.text, entry.images])}`;
 }
 
 function historyRow(entry) {
   const user = entry.type === "user_input";
-  if (!user && entry.call?.name !== "emit_message") return null;
   const row = document.createElement("div");
   row.className = user ? "message user" : "message";
   const text = document.createElement("div");
@@ -66,7 +65,6 @@ function historyRow(entry) {
   }
   text.hidden = !text.textContent;
   if (!user) replies.set(entry.id, text);
-  row.hidden = !user && !text.textContent;
   return row;
 }
 
@@ -95,24 +93,43 @@ function internalRow(record) {
   return details;
 }
 
-function render() {
-  const stick = nearBottom();
-  replies.clear();
-  const seen = new Set();
+function render({ prepend = false, latest = false } = {}) {
+  const stick = latest || (!prepend && nearBottom());
+  const first = rowsElement.firstElementChild;
+  const firstTop = first?.getBoundingClientRect().top;
   const items = [];
-  for (const entry of [...older, ...history]) {
-    const key = entryKey(entry);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    items.push({ at: entry.at, order: 0, build: () => historyRow(entry) });
+  for (const [key, entry] of messages) {
+    if (entry.type === "user_input" || entry.output) {
+      items.push({ key, at: entry.at, order: 0, build: () => historyRow(entry) });
+    }
   }
   if (showInternal.checked) {
-    for (const record of internal.values()) items.push({ at: record.at, order: 1, build: () => internalRow(record) });
+    for (const record of internal.values()) {
+      items.push({ key: `internal:${record.id}`, at: record.at, order: 1, build: () => internalRow(record) });
+    }
   }
   items.sort((a, b) => a.at.localeCompare(b.at) || a.order - b.order);
-  rowsElement.replaceChildren(...items.map((item) => item.build()).filter(Boolean));
-  $("older").hidden = olderExhausted || !history.length;
+  // 上を読んでいる間に新着が届いても、読んでいた履歴を表示範囲に残す。
+  if (!stick && first) {
+    const index = items.findIndex((item) => item.key === first.dataset.key);
+    if (index >= 0) pageLimit = Math.max(pageLimit, items.length - index);
+  }
+  const existing = new Map();
+  if (prepend) {
+    for (const row of rowsElement.children) existing.set(row.dataset.key, row);
+  } else {
+    replies.clear();
+  }
+  let anchor;
+  const rows = items.slice(-pageLimit).map((item) => {
+    const row = existing.get(item.key) ?? item.build();
+    row.dataset.key = item.key;
+    if (item.key === first?.dataset.key) anchor = row;
+    return row;
+  });
+  rowsElement.replaceChildren(...rows);
   if (stick) historyElement.scrollTop = historyElement.scrollHeight;
+  else if (anchor) historyElement.scrollTop += anchor.getBoundingClientRect().top - firstTop;
 }
 
 function disconnected() {
@@ -126,10 +143,18 @@ function receive(event) {
   if (event.type === "internal_session") {
     internal.clear();
   } else if (event.type === "snapshot") {
-    history = event.snapshot.history;
-    render();
+    if (!connected) {
+      messages.clear();
+      pageLimit = PAGE;
+      pages = { before: null, skipAt: 0, loading: false, exhausted: false, requestedAtTop: false };
+    }
+    for (const entry of event.snapshot.history) {
+      if (entry.type === "user_input" || entry.call?.name === "emit_message") messages.set(entryKey(entry), entry);
+    }
+    render({ latest: !connected });
     if (!connected) {
       connected = true;
+      void loadPage(false);
       statusText.textContent = "";
       reconnect.hidden = true;
       updateButton();
@@ -138,12 +163,15 @@ function receive(event) {
     }
   } else if (event.type === "delta") {
     const text = replies.get(event.executionId);
-    const entry = history.find((h) => h.type === "execution" && h.id === event.executionId);
-    if (entry) entry.output += event.delta;
-    if (!text) return;
+    const entry = messages.get(`execution:${event.executionId}`);
+    if (!entry) return;
+    const firstDelta = !entry.output;
+    entry.output += event.delta;
+    if (!text) {
+      if (firstDelta) render();
+      return;
+    }
     const stick = nearBottom();
-    text.hidden = false;
-    text.parentElement.hidden = false;
     text.append(event.delta);
     if (stick) historyElement.scrollTop = historyElement.scrollHeight;
   } else if (event.type === "internal") {
@@ -154,25 +182,60 @@ function receive(event) {
   }
 }
 
-async function loadOlder() {
-  const oldest = [...older, ...history][0];
-  if (!oldest) return;
-  $("older").disabled = true;
-  try {
-    const response = await fetch(`/history?before=${encodeURIComponent(oldest.at)}&limit=${PAGE}`);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const { entries } = await response.json();
-    older = [...entries, ...older];
-    olderExhausted = entries.length < PAGE;
-    const height = historyElement.scrollHeight;
-    render();
-    historyElement.scrollTop += historyElement.scrollHeight - height;
-  } catch (error) {
-    showError(`前の会話を読めなかった（${error.message}）`);
-    clientLog.log("error", "history", "older history request failed", { error });
-  } finally {
-    $("older").disabled = false;
+async function loadPage(prepend) {
+  const current = pages;
+  if (!connected) return;
+  if (current.loading) {
+    if (prepend && current.before === null) current.requestedAtTop = true;
+    return;
   }
+  if (current.exhausted && (!prepend || rowsElement.childElementCount < pageLimit)) return;
+  current.loading = true;
+  try {
+    if (!current.exhausted) {
+      const params = new URLSearchParams({ view: "messages", limit: String(PAGE) });
+      if (current.before !== null) {
+        params.set("before", current.before);
+        params.set("skipAt", String(current.skipAt));
+      }
+      const response = await fetch(`/history?${params}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const { entries } = await response.json();
+      if (pages !== current) return;
+      // 同時刻の発言もジャーナルの順番で並べ、重なる発言には配信中の本文を使う。
+      const older = new Map();
+      for (const entry of entries) {
+        const key = entryKey(entry);
+        if (!messages.has(key)) older.set(key, entry);
+      }
+      if (older.size) messages = new Map([...older, ...messages]);
+      if (entries.length) {
+        const boundary = entries[0].at;
+        current.skipAt = (boundary === current.before ? current.skipAt : 0) + entries.filter((entry) => entry.at === boundary).length;
+        current.before = boundary;
+      }
+      current.exhausted = entries.length < PAGE;
+      clientLog.log("info", "history", "message history loaded", { count: entries.length, exhausted: current.exhausted });
+    }
+    if (errorText.dataset.source === "history") errorText.hidden = true;
+    if (prepend) pageLimit += PAGE;
+    render({ prepend });
+  } catch (error) {
+    if (pages !== current) return;
+    current.requestedAtTop = false;
+    showError(`前の会話を読めなかった（${error.message}）`, "history");
+    clientLog.log("error", "history", "message history request failed", { error });
+  } finally {
+    current.loading = false;
+    if (pages === current && current.requestedAtTop) {
+      current.requestedAtTop = false;
+      readAtTop();
+    }
+  }
+}
+
+function readAtTop() {
+  if (historyElement.scrollTop <= 0) void loadPage(true);
 }
 
 // 画面が見えているかをサーバーへ伝える。見ている画面が無いときだけ通知が届く。
@@ -277,7 +340,20 @@ showInternal.addEventListener("change", () => {
   localStorage.setItem(INTERNAL_KEY, showInternal.checked ? "1" : "0");
   render();
 });
-$("older").addEventListener("click", loadOlder);
+historyElement.addEventListener("scroll", readAtTop);
+// 履歴が画面に収まる場合も、上へ戻る操作で続きを読める。
+historyElement.addEventListener("wheel", (event) => {
+  if (event.deltaY < 0) readAtTop();
+}, { passive: true });
+let touchY;
+historyElement.addEventListener("touchstart", (event) => { touchY = event.touches[0].clientY; }, { passive: true });
+historyElement.addEventListener("touchmove", (event) => {
+  if (event.touches[0].clientY > touchY) readAtTop();
+  touchY = event.touches[0].clientY;
+}, { passive: true });
+historyElement.addEventListener("keydown", (event) => {
+  if (["ArrowUp", "PageUp", "Home"].includes(event.key)) readAtTop();
+});
 $("images").addEventListener("change", (event) => {
   void addImages(event.target.files);
   event.target.value = "";

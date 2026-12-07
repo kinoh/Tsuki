@@ -298,7 +298,14 @@ async function handle(req: import("node:http").IncomingMessage, res: ServerRespo
       json(res, 400, { error: "before must be an ISO time and limit an integer from 1 to 200" });
       return;
     }
-    json(res, 200, { entries: await journal.readHistory(before, limit) });
+    const view = url.searchParams.get("view");
+    const rawSkipAt = url.searchParams.get("skipAt");
+    const skipAt = rawSkipAt === null ? undefined : Number.parseInt(rawSkipAt, 10);
+    if ((view !== null && view !== "messages") || (skipAt !== undefined && (before === null || !Number.isSafeInteger(skipAt) || String(skipAt) !== rawSkipAt || skipAt < 0))) {
+      json(res, 400, { error: "view must be messages and skipAt requires before and a nonnegative integer" });
+      return;
+    }
+    json(res, 200, { entries: await journal.readHistory(before, limit, { messagesOnly: view === "messages", skipAt }) });
     return;
   }
   const mediaPath = url.pathname.match(/^\/media\/([0-9a-f]{64})$/);

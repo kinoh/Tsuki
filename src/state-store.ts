@@ -24,6 +24,23 @@ export type LoadedState = { state: AgentState; archive: Belief[] };
 
 type Pending = { kind: "history"; entry: HistoryEntry } | { kind: "archive"; beliefs: Belief[] };
 
+type HistoryPageOptions = { messagesOnly?: boolean; skipAt?: number };
+
+function inHistoryPage(entry: HistoryEntry, before: string | null, options: HistoryPageOptions): boolean {
+  if (options.messagesOnly && entry.type === "execution" && !(entry.call?.name === "emit_message" && entry.output)) return false;
+  return before === null || entry.at < before || (options.skipAt !== undefined && entry.at === before);
+}
+
+function historyPage(found: Map<string, HistoryEntry>, before: string | null, limit: number, skipAt = 0): HistoryEntry[] {
+  const entries = [...found.values()].sort((a, b) => a.at.localeCompare(b.at));
+  let end = entries.length;
+  while (skipAt > 0 && end > 0 && entries[end - 1].at === before) {
+    end--;
+    skipAt--;
+  }
+  return entries.slice(Math.max(0, end - limit), end);
+}
+
 /**
  * 初期データとは別の、指定ディレクトリ内の運用状態。
  * state.json は作業記憶と直近の履歴だけを持ち、会話の量で大きくならない。
@@ -150,19 +167,20 @@ export class StateStore implements AgentStore {
   }
 
   /** 新しい順に、before より前の履歴を limit 件まで返す。返す配列は古い順 */
-  async readHistory(before: string | null, limit: number): Promise<HistoryEntry[]> {
+  async readHistory(before: string | null, limit: number, options: HistoryPageOptions = {}): Promise<HistoryEntry[]> {
     const files = (await readdir(this.journalDirectory)).filter((name) => /^\d{4}-\d{2}\.jsonl$/.test(name)).sort().reverse();
     const found = new Map<string, HistoryEntry>();
     for (const name of files) {
+      if (before !== null && name.slice(0, 7) > before.slice(0, 7)) continue;
       const path = join(this.journalDirectory, name);
       for (const { entry } of parseLines(await readFile(path, "utf8"), path, this.logger, (value, key) => ({ entry: parseHistoryEntry(value.entry, `${key}.entry`, path) }))) {
-        if (before !== null && entry.at >= before) continue;
+        if (!inHistoryPage(entry, before, options)) continue;
         found.set(historyKey(entry), entry);
       }
       // 月ごとのファイルを新しい順に読むため、ここで足りれば古い月に新しい記録は無い。
-      if (found.size >= limit) break;
+      if (found.size >= limit + (options.skipAt ?? 0)) break;
     }
-    return [...found.values()].sort((a, b) => a.at.localeCompare(b.at)).slice(-limit);
+    return historyPage(found, before, limit, options.skipAt);
   }
 
   private journalPath(entry: HistoryEntry): string {
@@ -301,15 +319,15 @@ export class MemoryStore implements AgentStore {
   appendHistory(entry: HistoryEntry): void { this.journal.push(structuredClone(entry)); }
   archiveBeliefs(): void {}
   flush(): Promise<void> { return Promise.resolve(); }
-  async readHistory(before: string | null, limit: number): Promise<HistoryEntry[]> {
+  async readHistory(before: string | null, limit: number, options: HistoryPageOptions = {}): Promise<HistoryEntry[]> {
     const found = new Map<string, HistoryEntry>();
-    for (const entry of this.journal) if (before === null || entry.at < before) found.set(historyKey(entry), entry);
-    return structuredClone([...found.values()].sort((a, b) => a.at.localeCompare(b.at)).slice(-limit));
+    for (const entry of this.journal) if (inHistoryPage(entry, before, options)) found.set(historyKey(entry), entry);
+    return structuredClone(historyPage(found, before, limit, options.skipAt));
   }
 }
 
 function historyKey(entry: HistoryEntry): string {
-  return entry.type === "execution" ? `execution:${entry.id}` : `user_input:${entry.at}:${entry.text}`;
+  return entry.type === "execution" ? `execution:${entry.id}` : `user_input:${entry.at}:${JSON.stringify([entry.text, entry.images])}`;
 }
 
 async function appendDurably(path: string, text: string): Promise<void> {

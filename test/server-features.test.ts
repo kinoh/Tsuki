@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { ADDED_SETTINGS } from "../src/config.ts";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -129,9 +129,19 @@ test("契約に合わないコマンドは理由を返して拒否し、接続�
 
 test("会話画面で画像を添付して送り、内部の記録を会話に並べ、端末ログを検索でき、前の会話を読める", { timeout: 20000 }, async (t) => {
   const f = await fixture(t);
+  const journal = join(f.directory, "agent", "journal");
+  await mkdir(journal, { recursive: true });
+  const at = "2025-01-01T00:00:00.000Z";
+  const entries = Array.from({ length: 55 }, (_, i) => [
+    { type: "user_input", at, text: `古い話題${i}` },
+    { type: "execution", id: `silent-${i}`, at, endedAt: at, status: "completed", call: null, output: "", trigger: { type: "belief_update" } },
+  ]).flat();
+  await writeFile(join(journal, "2025-01.jsonl"), entries.map((entry) => JSON.stringify({ entry }) + "\n").join(""));
   const server = f.start("agent");
   await server.waitLog((log) => log.event === "listening");
-  for (let i = 0; i < 55; i++) assert.equal((await command(f.base, { type: "input", text: `古い話題${i}` })).ok, true);
+  for (let i = 55; i < 77; i++) {
+    assert.equal((await command(f.base, { type: "input", text: `古い話題${i}` })).ok, true);
+  }
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -140,10 +150,23 @@ test("会話画面で画像を添付して送り、内部の記録を会話に�
   await page.locator("#connection:empty").waitFor({ state: "attached" });
   await server.waitLog((log) => log.event === "presence_changed" && log.visible === true);
 
-  // 直近より前の会話は、明示的に読みにいく。
-  assert.equal(await page.getByText("古い話題0", { exact: true }).count(), 0);
-  await page.getByRole("button", { name: "さらに前を読む" }).click();
-  await page.getByText("古い話題0", { exact: true }).waitFor();
+  const history = page.getByLabel("会話履歴");
+  const messages = history.locator(".message");
+  const topics = Array.from({ length: 77 }, (_, i) => `古い話題${i}`);
+  await page.getByText("古い話題76", { exact: true }).waitFor();
+  assert.deepEqual(await messages.allTextContents(), topics.slice(-20));
+  for (const start of [37, 17, 0]) {
+    const previous = messages.first();
+    const previousText = await previous.textContent();
+    const previousTop = await history.evaluate((el) => {
+      el.scrollTop = 0;
+      return el.querySelector(".message")!.getBoundingClientRect().top;
+    });
+    await page.getByText(topics[start], { exact: true }).waitFor();
+    assert.deepEqual(await messages.allTextContents(), topics.slice(start));
+    const anchoredTop = await history.evaluate((el, text) => [...el.querySelectorAll(".message")].find((row) => row.textContent === text)!.getBoundingClientRect().top, previousText);
+    assert.ok(Math.abs(previousTop - anchoredTop) <= 1, `row moved from ${previousTop} to ${anchoredTop}`);
+  }
 
   const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
   await page.getByLabel("画像を添付").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: pixel });
@@ -165,6 +188,7 @@ test("会話画面で画像を添付して送り、内部の記録を会話に�
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator(".message.internal").first().waitFor();
 
+  assert.equal(await messages.count(), 20);
   await page.getByRole("button", { name: "ログ" }).click();
   const list = page.getByRole("list", { name: "ログ一覧" });
   await list.getByText(/INFO ws connected/).first().waitFor();

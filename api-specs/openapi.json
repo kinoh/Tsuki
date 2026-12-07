@@ -57,6 +57,18 @@
             "description": "この時刻より前。省略すると最新から。"
           },
           {
+            "name": "view",
+            "in": "query",
+            "schema": { "enum": ["messages"] },
+            "description": "messages はユーザー入力と本文のある発話だけを数える。"
+          },
+          {
+            "name": "skipAt",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 0 },
+            "description": "before と同時刻の履歴も含め、新しい側から既に取得した同時刻の件数を飛ばす。before と併用する。"
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
