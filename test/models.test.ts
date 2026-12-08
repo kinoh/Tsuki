@@ -45,15 +45,17 @@ test("実行リクエストは行動と覚醒制御のツールを渡し、分�
   assert.deepEqual(input.beliefs, [context().beliefs[0].text]);
 });
 
-test("decisionModel は更新済み B を受け、起床と待機から選ぶ", async (t) => {
+test("decisionModel は更新済み B を受け、新しい B を観点ごとに独立に問う", async (t) => {
   const ctx = context();
   let request: Record<string, any>;
+  const respond = (name: string, choice: string) =>
+    ({ name, type: "choice", choice, confidence: 1, probabilities: [{ value: choice, probability: 1 }] });
   t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
     request = JSON.parse(init.body as string);
-    return new Response(JSON.stringify({ model: "stub", answers: [
-      { name: "wake", type: "choice", choice: "wake", confidence: 1, probabilities: [{ value: "wake", probability: 1 }] },
-      { name: "desire_0", type: "choice", choice: "induced", confidence: 1, probabilities: [{ value: "induced", probability: 1 }] },
-    ] }), { headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify({ model: "stub", answers: request.questions[0].name === "desire_0"
+      ? [respond("desire_0", request.questions[0].choices[0].value === "satisfied" ? "induced" : "respond")]
+      : [respond("social", "skip"), respond("subject", "respond"), respond("unaddressed", "respond")] }),
+    { headers: { "content-type": "application/json" } });
   });
   const evaluation: EvaluationContext = {
     ...ctx, execution: null, input: { type: "belief_update" }, observedBeliefs: ctx.beliefs,
@@ -63,11 +65,18 @@ test("decisionModel は更新済み B を受け、起床と待機から選ぶ", 
   const appraisals = await model.appraise(evaluation);
   assert.equal(appraisals[0].desireId, ctx.desires[0].id);
   assert.deepEqual(request!.questions.map((q: { name: string }) => q.name), ["desire_0"]);
-  const decision = await model.decide({ ...evaluation, eligibleDesireIds: [ctx.desires[0].id] });
-  assert.equal(decision.action, "wake");
-  assert.deepEqual(request!.questions[0].choices.map((c: { value: string }) => c.value), ["wake", "defer"]);
-  assert.deepEqual(request!.input[1].content[0].data.eligible_desires, ["知識を広げたい"]);
+
+  const answers = await model.decide({ ...evaluation, judgment: { kind: "observation" } });
+  assert.deepEqual(request!.questions.map((q: { name: string }) => q.name), ["social", "subject", "unaddressed"]);
+  for (const q of request!.questions) assert.deepEqual(q.choices.map((c: { value: string }) => c.value), ["respond", "skip"]);
+  assert.deepEqual(answers.map((a) => [a.question, a.choice]), [["social", "skip"], ["tsuki", "respond"], ["unaddressed", "respond"]]);
+  assert.equal(request!.input[1].content[0].data.eligible_desires, undefined);
   assert.ok(!JSON.stringify(request!).includes("ANALYTICS_"));
+
+  const [desire] = await model.decide({ ...evaluation, judgment: { kind: "desires", desireIds: [ctx.desires[0].id] } });
+  assert.match(request!.questions[0].instructions, /知識を広げたい.*取れる行動/);
+  assert.deepEqual([desire.question, desire.choice], [`desire:${ctx.desires[0].id}`, "respond"]);
+  assert.match(request!.input[0].content, /取れる行動と、その前提/);
 });
 
 test("各 D の充足条件を判定の選択肢に対応付け、候補にない条件は拒否する", async (t) => {

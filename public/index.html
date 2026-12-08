@@ -268,9 +268,12 @@ function renderEventDetail(body, trace) {
     if (trace.decision) {
       const d = trace.decision.decision;
       show("decision", {
-        result: actionText(d), confidence: d.confidence,
+        result: actionText(d),
         staleExecution: trace.decision.staleExecution, superseded: trace.decision.superseded,
-        probabilities: d.probabilities.map((p) => ({ choice: p.action ?? p.intentionId, probability: p.probability })),
+        answers: d.answers.map((a) => ({
+          question: a.question.startsWith("desire:") ? `desire　${desireName(a.question.slice("desire:".length))}` : a.question,
+          choice: a.choice, confidence: a.confidence, probabilities: a.probabilities,
+        })),
       });
     }
     if (trace.appraisal) show("appraisal（D の評価）", trace.appraisal.results.map((result) => {

@@ -3,8 +3,8 @@ import { test } from "node:test";
 import { Clock } from "../src/clock.ts";
 import {
   Agent,
+  decisionFrom,
   type AgentEvent,
-  type Decision,
   type DesireAppraisal,
   type EvaluationContext,
   type SelectionContext,
@@ -13,14 +13,13 @@ import {
   type Observation,
   type ExecutionEntry,
   type Models,
+  type JudgmentAnswer,
   type ExecutionContext,
 } from "../src/agent.ts";
+import { judge } from "./judgment.ts";
 
 const endActivity = { name: "end_activity", arguments: {} } as const;
 
-const choose = (action: Decision["action"]): Decision => ({
-  action, confidence: 1, probabilities: [{ action, probability: 1 }],
-});
 
 /** 発話の途中で止めておける実行系のスタブ */
 function gate() {
@@ -60,7 +59,7 @@ const appraiseAs =
 /** 観測の評価と意図の選択を記録するスタブ */
 type TestModels = {
   respond: (ctx: ExecutionContext, signal: AbortSignal) => AsyncIterable<string>;
-  decide: (ctx: DecisionContext) => Promise<Decision>;
+  decide: (ctx: DecisionContext) => Promise<JudgmentAnswer[]>;
   appraise?: Appraise;
 };
 
@@ -117,7 +116,7 @@ test("ユーザー入力に応答し、その行為が B に記録される", as
   const { agent, steps } = setup({
     decide: async (ctx) => {
       seen.push(ctx);
-      return choose("wake");
+      return judge(ctx, "wake");
     },
     respond: async function* () {
       yield "こん";
@@ -145,7 +144,7 @@ test("発話中の割り込みで返答を切り替えると、届いた分だ�
   const { agent, steps } = setup({
     decide: async (ctx) => {
       seen.push(ctx);
-      return choose("wake");
+      return judge(ctx, "wake");
     },
     respond: async function* (ctx, signal) {
       contexts.push(ctx);
@@ -188,7 +187,7 @@ test("発話中の相槌を次回に保留すると、今の発話が最後ま�
   let selections = 0;
   const { agent, steps } = setup({
     appraise: (ctx) => appraiseAs(ctx.input.type === "user_message" && ctx.input.text === "天気は？" ? "induced" : "satisfied")(ctx),
-    decide: async () => { selections++; return choose("defer"); },
+    decide: async (ctx) => { selections++; return judge(ctx, "defer"); },
     respond: async function* () { yield "今日は晴れです"; },
   }, [desire()], 100);
 
@@ -208,7 +207,7 @@ test("tick から自発的に発話を始められる", async () => {
   const { agent, clock, steps } = setup({
     decide: async (ctx) => {
       seen.push(ctx);
-      return choose("wake");
+      return judge(ctx, "wake");
     },
     respond: async function* () {
       yield "ねえねえ";
@@ -228,7 +227,7 @@ test("B が変わると閾値が戻り、D の水準が同じでも次の行動�
   const choices: SelectionContext[] = [];
   const { agent, clock } = setup({
     appraise: appraiseAs("none"),
-    decide: async (ctx) => { choices.push(ctx); return choose("wake"); },
+    decide: async (ctx) => { choices.push(ctx); return judge(ctx, "wake"); },
     respond: async function* () { yield "やあ"; },
   });
   clock.advance(900_000);
@@ -254,7 +253,7 @@ test("B が変わると閾値が戻り、D の水準が同じでも次の行動�
 
 test("配信中の B の更新は文字ごとに閾値の起点を動かす", async () => {
   const { agent, clock, steps } = setup({
-    appraise: appraiseAs("none"), decide: async () => choose("wake"),
+    appraise: appraiseAs("none"), decide: async (ctx) => judge(ctx, "wake"),
     respond: async function* () { yield "日本語"; },
   }, [desire()], 20);
   clock.advance(3600_000);
@@ -273,10 +272,10 @@ test("tick での覚醒判定中に B が変われば、新しい観測の D 評
   let selecting = false;
   const { agent, clock, steps, logs } = setup({
     appraise: appraiseAs("satisfied"),
-    decide: async () => {
+    decide: async (ctx) => {
       selecting = true;
       await hold.opened;
-      return choose("wake");
+      return judge(ctx, "wake");
     },
     respond: async function* (ctx) { if (ctx.trigger.type === "tick") yield "古い発話"; },
   });
@@ -292,7 +291,7 @@ test("tick での覚醒判定中に B が変われば、新しい観測の D 評
 
 test("ツール選択の失敗は failed として履歴と B に残り、発話せずエラーを通知する", async () => {
   const { agent, events, steps } = setup({
-    decide: async () => choose("wake"),
+    decide: async (ctx) => judge(ctx, "wake"),
     respond: async function* () {
       yield "こん";
       throw new Error("upstream down");
@@ -310,7 +309,7 @@ test("ツール選択の失敗は failed として履歴と B に残り、発話
 });
 
 const silent: TestModels = {
-  decide: async () => assert.fail("unexpected wake check"),
+  decide: async (ctx) => assert.fail("unexpected wake check"),
   respond: async function* () {},
 };
 const level = (agent: Agent) => agent.snapshot().desires[0].level;
@@ -338,7 +337,7 @@ test("ユーザーの発言は観測として D と突き合わされ、充足�
     },
     decide: async (ctx) => {
       seen.push(ctx);
-      return choose("wake");
+      return judge(ctx, "wake");
     },
     respond: async function* () {},
   });
@@ -393,7 +392,7 @@ test("発話を終えたこと自体では D は動かず、届いた発話が�
       observed.push(ctx.observation);
       return appraiseAs("none")(ctx);
     },
-    decide: async () => choose("wake"),
+    decide: async (ctx) => judge(ctx, "wake"),
     respond: async function* () {
       yield "ねえねえ";
     },
@@ -418,7 +417,7 @@ test("発話を終えたこと自体では D は動かず、届いた発話が�
 test("tick は観測として判定されず発話だけが評価される", async () => {
   let appraisals = 0;
   const { agent, clock } = setup({
-    decide: async () => choose("wake"),
+    decide: async (ctx) => judge(ctx, "wake"),
     respond: async function* () { yield "やあ"; },
     appraise: async (ctx) => {
       appraisals++;
@@ -488,7 +487,7 @@ test("願望評価の失敗は記録し、ユーザー入力には応答でき�
     appraise: async () => {
       throw new Error("evaluation down");
     },
-    decide: async () => choose("wake"),
+    decide: async (ctx) => judge(ctx, "wake"),
     respond: async function* () {
       yield "こんにちは";
     },
@@ -506,9 +505,9 @@ test("D が充足されて閾値を下回る間は tick で decision を呼ば�
   let calls = 0;
   const { agent, logs, events } = setup({
     appraise: appraiseAs("satisfied"),
-    decide: async () => {
+    decide: async (ctx) => {
       calls++;
-      return choose("wake");
+      return judge(ctx, "wake");
     },
     respond: async function* () {},
   });
@@ -535,9 +534,9 @@ test("D の基本水準が基本閾値未満でも、B が変わらないと tic
   let calls = 0;
   const { agent, clock } = setup({
     appraise: appraiseAs("satisfied"),
-    decide: async () => {
+    decide: async (ctx) => {
       calls++;
-      return choose("wake");
+      return judge(ctx, "wake");
     },
     respond: async function* () {},
   });
@@ -554,6 +553,63 @@ test("D の基本水準が基本閾値未満でも、B が変わらないと tic
   await agent.idle();
 
   assert.equal(calls, 1);
+});
+
+test("閾値を越えた D は越えたままの間に一度だけ判定し、何も起きないまま問い直さない", async () => {
+  const asked: SelectionContext[] = [];
+  const { agent, clock, logs } = setup({
+    appraise: appraiseAs("none"),
+    decide: async (ctx) => { asked.push(ctx); return judge(ctx, "defer"); },
+    respond: async function* () { assert.fail("応答側を起こさない"); },
+  });
+  clock.advance(3600_000);
+  for (let i = 0; i < 5; i++) {
+    agent.tick();
+    await agent.idle();
+    clock.advance(10_000);
+  }
+  assert.equal(asked.length, 1);
+  assert.deepEqual(asked[0].judgment, { kind: "desires", desireIds: [agent.snapshot().desires[0].id] });
+  assert.equal(logs.filter((l) => l.event === "tick_skipped" && l.data.reason === "no_new_threshold_crossing").length, 4);
+});
+
+test("新しい B で閾値を下回った D は、再び越えたときにまた判定する", async () => {
+  let asked = 0;
+  const { agent, clock } = setup({
+    appraise: appraiseAs("none"),
+    decide: async (ctx) => {
+      if (ctx.judgment.kind === "desires") asked++;
+      return judge(ctx, "defer");
+    },
+    respond: async function* () { yield "うん"; },
+  });
+  clock.advance(3600_000);
+  agent.tick();
+  await agent.idle();
+  agent.userMessage("ただいま");
+  await agent.idle();
+  agent.tick();
+  await agent.idle();
+  assert.equal(asked, 1);
+  clock.advance(3600_000);
+  agent.tick();
+  await agent.idle();
+  assert.equal(asked, 2);
+});
+
+test("新しい B は、まだ応じておらず社会通念か tsuki の観点が検討を求めるときだけ起こす", () => {
+  const answer = (question: JudgmentAnswer["question"], choice: JudgmentAnswer["choice"]): JudgmentAnswer =>
+    ({ question, choice, confidence: 1, probabilities: [{ choice, probability: 1 }] });
+  const observe = (social: JudgmentAnswer["choice"], tsuki: JudgmentAnswer["choice"], unaddressed: JudgmentAnswer["choice"]) =>
+    decisionFrom({ kind: "observation" }, [answer("social", social), answer("tsuki", tsuki), answer("unaddressed", unaddressed)]).action;
+  assert.equal(observe("respond", "skip", "respond"), "wake");
+  assert.equal(observe("skip", "respond", "respond"), "wake");
+  assert.equal(observe("skip", "skip", "respond"), "defer");
+  assert.equal(observe("respond", "respond", "skip"), "defer");
+  const desires = { kind: "desires" as const, desireIds: ["a", "b"] };
+  assert.equal(decisionFrom(desires, [answer("desire:a", "skip"), answer("desire:b", "respond")]).action, "wake");
+  assert.equal(decisionFrom(desires, [answer("desire:a", "skip"), answer("desire:b", "skip")]).action, "defer");
+  assert.throws(() => decisionFrom({ kind: "observation" }, [answer("social", "respond"), answer("unaddressed", "respond")]), /no answer for tsuki/);
 });
 
 test("BDI の既存 ID を保持し、新しい B・D は処理の回数によらず UUID で識別する", async () => {

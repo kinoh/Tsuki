@@ -38,7 +38,8 @@ globalThis.fetch = async (url, init) => {
   return Response.json({
     model: "test", extra: "応答の末尾", usage: { total_tokens: 42 },
     answers: request.questions.map((q) => {
-      const value = q.name === "wake" ? (shouldAct ? "wake" : "defer")
+      // 起床判定の問いはどれも respond / skip。D の評価の問いは効果ごとの選択肢を持つ
+      const value = q.choices.some((choice) => choice.value === "respond") ? (shouldAct ? "respond" : "skip")
         : q.choices.find((choice) => choice.value === effect || choice.value.startsWith(effect + ":")).value;
       return { name: q.name, type: "choice", choice: value, confidence: 1, probabilities: [{ value, probability: 1 }] };
     }),

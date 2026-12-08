@@ -72,7 +72,7 @@ export type Desire = {
   satisfiedBy?: SatisfactionCondition[];
 };
 
-export type TickSkipReason = "decision_in_flight" | "desires_below_threshold";
+export type TickSkipReason = "decision_in_flight" | "desires_below_threshold" | "no_new_threshold_crossing";
 
 type DesireState = DesireConfig & { id: string; level: number; updatedAt: number };
 
@@ -130,11 +130,23 @@ export type Input =
       secondsSinceFeedback?: number;
     };
 
-export type Decision = {
-  action: "wake" | "defer";
+/** 各観点から、応答側に反応を検討させるべきか */
+export type JudgmentChoice = "respond" | "skip";
+/**
+ * 判定の問い。新しい B には観点ごとに（社会通念・tsuki・まだ応じていないか）、
+ * 閾値を越えた D には D ごとに「取れる行動がありそうか」を問う
+ */
+export type JudgmentQuestion = "social" | "tsuki" | "unaddressed" | `desire:${string}`;
+export type JudgmentAnswer = {
+  question: JudgmentQuestion;
+  choice: JudgmentChoice;
   confidence: number;
-  probabilities: { action: "wake" | "defer"; probability: number }[];
+  probabilities: { choice: JudgmentChoice; probability: number }[];
 };
+/** 判定のきっかけ。新しい B か、閾値を新たに越えた D */
+export type Judgment = { kind: "observation" } | { kind: "desires"; desireIds: string[] };
+
+export type Decision = { action: "wake" | "defer"; answers: JudgmentAnswer[] };
 
 export type Snapshot = {
   /** この状態を観測した時刻と、それまでに時間を進めた量 */
@@ -156,7 +168,7 @@ export type EvaluationContext = Snapshot & {
   input: Input;
 };
 
-export type SelectionContext = EvaluationContext & { eligibleDesireIds: string[] };
+export type SelectionContext = EvaluationContext & { judgment: Judgment };
 
 /** UI・ログ専用。LLM に渡す状態には含めない */
 export type ModelIO = { request: unknown; response: unknown; httpStatus: number | null };
@@ -220,7 +232,8 @@ export interface Models {
   /** 画像ごとの説明。ids は保存した画像の ID */
   perceive(input: { text: string; images: string[] }, capture?: (io: ModelIO) => void): Promise<string[]>;
   appraise(ctx: EvaluationContext, capture?: (io: ModelIO) => void): Promise<DesireAppraisal[]>;
-  decide(ctx: SelectionContext, capture?: (io: ModelIO) => void, signal?: AbortSignal): Promise<Decision>;
+  /** judgment の問いすべてに答える。答えの組み合わせから起こすかを決めるのは Agent */
+  decide(ctx: SelectionContext, capture?: (io: ModelIO) => void, signal?: AbortSignal): Promise<JudgmentAnswer[]>;
   act(ctx: ExecutionContext, signal: AbortSignal, capture?: (io: ModelIO) => void): Promise<ToolCall>;
 }
 
@@ -301,7 +314,8 @@ export function trimHistory(history: HistoryEntry[]): HistoryEntry[] {
 }
 
 /** B の観測と時間経過を、同じキューで順に処理する */
-type Task = { pendingMessage?: UserInputEntry; activationId?: string | null; observation: Observation | null; observedBeliefs: Belief[]; input: Input };
+/** desireIds は tick で閾値を新たに越えた D */
+type Task = { pendingMessage?: UserInputEntry; activationId?: string | null; observation: Observation | null; observedBeliefs: Belief[]; input: Input; desireIds?: string[] };
 
 type Running = { entry: ExecutionEntry; abort: AbortController; done: Promise<void>; deliveryBelief?: Belief };
 
@@ -346,6 +360,11 @@ export class Agent {
   private lastBeliefChangeAt: number;
   private lastUserInputAt: number | null = null;
   private lastAgentOutputAt: number | null = null;
+  /**
+   * 閾値を越えてから判定を済ませた D。閾値を下回ったら外し、再び越えたときにまた判定する。
+   * 判定の繰り返しを防ぐ制御のためだけの記録で、B にも保存にも含めない
+   */
+  private readonly judgedDesireIds = new Set<string>();
 
   constructor(options: AgentOptions) {
     if (!(options.outputCharsPerSecond > 0)) {
@@ -522,16 +541,23 @@ export class Agent {
     return this.activationId === null ? "low" : "high";
   }
 
+  /** D が閾値を新たに越えたかだけを確かめ、越えた D があるときだけ判定に回す */
   tick(): void {
     if (this.activationId !== null) return;
-    if (this.draining || !this.desireLevels(this.clock.now()).some((d) => d.eligible)) {
-      const reason = this.draining ? "decision_in_flight" : "desires_below_threshold";
-      this.log("tick_skipped", { reason, desires: this.desireLevels(this.clock.now()) });
+    const desires = this.desireLevels(this.clock.now());
+    for (const d of desires) if (!d.eligible) this.judgedDesireIds.delete(d.id);
+    const crossed = desires.filter((d) => d.eligible && !this.judgedDesireIds.has(d.id)).map((d) => d.id);
+    const reason: TickSkipReason | null = this.draining ? "decision_in_flight"
+      : !desires.some((d) => d.eligible) ? "desires_below_threshold"
+      : !crossed.length ? "no_new_threshold_crossing" : null;
+    if (reason) {
+      this.log("tick_skipped", { reason, desires });
       this.emit({ type: "tick_skipped", at: this.clock.iso(), reason });
       this.emitSnapshot();
       return;
     }
-    this.enqueueClock("tick");
+    for (const id of crossed) this.judgedDesireIds.add(id);
+    this.enqueueClock("tick", crossed);
   }
 
   heartbeat(): void {
@@ -541,14 +567,14 @@ export class Agent {
     this.enqueueClock("heartbeat");
   }
 
-  private enqueueClock(type: "tick" | "heartbeat"): void {
+  private enqueueClock(type: "tick" | "heartbeat", desireIds?: string[]): void {
     const now = this.clock.now();
     const since = (time: number) => Math.round((now - time) / 1000);
     this.enqueue({ observation: null, observedBeliefs: [], activationId: this.activationId, input: {
       type, secondsSinceStart: since(this.startedAt), secondsSinceFeedback: since(this.lastBeliefChangeAt),
       secondsSinceUserInput: this.lastUserInputAt === null ? null : since(this.lastUserInputAt),
       secondsSinceAgentOutput: this.lastAgentOutputAt === null ? null : since(this.lastAgentOutputAt),
-    } });
+    }, ...(desireIds ? { desireIds } : {}) });
   }
 
   async idle(): Promise<void> {
@@ -687,18 +713,19 @@ export class Agent {
       case "tick": break;
     }
 
-    const eligibleDesireIds = context.desires.filter((d) => d.eligible).map((d) => d.id);
+    const judgment: Judgment = task.input.type === "tick" ? { kind: "desires", desireIds: task.desireIds ?? [] } : { kind: "observation" };
+    if (judgment.kind === "desires" && !judgment.desireIds.length) throw new Error("tick reached the decision without crossed desires");
     trace.gate = { lastBeliefChangeAt: this.lastBeliefChangeAt, desires: context.desires };
     const controller = new AbortController();
     this.deciding = controller;
     const elapsed = this.clock.stopwatch();
     try {
-      const decision = await this.models.decide({ ...context, eligibleDesireIds }, capture, controller.signal);
+      const decision = decisionFrom(judgment, await this.models.decide({ ...context, judgment }, capture, controller.signal));
       trace.decision = { id: trace.id, at: this.clock.iso(), input: task.input, decision, latencyMs: elapsed(),
         executionAtDecision: context.execution?.id ?? null, staleExecution: context.execution?.id !== this.snapshot().execution?.id,
         superseded: controller.signal.aborted };
       this.log("decision", trace.decision);
-      return !controller.signal.aborted && (decision.action === "wake" || (task.input.type === "user_message" && !this.activationId));
+      return !controller.signal.aborted && decision.action === "wake";
     } catch (error) {
       if (!controller.signal.aborted) throw error;
       this.log("wake_check_superseded", { id: trace.id, trigger: task.input.type });
@@ -1102,6 +1129,25 @@ function actionBelief(entry: ExecutionEntry): string {
     case "running":
       throw new Error(`execution ${entry.id} is still running`);
   }
+}
+
+/**
+ * 判定の答えから起こすかを決める。新しい B は、まだ応じておらず、社会通念か tsuki の観点のどちらかが反応の検討を求めるとき。
+ * 閾値を越えた D は、どれか 1 つでも取れる行動がありそうなとき。問いへの答えが欠けていれば判定の失敗として止める
+ */
+export function decisionFrom(judgment: Judgment, answers: JudgmentAnswer[]): Decision {
+  const questions: JudgmentQuestion[] = judgment.kind === "observation"
+    ? ["social", "tsuki", "unaddressed"]
+    : judgment.desireIds.map((id) => `desire:${id}` as const);
+  const responds = new Map(questions.map((question) => {
+    const answer = answers.find((a) => a.question === question);
+    if (!answer) throw new Error(`decision returned no answer for ${question}`);
+    return [question, answer.choice === "respond"] as const;
+  }));
+  const wake = judgment.kind === "observation"
+    ? responds.get("unaddressed")! && (responds.get("social")! || responds.get("tsuki")!)
+    : [...responds.values()].some(Boolean);
+  return { action: wake ? "wake" : "defer", answers };
 }
 
 function thresholdAt(d: DesireState, at: number, lastBeliefChangeAt: number): number {

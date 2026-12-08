@@ -248,10 +248,9 @@ test("生成・配信の状態を同じ行へ更新し、開いた詳細も最�
 
 
 test("decision の結果・確率と appraisal の値は元の用語を表示する", async () => {
-  const d = { action: "wake", confidence: 1, probabilities: [
-    { action: "wake", probability: 0.8 },
-    { action: "defer", probability: 0.2 },
-  ] };
+  const answer = (question: string, choice: string) =>
+    ({ question, choice, confidence: 0.6, probabilities: [{ choice, probability: 0.8 }, { choice: choice === "respond" ? "skip" : "respond", probability: 0.2 }] });
+  const d = { action: "wake", answers: [answer("social", "respond"), answer("tsuki", "skip"), answer("unaddressed", "respond")] };
   const record = { ...evaluationRecord, waiting: false, decision: { decision: d } };
   const trace = { ...record, calls: {} };
   const { node, send } = page(async () => Response.json(trace));
@@ -260,7 +259,7 @@ test("decision の結果・確率と appraisal の値は元の用語を表示す
   assert.match(details.elements("summary")[0].text(), /decision.*wake/);
   details.open = true;
   await details.dispatch("toggle");
-  for (const term of ["wake", "probabilities", "induced"]) assert.ok(details.text().includes(term));
+  for (const term of ["wake", "social", "tsuki", "unaddressed", "respond", "skip", "probabilities", "induced"]) assert.ok(details.text().includes(term), term);
   assert.doesNotMatch(details.text(), /行動判断|実行開始|実行切替|実行継続|待機/);
   send({ type: "internal", record: { ...record, revision: 3, decision: { ...record.decision, decision: { ...d, action: "defer" } } } });
   assert.match(details.elements("summary")[0].text(), /decision.*defer/);

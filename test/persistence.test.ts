@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { Agent, HISTORY_TAIL, StateSaveError, type AgentOptions, type AgentState, type EvaluationContext, type Models } from "../src/agent.ts";
 import { Clock } from "../src/clock.ts";
+import { judge } from "./judgment.ts";
 import { StateStore } from "../src/state-store.ts";
 
 const endActivity = { name: "end_activity", arguments: {} } as const;
@@ -38,7 +39,7 @@ function fixture(t: TestContext, options: { throttleMs?: number; expectSaveFailu
     },
     decide: async (ctx) => {
       evaluations.push(ctx);
-      return { action: "wake", confidence: 1, probabilities: [] };
+      return judge(ctx, "wake");
     },
     act: async (ctx) => ctx.trigger.type === "tick" ? { name: "emit_message", arguments: { text: "こんにちは" } } : endActivity,
   };
@@ -135,7 +136,7 @@ test("配信途中の状態は中断として復元し、全文やツールを�
       const effect = ctx.input.type === "user_message" ? "induced" : "satisfied";
       return { desireId: d.id, effect, confidence: 1, probabilities: [{ effect, probability: 1 }] };
     }),
-    decide: async () => ({ action: "wake", confidence: 1, probabilities: [] }),
+    decide: async (ctx) => judge(ctx, "wake"),
     act: async (ctx) => { if (ctx.trigger.type === "belief_update") return endActivity; executionCalls++; return { name: "emit_message", arguments: { text: "こんにちは" } }; },
   };
   let agent: Agent | undefined = undefined;
@@ -472,7 +473,7 @@ test("割り込みを見送った入力を復元し、次の heartbeat で画像
   const f = fixture(t);
   const wait = { name: "wait_for_input", arguments: {} } as const;
   const agent = f.create({ models: {
-    ...f.models, decide: async () => ({ action: "defer", confidence: 1, probabilities: [] }), act: async () => wait,
+    ...f.models, decide: async (ctx) => judge(ctx, "defer"), act: async () => wait,
   } });
   agent.userMessage("ここで待って");
   await agent.idle();
@@ -540,7 +541,7 @@ test("終了の生成中に届いた新しい呼びかけは、新しい覚醒�
   const deferred = Promise.withResolvers<void>();
   const messages: string[][] = [];
   const agent = f.create({ initialDesires: [], models: { ...f.models,
-    decide: async () => { deferred.resolve(); return { action: "defer", confidence: 1, probabilities: [] }; },
+    decide: async (ctx) => { deferred.resolve(); return judge(ctx, "defer"); },
     act: async (ctx) => {
       messages.push(ctx.messages.map(m => m.text));
       if (messages.length === 1) { first.resolve(); await release.promise; }
