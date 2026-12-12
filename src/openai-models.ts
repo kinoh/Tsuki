@@ -1,4 +1,6 @@
 import OpenAI from "openai";
+import type { ResponseCreateParamsNonStreaming } from "openai/resources/responses/responses";
+import type { Preview } from "./contract.ts";
 import type { DecisionCreateParams } from "openai/resources/decisions";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Persona } from "./data.ts";
@@ -17,6 +19,7 @@ import type {
   Logger,
   Models,
   ExecutionContext,
+  GenerationTrace,
 } from "./agent.ts";
 
 export type ModelConfig = {
@@ -86,6 +89,8 @@ function personaForPrompt(persona: Persona): Record<string, unknown> {
 
 /** 保存した画像。data は画像のバイト列 */
 export type StoredImage = { mimeType: string; data: Buffer };
+
+export class PreviewUnavailable extends Error {}
 
 export class OpenAIModels implements Models {
   private readonly capture = new AsyncLocalStorage<((io: ModelIO) => void) | undefined>();
@@ -279,28 +284,53 @@ export class OpenAIModels implements Models {
   }
 
   async act(ctx: ExecutionContext, signal: AbortSignal, capture?: (io: ModelIO) => void): Promise<ToolCall> {
-    const response = await this.capture.run(capture, () => this.client.responses.create(
-      {
-        model: this.response.model,
-        instructions: `${EXECUTION_INSTRUCTIONS}\n\n${personaInstructions(this.persona)}`,
-        input: ((text: string) => {
-          const images = this.imageParts(ctx.messages.flatMap((message) => message.images ?? []));
-          return images.length ? [{ role: "user" as const, content: [{ type: "input_text" as const, text }, ...images] }] : text;
-        })(JSON.stringify({
-          ...stateForModel(ctx), ...personaForPrompt(this.persona),
-          input: inputForModel(ctx.trigger), messages: ctx.messages.map((m) => ({ text: m.text, imageCount: m.images?.length ?? 0 })),
-          feedback: ctx.feedback && ctx.feedback.type !== "user_message" ? feedbackForResponse(ctx.feedback) : null,
-        })),
-        tools: toolDefinitions(TOOL_NAMES),
-        tool_choice: "required",
-        parallel_tool_calls: false,
-        store: false,
-        ...reasoning(this.response),
-      },
-      { signal },
-    ));
+    const input = {
+      ...stateForModel(ctx), ...personaForPrompt(this.persona),
+      input: inputForModel(ctx.trigger), messages: ctx.messages.map((m) => ({ text: m.text, imageCount: m.images?.length ?? 0 })),
+      feedback: ctx.feedback && ctx.feedback.type !== "user_message" ? feedbackForResponse(ctx.feedback) : null,
+    };
+    return this.selectTool("execution", {
+      model: this.response.model, ...reasoning(this.response),
+      instructions: `${EXECUTION_INSTRUCTIONS}\n\n${personaInstructions(this.persona)}`,
+      input: this.responseInput(input, ctx.messages.flatMap((m) => m.images ?? [])),
+      tools: toolDefinitions(TOOL_NAMES),
+    }, signal, capture);
+  }
+
+  /** 生成時の設定はサーバー側の記録からだけ取り出す。試行結果は Agent に渡さない。 */
+  async preview(trace: GenerationTrace, edit: Preview, signal: AbortSignal): Promise<ToolCall> {
+    const request = trace.request as ResponseCreateParamsNonStreaming | null;
+    if (!request?.model || !Array.isArray(request.tools) || !request.tools.every((tool) => tool.type === "function")) {
+      throw new PreviewUnavailable("生成時のモデル・ツール定義が記録されていない");
+    }
+    const ids = trace.context.imageIds;
+    if (typeof request.input !== "string") {
+      const message = Array.isArray(request.input) && request.input.length === 1 ? request.input[0] : null;
+      if (!message || !("content" in message) || !Array.isArray(message.content) ||
+          message.content[0]?.type !== "input_text" || !ids?.length || message.content.length !== ids.length + 1 ||
+          !message.content.slice(1).every((part) => part.type === "input_image")) {
+        throw new PreviewUnavailable("この記録から生成時の画像を復元できない");
+      }
+    }
+    return this.selectTool("preview", {
+      model: request.model, reasoning: request.reasoning, tools: request.tools,
+      instructions: edit.instructions, input: this.responseInput(edit.input, ids),
+    }, signal);
+  }
+
+  private responseInput(input: Record<string, unknown>, imageIds: string[] | undefined): ResponseCreateParamsNonStreaming["input"] {
+    const text = JSON.stringify(input);
+    const images = this.imageParts(imageIds);
+    return images.length ? [{ role: "user", content: [{ type: "input_text", text }, ...images] }] : text;
+  }
+
+  private async selectTool(call: "execution" | "preview", request: ResponseCreateParamsNonStreaming,
+    signal: AbortSignal, capture?: (io: ModelIO) => void): Promise<ToolCall> {
+    const response = await this.capture.run(capture, () => this.client.responses.create({
+      ...request, tool_choice: "required", parallel_tool_calls: false, store: false,
+    }, { signal }));
     this.logger.log("openai_usage", {
-      call: "execution", model: this.response.model, responseId: response.id, usage: response.usage,
+      call, model: request.model, responseId: response.id, usage: response.usage,
     });
     signal.throwIfAborted();
     if (response.status !== "completed") throw new Error(`tool selection ended with ${response.status}`);
@@ -308,8 +338,7 @@ export class OpenAIModels implements Models {
     if (calls.length !== 1 || response.output.some((item) => item.type === "message")) {
       throw new Error("execution must return exactly one tool call and no message");
     }
-    const call = parseToolCall(calls[0].name, JSON.parse(calls[0].arguments));
-    return call;
+    return parseToolCall(calls[0].name, JSON.parse(calls[0].arguments));
   }
 
 }

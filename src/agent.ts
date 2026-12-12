@@ -183,7 +183,10 @@ type TraceBase = {
  * 記録に残す評価の状況。B と履歴の全体はモデルへの入力（calls）に実際に渡した分だけを残し、ここでは複製しない
  */
 export type EvaluationTraceContext = Pick<EvaluationContext, "now" | "desires" | "arousal" | "execution" | "observation" | "observedBeliefs" | "input">;
-export type GenerationTraceContext = Pick<ExecutionContext, "now" | "trigger">;
+export type GenerationTraceContext = Pick<ExecutionContext, "now" | "trigger"> & {
+  /** 保留分を含め、モデルに渡した順の保存済み画像。本文はトレースに残さない */
+  imageIds?: string[];
+};
 export type EvaluationTrace = TraceBase & {
   kind: "evaluation";
   context: EvaluationTraceContext;
@@ -794,9 +797,11 @@ export class Agent {
     const elapsed = this.clock.stopwatch();
     const ctx: ExecutionContext = { ...this.snapshot(), now: this.clock.iso(), trigger: task.input,
       messages: [...this.pendingMessages], feedback: task.observation };
+    const imageIds = ctx.messages.flatMap((m) => m.images ?? []);
     const generation: GenerationTrace = {
       id: randomUUID(), kind: "generation", evaluationId, executionId, at: ctx.now, status: "running",
-      context: { now: ctx.now, trigger: ctx.trigger }, request: null, response: null, httpStatus: null, result: null, error: null, latencyMs: null,
+      context: { now: ctx.now, trigger: ctx.trigger, ...(imageIds.length ? { imageIds } : {}) },
+      request: null, response: null, httpStatus: null, result: null, error: null, latencyMs: null,
     };
     this.rememberTrace(generation);
     trace.generationId = generation.id;

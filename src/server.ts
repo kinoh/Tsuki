@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -8,12 +8,12 @@ import { browsePage } from "./browser.ts";
 import { Agent, type AgentEvent, type Utterance } from "./agent.ts";
 import { Clock } from "./clock.ts";
 import { loadConfig, migrateSettings, saveMode } from "./config.ts";
-import { checkCommand, type Command } from "./contract.ts";
+import { checkCommand, checkPreview, type Command } from "./contract.ts";
 import { loadPersona, loadSeedState } from "./data.ts";
 import { migrateConversationDesireConditions } from "./desire-migrations.ts";
 import { FileLogger } from "./logger.ts";
 import { ImageRejectedError, IMAGE_LIMITS, MediaStore } from "./media-store.ts";
-import { OpenAIModels } from "./openai-models.ts";
+import { OpenAIModels, PreviewUnavailable } from "./openai-models.ts";
 import { FcmSender, pushConfigFromEnv, PushTokens } from "./push.ts";
 import { MemoryStore, StateStore } from "./state-store.ts";
 import { TraceStore } from "./trace-store.ts";
@@ -80,10 +80,11 @@ if (!apiKey) {
 type ServerEvent = AgentEvent | { type: "mode"; mode: typeof config.mode } | { type: "internal_session"; id: string };
 const internalSession = randomUUID();
 
+const MAX_PAYLOAD = Math.ceil(IMAGE_LIMITS.maxImages * IMAGE_LIMITS.maxBytes * 4 / 3) + 1024 * 1024;
 const sockets = new WebSocketServer({
   noServer: true,
   // 画像は base64 で 4/3 倍になる。上限いっぱいの画像と本文が収まる大きさ。
-  maxPayload: Math.ceil(IMAGE_LIMITS.maxImages * IMAGE_LIMITS.maxBytes * 4 / 3) + 1024 * 1024,
+  maxPayload: MAX_PAYLOAD,
 });
 /** 接続ごとの、画面が見えているかの申告。申告の無い接続は見えていないものとして扱う */
 const visible = new Map<WebSocket, boolean>();
@@ -133,22 +134,24 @@ function notify(utterance: Utterance): void {
 }
 
 let agent: Agent;
+let models: OpenAIModels;
 try {
+  models = new OpenAIModels({
+    apiKey,
+    decisionModel: config.decisionModel,
+    response: config.responseModel,
+    logger,
+    persona,
+    loadImage: (id) => {
+      const image = media.get(id);
+      if (!image) throw new Error(`image not found: ${id}`);
+      return image;
+    },
+  });
   agent = new Agent({
     clock,
     browse: browsePage,
-    models: new OpenAIModels({
-      apiKey,
-      decisionModel: config.decisionModel,
-      response: config.responseModel,
-      logger,
-      persona,
-      loadImage: (id) => {
-        const image = media.get(id);
-        if (!image) throw new Error(`image not found: ${id}`);
-        return image;
-      },
-    }),
+    models,
     logger,
     initialBeliefs: [...config.initialBeliefs, ...data.beliefs],
     initialDesires: data.desires,
@@ -270,8 +273,62 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-async function handle(req: import("node:http").IncomingMessage, res: ServerResponse): Promise<void> {
+function allowedOrigin(req: IncomingMessage): boolean {
+  const { origin, host } = req.headers;
+  const scheme = req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
+  return origin === undefined || origin === `${scheme}://${host}`;
+}
+
+async function readTrace(id: string) {
+  return agent.internalTrace(id) ?? await traceStore?.read(id);
+}
+
+async function preview(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
+  const reject = (status: number, error: string) => {
+    logger.log("preview_rejected", { id, status, error });
+    json(res, status, { error });
+  };
+  if (!allowedOrigin(req)) return reject(403, "origin rejected");
+  if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+    return reject(415, "application/json required");
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_PAYLOAD) return reject(413, "request too large");
+    chunks.push(chunk);
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch (error) {
+    return reject(400, error instanceof Error ? error.message : String(error));
+  }
+  const checked = checkPreview(body);
+  if (!checked.ok) return reject(400, checked.error);
+  const trace = await readTrace(id);
+  if (!trace) return reject(404, "生成記録が見つからない");
+  if (trace.kind !== "generation" || trace.status !== "completed") return reject(409, "完了した生成記録が必要");
+  const controller = new AbortController();
+  res.once("close", () => controller.abort());
+  if (res.destroyed) return;
+  logger.log("preview_start", { id });
+  try {
+    const result = await models.preview(trace, checked.edit, controller.signal);
+    logger.log("preview_completed", { id, tool: result.name });
+    json(res, 200, result);
+  } catch (error) {
+    if (error instanceof PreviewUnavailable) return reject(409, error.message);
+    logger.log("preview_failed", { id, message: error instanceof Error ? error.message : String(error) });
+    if (!res.destroyed) json(res, 502, { error: "試行に失敗したよ。サーバーログで原因を確認してね" });
+  }
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
+  const previewPath = url.pathname.match(/^\/internal-events\/([0-9a-f-]{36})\/preview$/);
+  if (req.method === "POST" && previewPath && !url.search) return preview(req, res, previewPath[1]);
   if (req.method !== "GET") {
     res.writeHead(404).end();
     return;
@@ -324,7 +381,7 @@ async function handle(req: import("node:http").IncomingMessage, res: ServerRespo
   }
   const internalPath = url.pathname.match(/^\/internal-events\/([0-9a-f-]{36})$/);
   if (internalPath && !url.search) {
-    const trace = agent.internalTrace(internalPath[1]) ?? await traceStore?.read(internalPath[1]);
+    const trace = await readTrace(internalPath[1]);
     json(res, trace ? 200 : 404, trace ?? { error: "event not found" });
     return;
   }
@@ -340,13 +397,11 @@ const server = createServer((req, res) => {
 });
 
 server.on("upgrade", (req, socket, head) => {
-  const { origin, host } = req.headers;
   if (req.url !== "/ws") {
     socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
     return;
   }
-  const scheme = req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
-  if (origin !== undefined && origin !== `${scheme}://${host}`) {
+  if (!allowedOrigin(req)) {
     logger.log("websocket_origin_rejected", {});
     socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
     return;

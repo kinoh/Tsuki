@@ -226,3 +226,33 @@ test("画像を見せた入力への判断と実行には画像そのものを�
   await models().appraise(evaluation);
   assert.equal(requests[1].input[1].content[1].type, "input_image");
 });
+
+test("試行で当時の設定と画像の順序を保ち、画像を復元できなければ呼び出さない", async (t) => {
+  const requests: Record<string, any>[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    requests.push(JSON.parse(init.body as string));
+    return Response.json({ status: "completed", output: [toolOutput("wait_for_input", {})] });
+  });
+  const signal = new AbortController().signal;
+  const ctx = context();
+  const model = models();
+  const imageIds = ["a", "b"];
+  let io: ModelIO;
+  await model.act({ ...ctx, messages: imageIds.map(id => ({ type: "user_input", at: ctx.now, text: id, images: [id] })) },
+    signal, (capture) => { io = capture; });
+  const trace: import("../src/agent.ts").GenerationTrace = {
+    ...io!, kind: "generation", id: "gen", evaluationId: "eval", executionId: "exec", at: ctx.now,
+    context: { now: ctx.now, trigger: ctx.trigger }, status: "completed", latencyMs: 1, error: null,
+    result: { name: "wait_for_input", arguments: {} },
+  };
+  const edit = { instructions: "新しい指示", input: { beliefs: ["改行\nと引用符\""] } };
+  await assert.rejects(model.preview(trace, edit, signal), /画像を復元できない/);
+  trace.context.imageIds = imageIds;
+  const settings = { model: "old-model", reasoning: { effort: "low" } };
+  Object.assign(trace.request as object, settings);
+  await model.preview(trace, edit, signal);
+  assert.equal(requests.length, 2);
+  const expected: Record<string, any> = { ...requests[0], ...settings, instructions: edit.instructions };
+  expected.input[0].content[0].text = JSON.stringify(edit.input);
+  assert.deepEqual(requests[1], expected);
+});

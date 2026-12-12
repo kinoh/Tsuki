@@ -3,7 +3,7 @@
   "info": {
     "title": "Tsuki HTTP API",
     "version": "1.0.0",
-    "description": "画面・履歴・画像・内部記録の取得。認証は前段の conoha-admin が行う。"
+    "description": "画面・履歴・画像・内部記録の取得と返答生成の試行。認証は前段の conoha-admin が行う。"
   },
   "paths": {
     "/health": {
@@ -136,6 +136,28 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/internal-events/{id}/preview": {
+      "post": {
+        "summary": "完了した生成の指示文と入力を差し替え、モデルが選んだ一手を実行せずに返す",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "./events.schema.json#/$defs/Uuid" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "./http.schema.json#/$defs/Preview" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "選んだ一手",
+            "content": { "application/json": { "schema": { "$ref": "./events.schema.json#/$defs/ToolCall" } } }
+          },
+          "default": {
+            "description": "400 入力不正、403 オリジン不正、404 記録なし、409 再現不可、413 サイズ超過、415 JSON 以外、502 生成失敗",
+            "content": { "application/json": { "schema": { "$ref": "./http.schema.json#/$defs/Error" } } }
           }
         }
       }

@@ -34,7 +34,15 @@ export function checkCommand(value: unknown): { ok: true; command: Command } | {
   return { ok: false, error: describe(commandSchema) };
 }
 
-/** テストで送受信の本文を契約と照合する。違反があれば理由を返す */
+export type Preview = { instructions: string; input: Record<string, unknown> };
+
+const previewSchema = compiled("https://tsuki.local/api-specs/http.schema.json#/$defs/Preview");
+export function checkPreview(value: unknown): { ok: true; edit: Preview } | { ok: false; error: string } {
+  if (previewSchema(value)) return { ok: true, edit: value as Preview };
+  return { ok: false, error: describe(previewSchema) };
+}
+
+/** 送受信の本文を契約と照合する。違反があれば理由を返す */
 export function contractViolation(ref: string, value: unknown): string | null {
   const validate = compiled(ref.startsWith("https://") ? ref : `https://tsuki.local/api-specs/${ref}`);
   return validate(value) ? null : describe(validate);
@@ -42,8 +50,8 @@ export function contractViolation(ref: string, value: unknown): string | null {
 
 function describe(validate: ValidateFunction): string {
   const error = validate.errors?.[0];
-  if (!error) return "invalid command";
-  const where = error.instancePath || "command";
+  if (!error) return "invalid request";
+  const where = error.instancePath || (validate === previewSchema ? "preview" : "command");
   const params = error.params as Record<string, unknown>;
   const detail = Array.isArray(params.allowedValues) ? `: ${params.allowedValues.join(", ")}`
     : typeof params.additionalProperty === "string" ? `: ${params.additionalProperty}` : "";
