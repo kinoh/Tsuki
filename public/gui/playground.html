@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>返答プレイグラウンド · Tsuki</title>
+<link rel="stylesheet" href="/gui/playground.css">
+<script type="module" src="/gui/playground.js"></script>
+</head>
+<body>
+<header>
+  <a href="/" aria-label="設定・状態に戻る" title="設定・状態に戻る">
+    <svg viewBox="0 0 32 32" width="32" height="32" fill="currentColor" aria-hidden="true">
+      <path d="M16 3a13 13 0 1 0 13 17A12 12 0 0 1 16 3Z"/>
+      <path d="m24 2 1.6 5.4L31 9l-5.4 1.6L24 16l-1.6-5.4L17 9l5.4-1.6Z"/>
+    </svg>
+  </a>
+  <div><h1>返答プレイグラウンド</h1><div class="meta" id="source">生成記録を読み込み中…</div></div>
+  <div id="actions">
+    <span class="meta">生成ごとに API 課金</span>
+    <button id="run" disabled>▶　生成する</button>
+  </div>
+</header>
+<p id="error" role="alert" hidden></p>
+<main hidden>
+  <section id="workspace">
+    <div class="bar">
+      <h2>コンテキスト</h2>
+      <button id="changes" aria-pressed="false">差分 0</button>
+    </div>
+    <div id="split">
+      <nav aria-label="編集する項目"></nav>
+      <div id="editor"></div>
+    </div>
+  </section>
+  <aside aria-label="返答の比較">
+    <div class="bar"><h2>返答の比較</h2><span class="meta" id="count">試行 0 件</span></div>
+    <div id="results">
+      <div id="original"></div>
+      <div id="trials" aria-live="polite"></div>
+    </div>
+    <p class="meta" id="notice">試行結果は画面を閉じると消えるよ</p>
+  </aside>
+</main>
+<dialog>
+  <form>
+    <h2 id="operation"></h2>
+    <label id="key-label">項目名<input id="key" autocomplete="off"></label>
+    <label>種類
+      <select id="kind">
+        <option value="string">テキスト</option><option value="number">数値</option>
+        <option value="boolean">真偽値</option><option value="array">配列</option>
+        <option value="object">オブジェクト</option><option value="null">null</option>
+      </select>
+    </label>
+    <p id="warning" hidden>種類を変えると今の値は消えるよ</p>
+    <div class="tools">
+      <button type="button" id="copy">複製</button>
+      <button type="button" id="remove">削除</button>
+      <button type="button" id="cancel">キャンセル</button>
+      <button type="submit" id="apply">決定</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

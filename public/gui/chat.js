@@ -76,7 +76,15 @@ function internalRow(record) {
   const decision = record.decision ? `　→ ${record.decision.decision.action}` : record.waiting ? "　→ 待機" : "";
   summary.textContent = `${KIND_NAMES[record.kind]}${record.tool ? `（${record.tool}）` : ""}　${record.title}　${record.status}${decision}${record.error ? `　${record.error}` : ""}`;
   const body = document.createElement("pre");
-  details.append(summary, body);
+  details.append(summary);
+  if (record.kind === "generation" && record.status === "completed") {
+    const link = document.createElement("a");
+    link.className = "link";
+    link.href = `/playground#${record.id}`;
+    link.textContent = "返答を試す";
+    details.append(link);
+  }
+  details.append(body);
   details.addEventListener("toggle", async () => {
     if (!details.open || body.dataset.revision === String(record.revision)) return;
     body.textContent = "読込中…";

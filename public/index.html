@@ -261,6 +261,13 @@ function renderEventDetail(body, trace) {
     });
     body.append(a, document.createTextNode("　"));
   };
+  if (trace.kind === "generation" && trace.status === "completed") {
+    const a = el("a", "", "返答を試す ↗");
+    a.href = `/playground#${trace.id}`;
+    a.target = "_blank";
+    a.rel = "noopener";
+    body.append(a, document.createTextNode("　"));
+  }
   if (trace.kind === "evaluation") {
     link("観測元の実行", trace.causeExecutionId);
     link("generation", trace.generationId);

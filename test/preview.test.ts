@@ -8,7 +8,8 @@ test("試行は編集後の一手だけを返し、生成記録・会話・記�
   const f = await fixture(t);
   const server = f.start("agent");
   await server.waitLog(l => l.event === "listening");
-  await command(f.base, { type: "input", text: "やあ" });
+  const data = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]).toString("base64");
+  await command(f.base, { type: "input", text: "やあ", images: [{ mimeType: "image/png", data }] });
   await server.waitLog(l => l.event === "response_control");
   const { trace } = await server.waitLog(l => l.event === "generation_ended");
   const url = (id: string) => `${f.base}/internal-events/${id}`;
@@ -16,7 +17,9 @@ test("試行は編集後の一手だけを返し、生成記録・会話・記�
     method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify(body),
   });
   const before = await f.snapshot();
-  const edit = { instructions: "短く答える", input: JSON.parse(trace.request.input) };
+  assert.deepEqual(trace.context.imageIds, trace.context.trigger.images);
+  assert.ok(!JSON.stringify(trace).includes(data));
+  const edit = { instructions: "短く答える", input: JSON.parse(trace.request.input[0].content[0].text) };
   edit.input.messages[0].text = 'GENERATE_REPLY "おはよう"\n元気？';
   assert.equal((await post(edit, trace.evaluationId)).status, 409);
   assert.equal((await post(edit, trace.id, "https://other.example")).status, 403);

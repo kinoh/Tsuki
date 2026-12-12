@@ -29,6 +29,12 @@
         }
       }
     },
+    "/playground": {
+      "get": {
+        "summary": "返答生成の試行画面。フラグメントに生成記録の ID を指定する",
+        "responses": { "200": { "description": "HTML", "content": { "text/html": {} } } }
+      }
+    },
     "/gui": {
       "get": {
         "summary": "会話画面",

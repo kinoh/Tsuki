@@ -259,6 +259,9 @@ function runCommand(command: Command, client: WebSocket): string | undefined {
 
 const guiAssets = new Map<string, [string, string]>([
   ["/gui", ["index.html", "text/html; charset=utf-8"]],
+  ["/playground", ["playground.html", "text/html; charset=utf-8"]],
+  ["/gui/playground.js", ["playground.js", "text/javascript; charset=utf-8"]],
+  ["/gui/playground.css", ["playground.css", "text/css; charset=utf-8"]],
   ["/gui/realtime.js", ["realtime.js", "text/javascript; charset=utf-8"]],
   ["/gui/chat.css", ["chat.css", "text/css; charset=utf-8"]],
   ["/gui/chat.js", ["chat.js", "text/javascript; charset=utf-8"]],
