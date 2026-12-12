@@ -16,6 +16,7 @@ header a, .link { color: #684583; }
 .settings { margin-left: auto; }
 #history { flex: 1; min-height: 0; overflow: auto; padding: .4rem .65rem; }
 .message { background: #e6ddf1; border-radius: 9px; width: fit-content; max-width: 88%; padding: .42rem .7rem; margin: .35rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.message .preview { display: block; width: fit-content; margin: .25rem 0 0 auto; font-size: .78rem; }
 .user { margin-left: auto; background: white; border: 1px solid #ddd5e1; }
 form { border-top: 1px solid #e4dce9; }
 textarea, button { font: inherit; border-radius: 7px; }

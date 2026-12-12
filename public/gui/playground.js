@@ -3,7 +3,7 @@ const nav = document.querySelector("nav");
 const dialog = document.querySelector("dialog");
 const editor = $("editor");
 const id = location.hash.slice(1);
-const endpoint = `/internal-events/${encodeURIComponent(id)}`;
+let endpoint;
 const labels = new Map(Object.entries({
   beliefs: "作業記憶", desires: "願望", messages: "メッセージ", subject: "自分の名前", counterpart: "相手の名前",
   input: "きっかけ", feedback: "直前の結果", now: "時刻", arousal: "覚醒状態", current_execution: "実行中の操作",
@@ -43,7 +43,9 @@ function fail(error) {
 
 async function request(url, init) {
   const response = await fetch(url, init);
-  if (response.status === 404) throw new Error("生成記録が見つからないよ。保持期間を確認してね。");
+  if (response.status === 404 && url.startsWith("/internal-events/")) {
+    throw new Error("この返答の記録が見つからないよ。保持期間を確認してね。");
+  }
   const body = await response.json();
   if (!response.ok) throw new Error(body.error);
   return body;
@@ -345,10 +347,77 @@ $("run").onclick = async () => {
   }
 };
 
+// 会話履歴は古い順で返る。同じ時刻の境界では、既に表示した入力も含めて読み飛ばす。
+let before = null;
+let skipAt = 0;
+async function loadPast() {
+  const more = $("more");
+  more.disabled = true;
+  more.textContent = "読み込み中…";
+  $("error").hidden = true;
+  try {
+    const limit = 50;
+    const params = new URLSearchParams({ view: "messages", limit });
+    if (before !== null) {
+      params.set("before", before);
+      params.set("skipAt", skipAt);
+    }
+    const { entries } = await request(`/history?${params}`);
+    if (entries.length) {
+      const boundary = entries[0].at;
+      skipAt = (boundary === before ? skipAt : 0) + entries.filter(entry => entry.at === boundary).length;
+      before = boundary;
+    }
+    for (const entry of entries.reverse()) {
+      if (entry.type !== "execution" || entry.status !== "completed" || entry.call?.name !== "emit_message" || !entry.output) continue;
+      const link = el("a");
+      link.href = `#reply/${entry.id}`;
+      const heading = el("div", "line");
+      heading.append(el("time", "meta", new Date(entry.at).toLocaleString("ja-JP")), el("span", "", "返答を試す"));
+      link.append(heading, el("p", "", entry.output));
+      $("past-list").append(link);
+    }
+    more.hidden = entries.length < limit;
+    if (!$("past-list").childElementCount) {
+      $("source").textContent = more.hidden ? "まだ返答がないよ" : "さらに前の履歴を読み込んでね";
+    } else $("source").textContent = `返答 ${$("past-list").childElementCount} 件`;
+    more.textContent = "さらに読み込む";
+  } catch (error) {
+    more.textContent = "再読み込み";
+    fail(error);
+  } finally {
+    more.disabled = false;
+  }
+}
+
 async function load() {
-  if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error("内部イベントの生成記録から「返答を試す」を開いてね");
+  if (!id) {
+    $("past").hidden = false;
+    $("source").textContent = "会話履歴を読み込み中…";
+    $("more").onclick = loadPast;
+    await loadPast();
+    return;
+  }
+  $("choose").hidden = false;
+  const match = id.match(/^(reply\/)?([0-9a-f-]{36})$/);
+  if (!match) throw new Error("返答のリンクを確認してね");
+  const [, reply, recordId] = match;
+  let generationId = recordId;
+  if (reply) {
+    // 実行 ID は発話ツールの記録の ID。時刻や本文が同じ返答も、記録の参照で区別する。
+    const tool = await request(`/internal-events/${recordId}`);
+    if (tool.kind !== "tool" || tool.id !== recordId || tool.request?.name !== "emit_message" || tool.status !== "completed" ||
+        tool.executionId !== recordId || !/^[0-9a-f-]{36}$/.test(tool.generationId)) {
+      throw new Error("この発話の生成記録を特定できないよ");
+    }
+    generationId = tool.generationId;
+  }
+  endpoint = `/internal-events/${generationId}`;
   const trace = await request(endpoint);
-  if (trace.kind !== "generation" || trace.status !== "completed") throw new Error("完了した生成記録が必要だよ");
+  if (trace.kind !== "generation" || trace.status !== "completed" || trace.id !== generationId ||
+      (reply && (trace.executionId !== recordId || trace.result?.name !== "emit_message"))) {
+    throw new Error("この返答に対応する生成記録がないよ");
+  }
   const { model, instructions, input } = trace.request;
   const images = trace.context.imageIds;
   if (Array.isArray(input) && !images?.length) throw new Error("この記録から生成時の画像を復元できないよ");
@@ -360,9 +429,11 @@ async function load() {
   $("original").append(resultCard("元の結果", trace.result, original));
   document.querySelector("main").hidden = false;
   select(Object.hasOwn(data, "beliefs") ? "beliefs" : null);
+  $("actions").hidden = false;
   $("run").disabled = false;
 }
 
+window.addEventListener("hashchange", () => location.reload());
 load().catch(error => {
   $("source").textContent = "読み込み失敗";
   fail(error);

@@ -64,7 +64,16 @@ function historyRow(entry) {
     row.append(images);
   }
   text.hidden = !text.textContent;
-  if (!user) replies.set(entry.id, text);
+  if (!user) {
+    replies.set(entry.id, text);
+    if (entry.status === "completed") {
+      const link = document.createElement("a");
+      link.className = "link preview";
+      link.href = `/playground#reply/${entry.id}`;
+      link.textContent = "返答を試す";
+      row.append(link);
+    }
+  }
   return row;
 }
 

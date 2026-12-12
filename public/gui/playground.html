@@ -16,12 +16,18 @@
     </svg>
   </a>
   <div><h1>返答プレイグラウンド</h1><div class="meta" id="source">生成記録を読み込み中…</div></div>
-  <div id="actions">
+  <a id="choose" href="/playground" target="_blank" rel="noopener" hidden>過去の返答</a>
+  <div id="actions" hidden>
     <span class="meta">生成ごとに API 課金</span>
     <button id="run" disabled>▶　生成する</button>
   </div>
 </header>
 <p id="error" role="alert" hidden></p>
+<section id="past" hidden>
+  <div class="bar"><h2>過去の返答</h2><a href="/gui">会話画面</a></div>
+  <div id="past-list"></div>
+  <button id="more" type="button">さらに読み込む</button>
+</section>
 <main hidden>
   <section id="workspace">
     <div class="bar">

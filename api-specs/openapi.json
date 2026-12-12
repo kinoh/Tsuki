@@ -31,7 +31,7 @@
     },
     "/playground": {
       "get": {
-        "summary": "返答生成の試行画面。フラグメントに生成記録の ID を指定する",
+        "summary": "過去の返答一覧。#reply/{実行ID} で配信した返答、#{生成ID} で生成記録を開く",
         "responses": { "200": { "description": "HTML", "content": { "text/html": {} } } }
       }
     },

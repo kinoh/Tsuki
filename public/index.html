@@ -145,6 +145,13 @@ function renderChat() {
     const meta = el("div", "meta");
     meta.append(el("b", "", h.status), document.createTextNode(` ${time(h.at)} ← ${describeInput(h.trigger)}`));
     meta.append(el("span", "tag", h.call?.name ?? "generation"));
+    if (h.call?.name === "emit_message" && h.status === "completed" && h.output) {
+      const link = el("a", "", "返答を試す ↗");
+      link.href = `/playground#reply/${h.id}`;
+      link.target = "_blank";
+      link.rel = "noopener";
+      meta.append(link);
+    }
     const text = h.call?.name === "browse_page" ? h.call.arguments.url : h.output;
     m.append(meta, el("div", "", text + (h.status === "running" ? "▍" : "")));
     return m;
