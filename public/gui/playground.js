@@ -334,6 +334,7 @@ $("cancel").onclick = () => dialog.close();
 function restore(edit) {
   draft = structuredClone(edit);
   $("model").value = edit.model;
+  if ($("model").selectedIndex < 0) $("model").value = "";
   $("effort").value = edit.reasoningEffort ?? "";
   if ($("effort").selectedIndex < 0) throw new Error(`未対応の推論設定 ${edit.reasoningEffort}`);
 }
@@ -453,7 +454,6 @@ async function load() {
   const data = JSON.parse(Array.isArray(input) ? input[0].content[0].text : input);
   if (kind(data) !== "object" || typeof instructions !== "string") throw new Error("入力形式を読み取れなかったよ");
   if (typeof model !== "string" || !model) throw new Error("生成モデルの記録がないよ");
-  $("model").append(new Option(model, model));
   original = { instructions, input: data, model, reasoningEffort: trace.request.reasoning?.effort ?? null };
   images?.forEach((imageId, i) => {
     const image = el("img");
@@ -473,9 +473,14 @@ async function load() {
   $("model").disabled = true;
   try {
     const available = await request("/playground/models");
-    for (const name of available) {
-      if (name !== model) $("model").append(new Option(name, name));
+    if (!available.length) throw new Error("試行に使えるモデルがないよ");
+    if (!available.includes(model)) {
+      const placeholder = new Option("モデルを選択", "");
+      placeholder.disabled = true;
+      $("model").append(placeholder);
     }
+    for (const name of available) $("model").append(new Option(name, name));
+    $("model").value = available.includes(model) ? model : "";
     $("model").disabled = false;
     $("run").disabled = false;
   } catch (error) {

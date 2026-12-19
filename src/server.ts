@@ -286,9 +286,12 @@ async function readTrace(id: string) {
   return agent.internalTrace(id) ?? await traceStore?.read(id);
 }
 
+const previewModels = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"];
+
 async function playgroundModels(res: ServerResponse, signal: AbortSignal): Promise<string[] | null> {
   try {
-    const names = await models.availableModels(signal);
+    const available = await models.availableModels(signal);
+    const names = previewModels.filter(name => available.includes(name));
     logger.log("playground_models_loaded", { count: names.length });
     return names;
   } catch (error) {
@@ -325,14 +328,12 @@ async function preview(req: IncomingMessage, res: ServerResponse, id: string): P
   const trace = await readTrace(id);
   if (!trace) return reject(404, "生成記録が見つからない");
   if (trace.kind !== "generation" || trace.status !== "completed") return reject(409, "完了した生成記録が必要");
-  const recorded = trace.request as { model?: unknown } | null;
   const controller = new AbortController();
   res.once("close", () => controller.abort());
-  if (checked.edit.model !== recorded?.model) {
-    const available = await playgroundModels(res, controller.signal);
-    if (!available) return;
-    if (!available.includes(checked.edit.model)) return reject(400, "候補にないモデルは選べないよ");
-  }
+  if (!previewModels.includes(checked.edit.model)) return reject(400, "候補にないモデルは選べないよ");
+  const available = await playgroundModels(res, controller.signal);
+  if (!available) return;
+  if (!available.includes(checked.edit.model)) return reject(400, "現在利用できないモデルだよ");
   if (res.destroyed) return;
   logger.log("preview_start", { id, model: checked.edit.model, reasoningEffort: checked.edit.reasoningEffort });
   try {

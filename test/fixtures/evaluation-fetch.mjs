@@ -12,7 +12,7 @@ globalThis.fetch = async (url, init) => {
     return Response.json({ name: `projects/test-project/messages/${message.notification.body.length}` });
   }
   if (String(url) === "https://api.openai.com/v1/models" && init.method === "GET") {
-    return Response.json({ object: "list", data: ["trial-z", "trial-a", "other-family"].map(id => ({ id, object: "model" })) });
+    return Response.json({ object: "list", data: ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-6-sol", "gpt-6.3-astra-healthcare", "other-family"].map(id => ({ id, object: "model" })) });
   }
   const request = JSON.parse(init.body);
   if (String(url) === "https://api.openai.com/v1/responses" && request.text?.format?.name === "image_descriptions") {

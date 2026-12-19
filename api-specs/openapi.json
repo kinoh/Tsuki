@@ -148,10 +148,10 @@
     },
     "/playground/models": {
       "get": {
-        "summary": "試行で元のモデルに加えて選べる OpenAI のモデル一覧",
+        "summary": "返答の試行に使えるモデル一覧",
         "responses": {
           "200": {
-            "description": "OpenAI が返した全モデルの ID を重複なく昇順で返す",
+            "description": "GPT-6.3 Astra、GPT-6.2 Sol、GPT-6.1 Terra、GPT-6 Luna のうち利用可能なモデルの ID をこの順で返す",
             "content": { "application/json": { "schema": { "type": "array", "uniqueItems": true, "items": { "type": "string" } } } }
           },
           "502": {

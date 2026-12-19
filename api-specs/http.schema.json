@@ -26,7 +26,7 @@
       "properties": {
         "instructions": { "type": "string" },
         "input": { "type": "object" },
-        "model": { "description": "元の生成モデルまたは GET /playground/models の候補", "type": "string", "pattern": "^\\S+$" },
+        "model": { "description": "GET /playground/models の候補", "type": "string", "pattern": "^\\S+$" },
         "reasoningEffort": { "description": "null は推論設定を送信しない", "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max", null] }
       }
     },

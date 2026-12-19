@@ -58,10 +58,10 @@ test("生成記録からフォームで条件を変え、差分と試行結果�
   await button(/^メッセージ/).click();
   await field("messages[0].text").fill("GENERATE_REPLY");
   const models = await (await fetch(f.base + "/playground/models")).json() as string[];
-  assert.deepEqual(models, ["other-family", "trial-a", "trial-z"]);
+  assert.deepEqual(models, ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]);
   const alternative = models.find(name => name !== trace.request.model);
   assert.ok(alternative);
-  assert.deepEqual(await page.locator("#model option").allTextContents(), [...new Set([trace.request.model, ...models])]);
+  assert.deepEqual(await page.locator("#model option").allTextContents(), models);
   await page.locator("#model").selectOption(alternative);
   await page.locator("#effort").selectOption("high");
   assert.equal(await page.locator("#instructions").textContent(), "朝の挨拶");
@@ -92,6 +92,15 @@ test("生成記録からフォームで条件を変え、差分と試行結果�
   assert.equal(await page.locator("#effort").inputValue(), "high");
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate("document.body.scrollWidth <= innerWidth"), true);
+  await page.route(`**/internal-events/${trace.id}`, route => route.fulfill({
+    json: { ...trace, request: { ...trace.request, model: "gpt-6-sol" } },
+  }));
+  await page.reload();
+  await page.locator("#model:enabled").waitFor();
+  assert.equal(await page.locator("#model").inputValue(), "");
+  assert.deepEqual(await page.locator("#model option:enabled").allTextContents(), models);
+  await page.locator("#run").click();
+  assert.equal(sent.length, 2);
   assert.deepEqual(errors, []);
 });
 
