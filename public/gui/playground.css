@@ -59,7 +59,7 @@ section, aside { display: flex; flex-direction: column; overflow: hidden; backgr
 #images img { max-width: 100%; max-height: 35vh; display: block; margin-top: 1rem; }
 #actions { padding: .9rem 1.4rem; background: white; border-top: 1px solid var(--edge); gap: 1rem; }
 #actions label { display: flex; align-items: center; gap: .6rem; font-weight: 600; white-space: nowrap; }
-#actions input, #actions select { font-weight: 400; }
+#actions select { font-weight: 400; }
 #actions .meta { margin-left: auto; }
 #changes { white-space: nowrap; }
 .heading { flex-wrap: wrap; }
@@ -121,7 +121,7 @@ dialog .tools { justify-content: end; gap: .5rem; }
   #run { padding: .45rem .8rem; }
   #actions { position: sticky; bottom: 0; z-index: 1; display: grid; grid-template-columns: auto 1fr auto; padding: .6rem; gap: .5rem; }
   #actions label { gap: .35rem; font-size: .88rem; }
-  #actions input { width: 100%; }
+  #model { width: 100%; }
   #actions label:first-child { grid-column: span 2; }
   #actions .meta { font-size: .75rem; text-align: right; }
   #source { font-size: .76rem; }

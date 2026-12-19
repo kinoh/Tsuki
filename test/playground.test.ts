@@ -57,7 +57,11 @@ test("生成記録からフォームで条件を変え、差分と試行結果�
   await field("instructions").fill("朝の挨拶");
   await button(/^メッセージ/).click();
   await field("messages[0].text").fill("GENERATE_REPLY");
-  await page.locator("#model").fill("trial-model");
+  const models = await (await fetch(f.base + "/playground/models")).json() as string[];
+  const alternative = models.find(name => name !== trace.request.model);
+  assert.ok(alternative);
+  assert.deepEqual(await page.locator("#model option").allTextContents(), [...new Set([trace.request.model, ...models])]);
+  await page.locator("#model").selectOption(alternative);
   await page.locator("#effort").selectOption("high");
   assert.equal(await page.locator("#instructions").textContent(), "朝の挨拶");
   const preview = await page.locator("#input").textContent();
@@ -72,8 +76,8 @@ test("生成記録からフォームで条件を変え、差分と試行結果�
   expected.test_flag = true;
   expected.messages[0].text = "GENERATE_REPLY";
   assert.equal(preview, JSON.stringify(expected));
-  assert.match(await results.first().innerText(), /trial-model · 推論 high/);
-  assert.deepEqual(sent, [{ model: "trial-model", reasoningEffort: "high", instructions: "朝の挨拶", input: expected }]);
+  assert.ok((await results.first().innerText()).includes(`${alternative} · 推論 high`));
+  assert.deepEqual(sent, [{ model: alternative, reasoningEffort: "high", instructions: "朝の挨拶", input: expected }]);
   await button("元の条件に戻す").click();
   assert.equal(await page.locator("#model").inputValue(), trace.request.model);
   assert.equal(await page.locator("#effort").inputValue(), trace.request.reasoning?.effort ?? "");
@@ -83,7 +87,7 @@ test("生成記録からフォームで条件を変え、差分と試行結果�
   assert.equal(await results.first().locator(".answer").innerText(), "入力を待つ");
   await results.nth(1).getByRole("button", { name: "この条件で編集" }).click();
   assert.equal(await field("messages[0].text").inputValue(), "GENERATE_REPLY");
-  assert.equal(await page.locator("#model").inputValue(), "trial-model");
+  assert.equal(await page.locator("#model").inputValue(), alternative);
   assert.equal(await page.locator("#effort").inputValue(), "high");
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate("document.body.scrollWidth <= innerWidth"), true);

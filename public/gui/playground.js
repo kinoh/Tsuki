@@ -315,9 +315,6 @@ function resultCard(title, call, edit) {
   const text = call.name === "wait_for_input" ? "入力を待つ" : call.name === "end_activity" ? "活動を終える"
     : call.name === "browse_page" ? `ページを読む　${args.url}` : call.name === "recall" ? `思い出す　${args.query}` : args.text;
   card.append(heading, el("div", "meta", `${edit.model} · 推論 ${edit.reasoningEffort ?? "未指定"}`), el("p", "answer", text));
-  if (![...$("models").options].some(option => option.value === edit.model)) {
-    $("models").append(new Option(edit.model, edit.model));
-  }
   if (edit !== original) {
     const diff = changes(original, edit);
     const details = el("details");
@@ -342,7 +339,7 @@ function restore(edit) {
 }
 
 $("add").onclick = () => configure(draft.input);
-$("model").oninput = () => {
+$("model").onchange = () => {
   draft.model = $("model").value;
   markChanges();
 };
@@ -456,6 +453,8 @@ async function load() {
   const data = JSON.parse(Array.isArray(input) ? input[0].content[0].text : input);
   if (kind(data) !== "object" || typeof instructions !== "string") throw new Error("入力形式を読み取れなかったよ");
   if (typeof model !== "string" || !model) throw new Error("生成モデルの記録がないよ");
+  const configured = await request("/playground/models");
+  for (const name of new Set([model, ...configured])) $("model").append(new Option(name, name));
   original = { instructions, input: data, model, reasoningEffort: trace.request.reasoning?.effort ?? null };
   images?.forEach((imageId, i) => {
     const image = el("img");

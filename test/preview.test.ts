@@ -19,10 +19,11 @@ test("試行は編集後の一手だけを返し、生成記録・会話・記�
   const before = await f.snapshot();
   assert.deepEqual(trace.context.imageIds, trace.context.trigger.images);
   assert.ok(!JSON.stringify(trace).includes(data));
-  const edit = { model: "trial", reasoningEffort: null, instructions: "短く答える", input: JSON.parse(trace.request.input[0].content[0].text) };
+  const edit = { model: trace.request.model, reasoningEffort: null, instructions: "短く答える", input: JSON.parse(trace.request.input[0].content[0].text) };
   edit.input.messages[0].text = 'GENERATE_REPLY "おはよう"\n元気？';
   assert.equal((await post(edit, trace.evaluationId)).status, 409);
   assert.equal((await post(edit, trace.id, "https://other.example")).status, 403);
+  assert.equal((await post({ ...edit, model: "outside-the-list" })).status, 400);
   assert.equal((await post({ ...edit, model: " " })).status, 400);
   assert.equal((await post({ ...edit, reasoningEffort: "invalid" })).status, 400);
   assert.equal((await post({ ...edit, tools: [] })).status, 400);

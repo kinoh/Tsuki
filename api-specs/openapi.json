@@ -146,6 +146,17 @@
         }
       }
     },
+    "/playground/models": {
+      "get": {
+        "summary": "試行で元のモデルに加えて選べる設定済みモデル",
+        "responses": {
+          "200": {
+            "description": "応答用・判断用の順で重複を除いたモデル名",
+            "content": { "application/json": { "schema": { "type": "array", "uniqueItems": true, "items": { "type": "string" } } } }
+          }
+        }
+      }
+    },
     "/internal-events/{id}/preview": {
       "post": {
         "summary": "完了した生成の指示文・入力・モデル・推論設定を差し替え、モデルが選んだ一手を実行せずに返す",

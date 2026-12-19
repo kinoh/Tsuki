@@ -286,6 +286,8 @@ async function readTrace(id: string) {
   return agent.internalTrace(id) ?? await traceStore?.read(id);
 }
 
+const playgroundModels = [...new Set([config.responseModel.model, config.decisionModel])];
+
 async function preview(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
   const reject = (status: number, error: string) => {
     logger.log("preview_rejected", { id, status, error });
@@ -313,6 +315,10 @@ async function preview(req: IncomingMessage, res: ServerResponse, id: string): P
   const trace = await readTrace(id);
   if (!trace) return reject(404, "生成記録が見つからない");
   if (trace.kind !== "generation" || trace.status !== "completed") return reject(409, "完了した生成記録が必要");
+  const recorded = trace.request as { model?: unknown } | null;
+  if (checked.edit.model !== recorded?.model && !playgroundModels.includes(checked.edit.model)) {
+    return reject(400, "候補にないモデルは選べないよ");
+  }
   const controller = new AbortController();
   res.once("close", () => controller.abort());
   if (res.destroyed) return;
@@ -340,6 +346,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     res.writeHead(204).end();
     return;
   }
+  if (req.url === "/playground/models") return json(res, 200, playgroundModels);
   if (req.url === "/") {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(readFileSync(join(root, "public", "index.html")));
