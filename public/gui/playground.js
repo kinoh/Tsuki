@@ -114,7 +114,7 @@ function markChanges() {
   $("context").querySelector("h2").textContent = comparing ? "元の条件との差分" : "コンテキスト";
   const input = JSON.stringify(draft.input);
   $("instructions").textContent = draft.instructions;
-  $("input").textContent = input;
+  $("input").textContent = JSON.stringify(draft.input, null, 2);
   $("size").textContent = comparing ? `${diff.length} 件` : `${(draft.instructions.length + input.length).toLocaleString()} 文字`;
   for (const node of fields.querySelectorAll("[data-key]")) {
     const key = node.dataset.key;

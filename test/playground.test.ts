@@ -36,7 +36,7 @@ test("生成記録からフォームで条件を変え、差分と試行結果�
   const button = (name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
   const field = (path: string) => page.getByLabel(path, { exact: true });
   assert.equal(await page.locator("#instructions").textContent(), trace.request.instructions);
-  assert.equal(await page.locator("#input").textContent(), trace.request.input);
+  assert.equal(await page.locator("#input").textContent(), JSON.stringify(original, null, 2));
   assert.equal(await page.locator("#model").inputValue(), trace.request.model);
   assert.equal(await field("beliefs[0]").inputValue(), original.beliefs[0]);
   assert.equal(sent.length, 0);
@@ -66,6 +66,7 @@ test("生成記録からフォームで条件を変え、差分と試行結果�
   await page.locator("#effort").selectOption("high");
   assert.equal(await page.locator("#instructions").textContent(), "朝の挨拶");
   const preview = await page.locator("#input").textContent();
+  const size = await page.locator("#size").textContent();
   await page.locator("#changes").click();
   assert.ok((await page.locator("#diff").innerText()).includes(belief));
   await page.locator("#run").click();
@@ -76,7 +77,8 @@ test("生成記録からフォームで条件を変え、差分と試行結果�
   expected.desires[0].level = 0.75;
   expected.test_flag = true;
   expected.messages[0].text = "GENERATE_REPLY";
-  assert.equal(preview, JSON.stringify(expected));
+  assert.equal(preview, JSON.stringify(expected, null, 2));
+  assert.equal(size, `${("朝の挨拶".length + JSON.stringify(expected).length).toLocaleString()} 文字`);
   assert.ok((await results.first().innerText()).includes(`${alternative} · 推論 high`));
   assert.deepEqual(sent, [{ model: alternative, reasoningEffort: "high", instructions: "朝の挨拶", input: expected }]);
   await button("元の条件に戻す").click();
