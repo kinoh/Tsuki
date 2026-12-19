@@ -134,6 +134,15 @@ export class OpenAIModels implements Models {
     this.loadImage = options.loadImage;
   }
 
+  async availableModels(signal: AbortSignal): Promise<string[]> {
+    const ids = new Set<string>();
+    for await (const model of this.client.models.list({ signal })) {
+      if (typeof model.id !== "string" || !model.id) throw new Error("モデル一覧に ID がない");
+      ids.add(model.id);
+    }
+    return [...ids].sort();
+  }
+
   private imageParts(ids: string[] | undefined): { type: "input_image"; image_url: string; detail: "auto" }[] {
     return (ids ?? []).map((id) => {
       const image = this.loadImage(id);

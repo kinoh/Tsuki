@@ -11,6 +11,9 @@ globalThis.fetch = async (url, init) => {
     if (message.token === "expired-device") return Response.json({ error: { status: "NOT_FOUND", details: [{ errorCode: "UNREGISTERED" }] } }, { status: 404 });
     return Response.json({ name: `projects/test-project/messages/${message.notification.body.length}` });
   }
+  if (String(url) === "https://api.openai.com/v1/models" && init.method === "GET") {
+    return Response.json({ object: "list", data: ["trial-z", "trial-a", "other-family"].map(id => ({ id, object: "model" })) });
+  }
   const request = JSON.parse(init.body);
   if (String(url) === "https://api.openai.com/v1/responses" && request.text?.format?.name === "image_descriptions") {
     const images = request.input[0].content.filter((part) => part.type === "input_image");

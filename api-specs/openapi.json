@@ -148,11 +148,15 @@
     },
     "/playground/models": {
       "get": {
-        "summary": "試行で元のモデルに加えて選べる設定済みモデル",
+        "summary": "試行で元のモデルに加えて選べる OpenAI のモデル一覧",
         "responses": {
           "200": {
-            "description": "応答用・判断用の順で重複を除いたモデル名",
+            "description": "OpenAI が返した全モデルの ID を重複なく昇順で返す",
             "content": { "application/json": { "schema": { "type": "array", "uniqueItems": true, "items": { "type": "string" } } } }
+          },
+          "502": {
+            "description": "モデル一覧の取得失敗",
+            "content": { "application/json": { "schema": { "$ref": "./http.schema.json#/$defs/Error" } } }
           }
         }
       }

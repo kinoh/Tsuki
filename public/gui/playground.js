@@ -453,8 +453,7 @@ async function load() {
   const data = JSON.parse(Array.isArray(input) ? input[0].content[0].text : input);
   if (kind(data) !== "object" || typeof instructions !== "string") throw new Error("入力形式を読み取れなかったよ");
   if (typeof model !== "string" || !model) throw new Error("生成モデルの記録がないよ");
-  const configured = await request("/playground/models");
-  for (const name of new Set([model, ...configured])) $("model").append(new Option(name, name));
+  $("model").append(new Option(model, model));
   original = { instructions, input: data, model, reasoningEffort: trace.request.reasoning?.effort ?? null };
   images?.forEach((imageId, i) => {
     const image = el("img");
@@ -471,7 +470,17 @@ async function load() {
   selected = Object.hasOwn(data, "beliefs") ? "beliefs" : null;
   render();
   $("actions").hidden = false;
-  $("run").disabled = false;
+  $("model").disabled = true;
+  try {
+    const available = await request("/playground/models");
+    for (const name of available) {
+      if (name !== model) $("model").append(new Option(name, name));
+    }
+    $("model").disabled = false;
+    $("run").disabled = false;
+  } catch (error) {
+    fail(error);
+  }
 }
 
 window.addEventListener("hashchange", () => location.reload());

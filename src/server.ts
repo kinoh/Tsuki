@@ -286,7 +286,17 @@ async function readTrace(id: string) {
   return agent.internalTrace(id) ?? await traceStore?.read(id);
 }
 
-const playgroundModels = [...new Set([config.responseModel.model, config.decisionModel])];
+async function playgroundModels(res: ServerResponse, signal: AbortSignal): Promise<string[] | null> {
+  try {
+    const names = await models.availableModels(signal);
+    logger.log("playground_models_loaded", { count: names.length });
+    return names;
+  } catch (error) {
+    logger.log("playground_models_failed", { message: error instanceof Error ? error.message : String(error) });
+    if (!res.destroyed) json(res, 502, { error: "モデル一覧を取得できなかったよ。サーバーログを確認してね" });
+    return null;
+  }
+}
 
 async function preview(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
   const reject = (status: number, error: string) => {
@@ -316,11 +326,13 @@ async function preview(req: IncomingMessage, res: ServerResponse, id: string): P
   if (!trace) return reject(404, "生成記録が見つからない");
   if (trace.kind !== "generation" || trace.status !== "completed") return reject(409, "完了した生成記録が必要");
   const recorded = trace.request as { model?: unknown } | null;
-  if (checked.edit.model !== recorded?.model && !playgroundModels.includes(checked.edit.model)) {
-    return reject(400, "候補にないモデルは選べないよ");
-  }
   const controller = new AbortController();
   res.once("close", () => controller.abort());
+  if (checked.edit.model !== recorded?.model) {
+    const available = await playgroundModels(res, controller.signal);
+    if (!available) return;
+    if (!available.includes(checked.edit.model)) return reject(400, "候補にないモデルは選べないよ");
+  }
   if (res.destroyed) return;
   logger.log("preview_start", { id, model: checked.edit.model, reasoningEffort: checked.edit.reasoningEffort });
   try {
@@ -346,7 +358,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     res.writeHead(204).end();
     return;
   }
-  if (req.url === "/playground/models") return json(res, 200, playgroundModels);
+  if (req.url === "/playground/models") {
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    const available = await playgroundModels(res, controller.signal);
+    if (available && !res.destroyed) json(res, 200, available);
+    return;
+  }
   if (req.url === "/") {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(readFileSync(join(root, "public", "index.html")));

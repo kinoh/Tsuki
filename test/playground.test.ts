@@ -58,6 +58,7 @@ test("生成記録からフォームで条件を変え、差分と試行結果�
   await button(/^メッセージ/).click();
   await field("messages[0].text").fill("GENERATE_REPLY");
   const models = await (await fetch(f.base + "/playground/models")).json() as string[];
+  assert.deepEqual(models, ["other-family", "trial-a", "trial-z"]);
   const alternative = models.find(name => name !== trace.request.model);
   assert.ok(alternative);
   assert.deepEqual(await page.locator("#model option").allTextContents(), [...new Set([trace.request.model, ...models])]);
