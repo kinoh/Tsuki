@@ -1,7 +1,8 @@
 const $ = id => document.getElementById(id);
-const nav = document.querySelector("nav");
+const fields = $("fields");
 const dialog = document.querySelector("dialog");
-const editor = $("editor");
+const editor = el("div");
+editor.id = "editor";
 const id = location.hash.slice(1);
 let endpoint;
 const labels = new Map(Object.entries({
@@ -94,58 +95,64 @@ function valid() {
   return false;
 }
 
-function select(key, diff = false) {
+function select(key) {
   if (!valid()) return;
   selected = key;
-  comparing = diff;
+  comparing = false;
   editor.scrollTop = 0;
   render();
+  fields.scrollTop = editor.previousElementSibling.offsetTop;
 }
 
 function markChanges() {
-  $("changes").textContent = comparing ? "編集に戻る" : `差分 ${changes(original, draft).length}`;
+  const diff = changes(original, draft);
+  $("changes").textContent = comparing ? "全文に戻る" : `差分 ${diff.length}`;
   $("changes").setAttribute("aria-pressed", String(comparing));
-  for (const node of nav.querySelectorAll("[data-key]")) {
+  $("document").hidden = comparing;
+  $("diff").hidden = !comparing;
+  if (comparing) $("diff").replaceChildren(diffView(diff));
+  $("context").querySelector("h2").textContent = comparing ? "元の条件との差分" : "コンテキスト";
+  const input = JSON.stringify(draft.input);
+  $("instructions").textContent = draft.instructions;
+  $("input").textContent = input;
+  $("size").textContent = comparing ? `${diff.length} 件` : `${(draft.instructions.length + input.length).toLocaleString()} 文字`;
+  for (const node of fields.querySelectorAll("[data-key]")) {
     const key = node.dataset.key;
     node.classList.toggle("changed", !Object.hasOwn(original.input, key) || !equal(original.input[key], draft.input[key]));
   }
-  nav.firstElementChild.classList.toggle("changed", original.instructions !== draft.instructions);
+  fields.firstElementChild.classList.toggle("changed", original.instructions !== draft.instructions);
 }
 
 function render() {
   const top = editor.scrollTop;
-  const left = nav.scrollLeft;
-  const scroll = nav.scrollTop;
+  const scroll = fields.scrollTop;
   const open = new Map([...editor.querySelectorAll("details")].map(d => [d.dataset.path, d.open]));
+  editor.hidden = false;
+  fields.replaceChildren();
   const item = (key, text) => {
-    const node = button(text, () => select(key));
-    if (!comparing && key === selected) node.setAttribute("aria-current", "true");
+    const node = button(text, () => {
+      if (key !== selected) return select(key);
+      if (!valid()) return;
+      editor.hidden = !editor.hidden;
+      node.setAttribute("aria-expanded", String(!editor.hidden));
+    }, "section-toggle");
+    node.setAttribute("aria-expanded", String(key === selected));
     if (key !== null) {
       node.dataset.key = key;
       if (Array.isArray(draft.input[key])) node.append(el("span", "meta", draft.input[key].length));
     }
-    return node;
+    fields.append(node);
+    if (key === selected) fields.append(editor);
   };
-  nav.replaceChildren(item(null, "指示文"));
-  const keys = new Set([...labels.keys(), ...Object.keys(draft.input)]);
-  for (const key of keys) {
-    if (Object.hasOwn(draft.input, key)) nav.append(item(key, labels.get(key) ?? key));
-  }
-  nav.append(button("＋ 項目を追加", () => configure(draft.input), "add"));
-  nav.scrollLeft = left;
-  nav.scrollTop = scroll;
+  item(null, "指示文");
+  for (const key of Object.keys(draft.input)) item(key, labels.get(key) ?? key);
   markChanges();
   const heading = el("div", "heading");
   editor.replaceChildren(heading);
-  if (comparing) {
-    heading.append(el("h3", "", "元の条件との差分"));
-    editor.append(diffView(changes(original, draft)));
-  } else if (selected === null) {
-    heading.append(el("h3", "", "指示文"), el("span", "path", "instructions"));
-    editor.append(field(draft, "instructions", "instructions"));
+  if (selected === null) {
+    editor.replaceChildren(field(draft, "instructions", "instructions"));
   } else {
-    heading.append(el("h3", "", labels.get(selected) ?? selected));
-    if (labels.has(selected)) heading.append(el("span", "path", selected));
+    heading.append(el("span", "path", selected));
     const tools = el("div", "tools");
     tools.append(settings(draft.input, selected, selected));
     heading.append(tools);
@@ -155,6 +162,7 @@ function render() {
   for (const details of editor.querySelectorAll("details")) {
     if (open.has(details.dataset.path)) details.open = open.get(details.dataset.path);
   }
+  fields.scrollTop = scroll;
   editor.scrollTop = top;
 }
 
@@ -306,7 +314,10 @@ function resultCard(title, call, edit) {
   const args = call.arguments;
   const text = call.name === "wait_for_input" ? "入力を待つ" : call.name === "end_activity" ? "活動を終える"
     : call.name === "browse_page" ? `ページを読む　${args.url}` : call.name === "recall" ? `思い出す　${args.query}` : args.text;
-  card.append(heading, el("p", "answer", text));
+  card.append(heading, el("div", "meta", `${edit.model} · 推論 ${edit.reasoningEffort ?? "未指定"}`), el("p", "answer", text));
+  if (![...$("models").options].some(option => option.value === edit.model)) {
+    $("models").append(new Option(edit.model, edit.model));
+  }
   if (edit !== original) {
     const diff = changes(original, edit);
     const details = el("details");
@@ -314,18 +325,39 @@ function resultCard(title, call, edit) {
     card.append(details);
   }
   card.append(button(edit === original ? "元の条件に戻す" : "この条件で編集", () => {
-    draft = structuredClone(edit);
+    restore(edit);
     editor.replaceChildren();
     select(selected !== null && Object.hasOwn(draft.input, selected) ? selected : null);
-    if (matchMedia("(max-width: 700px)").matches) window.scrollTo(0, 0);
+    if (matchMedia("(max-width: 900px)").matches) window.scrollTo(0, 0);
   }));
   return card;
 }
 
 $("cancel").onclick = () => dialog.close();
-$("changes").onclick = () => select(selected, !comparing);
-$("run").onclick = async () => {
+function restore(edit) {
+  draft = structuredClone(edit);
+  $("model").value = edit.model;
+  $("effort").value = edit.reasoningEffort ?? "";
+  if ($("effort").selectedIndex < 0) throw new Error(`未対応の推論設定 ${edit.reasoningEffort}`);
+}
+
+$("add").onclick = () => configure(draft.input);
+$("model").oninput = () => {
+  draft.model = $("model").value;
+  markChanges();
+};
+$("effort").onchange = () => {
+  draft.reasoningEffort = $("effort").value || null;
+  markChanges();
+};
+$("changes").onclick = () => {
   if (!valid()) return;
+  comparing = !comparing;
+  markChanges();
+  if (matchMedia("(max-width: 900px)").matches) $("context").scrollIntoView();
+};
+$("run").onclick = async () => {
+  if (!valid() || !$("model").reportValidity()) return;
   const edit = structuredClone(draft);
   $("error").hidden = true;
   $("run").disabled = true;
@@ -338,7 +370,7 @@ $("run").onclick = async () => {
     $("trials").prepend(card);
     $("count").textContent = `試行 ${trials} 件`;
     $("results").scrollTop = 0;
-    if (matchMedia("(max-width: 700px)").matches) card.scrollIntoView({ block: "center" });
+    if (matchMedia("(max-width: 900px)").matches) card.scrollIntoView({ block: "center" });
   } catch (error) {
     fail(error);
   } finally {
@@ -423,12 +455,22 @@ async function load() {
   if (Array.isArray(input) && !images?.length) throw new Error("この記録から生成時の画像を復元できないよ");
   const data = JSON.parse(Array.isArray(input) ? input[0].content[0].text : input);
   if (kind(data) !== "object" || typeof instructions !== "string") throw new Error("入力形式を読み取れなかったよ");
-  original = { instructions, input: data };
-  draft = structuredClone(original);
+  if (typeof model !== "string" || !model) throw new Error("生成モデルの記録がないよ");
+  original = { instructions, input: data, model, reasoningEffort: trace.request.reasoning?.effort ?? null };
+  images?.forEach((imageId, i) => {
+    const image = el("img");
+    image.alt = `画像 ${i + 1}`;
+    image.onerror = () => fail(new Error(`画像 ${i + 1} を読み込めないよ`));
+    if (!/^[0-9a-f]{64}$/.test(imageId)) throw new Error("画像 ID が不正だよ");
+    image.src = `/media/${imageId}`;
+    $("images").append(image);
+  });
+  restore(original);
   $("source").textContent = `${new Date(trace.at).toLocaleString("ja-JP")}　·　${model}${images ? `　·　元の画像 ${images.length} 枚を使用` : ""}`;
   $("original").append(resultCard("元の結果", trace.result, original));
   document.querySelector("main").hidden = false;
-  select(Object.hasOwn(data, "beliefs") ? "beliefs" : null);
+  selected = Object.hasOwn(data, "beliefs") ? "beliefs" : null;
+  render();
   $("actions").hidden = false;
   $("run").disabled = false;
 }

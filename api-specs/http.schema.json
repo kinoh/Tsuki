@@ -21,9 +21,14 @@
       }
     },
     "Preview": {
-      "description": "指示文と、文字列化前の入力。画像とモデル設定は元の生成記録から復元する。",
-      "type": "object", "required": ["instructions", "input"], "additionalProperties": false,
-      "properties": { "instructions": { "type": "string" }, "input": { "type": "object" } }
+      "description": "試行の生成条件。画像とツール定義は元の生成記録から復元する。",
+      "type": "object", "required": ["instructions", "input", "model", "reasoningEffort"], "additionalProperties": false,
+      "properties": {
+        "instructions": { "type": "string" },
+        "input": { "type": "object" },
+        "model": { "type": "string", "pattern": "^\\S+$" },
+        "reasoningEffort": { "description": "null は推論設定を送信しない", "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max", null] }
+      }
     },
     "Error": {
       "type": "object", "required": ["error"], "additionalProperties": false,

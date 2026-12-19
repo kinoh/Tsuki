@@ -17,10 +17,6 @@
   </a>
   <div><h1>返答プレイグラウンド</h1><div class="meta" id="source">生成記録を読み込み中…</div></div>
   <a id="choose" href="/playground" target="_blank" rel="noopener" hidden>過去の返答</a>
-  <div id="actions" hidden>
-    <span class="meta">生成ごとに API 課金</span>
-    <button id="run" disabled>▶　生成する</button>
-  </div>
 </header>
 <p id="error" role="alert" hidden></p>
 <section id="past" hidden>
@@ -30,14 +26,19 @@
 </section>
 <main hidden>
   <section id="workspace">
-    <div class="bar">
-      <h2>コンテキスト</h2>
-      <button id="changes" aria-pressed="false">差分 0</button>
+    <div class="bar"><h2>構造データ</h2><button id="add">＋ 項目を追加</button></div>
+    <div id="fields"></div>
+  </section>
+  <section id="context">
+    <div class="bar"><h2>コンテキスト</h2><span class="meta" id="size"></span></div>
+    <div id="document" tabindex="0">
+      <h3>指示文</h3>
+      <pre id="instructions"></pre>
+      <h3>入力</h3>
+      <pre id="input"></pre>
+      <div id="images"></div>
     </div>
-    <div id="split">
-      <nav aria-label="編集する項目"></nav>
-      <div id="editor"></div>
-    </div>
+    <div id="diff" hidden></div>
   </section>
   <aside aria-label="返答の比較">
     <div class="bar"><h2>返答の比較</h2><span class="meta" id="count">試行 0 件</span></div>
@@ -48,6 +49,18 @@
     <p class="meta" id="notice">試行結果は画面を閉じると消えるよ</p>
   </aside>
 </main>
+<footer id="actions" hidden>
+  <label>モデル<input id="model" list="models" required pattern="\S+" autocomplete="off" spellcheck="false"></label>
+  <datalist id="models"></datalist>
+  <label>推論<select id="effort">
+    <option value="">未指定</option>
+    <option>none</option><option>minimal</option><option>low</option><option>medium</option>
+    <option>high</option><option>xhigh</option><option>max</option>
+  </select></label>
+  <button id="changes" aria-pressed="false">差分 0</button>
+  <span class="meta">生成ごとに API 課金</span>
+  <button id="run" disabled>▶　生成する</button>
+</footer>
 <dialog>
   <form>
     <h2 id="operation"></h2>

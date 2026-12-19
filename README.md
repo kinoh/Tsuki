@@ -36,7 +36,7 @@ High arousal delivers a heartbeat to the response model every `heartbeatInterval
 
 ### Try a different reply
 
-Choose **返答を試す** on a reply in the chat, or open `/playground` to pick a past reply. The original generation must still be available. You can also open completed generations under **内部**. Edit the instructions or input fields, review **差分**, then choose **生成する**. Each run makes a billable model request with the recorded settings. The chosen action is displayed without executing it or updating the conversation. Closing or reloading the page discards the trials.
+Choose **返答を試す** on a reply in the chat, or open `/playground` to pick a past reply. The original generation must still be available. You can also open completed generations under **内部**. Edit the structured fields on the left and review the instructions and serialized input in the center. Set the model and reasoning effort below, review **差分**, then choose **生成する**. Each run makes a billable model request and shows the result on the right. The chosen action is displayed without executing it or updating the conversation. Closing or reloading the page discards the trials.
 
 ### Architecture
 

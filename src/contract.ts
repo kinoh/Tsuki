@@ -34,7 +34,12 @@ export function checkCommand(value: unknown): { ok: true; command: Command } | {
   return { ok: false, error: describe(commandSchema) };
 }
 
-export type Preview = { instructions: string; input: Record<string, unknown> };
+export type Preview = {
+  instructions: string;
+  input: Record<string, unknown>;
+  model: string;
+  reasoningEffort: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
+};
 
 const previewSchema = compiled("https://tsuki.local/api-specs/http.schema.json#/$defs/Preview");
 export function checkPreview(value: unknown): { ok: true; edit: Preview } | { ok: false; error: string } {

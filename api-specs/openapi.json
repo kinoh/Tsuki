@@ -148,7 +148,7 @@
     },
     "/internal-events/{id}/preview": {
       "post": {
-        "summary": "完了した生成の指示文と入力を差し替え、モデルが選んだ一手を実行せずに返す",
+        "summary": "完了した生成の指示文・入力・モデル・推論設定を差し替え、モデルが選んだ一手を実行せずに返す",
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "$ref": "./events.schema.json#/$defs/Uuid" } }
         ],

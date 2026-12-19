@@ -316,7 +316,7 @@ async function preview(req: IncomingMessage, res: ServerResponse, id: string): P
   const controller = new AbortController();
   res.once("close", () => controller.abort());
   if (res.destroyed) return;
-  logger.log("preview_start", { id });
+  logger.log("preview_start", { id, model: checked.edit.model, reasoningEffort: checked.edit.reasoningEffort });
   try {
     const result = await models.preview(trace, checked.edit, controller.signal);
     logger.log("preview_completed", { id, tool: result.name });

@@ -297,7 +297,7 @@ export class OpenAIModels implements Models {
     }, signal, capture);
   }
 
-  /** 生成時の設定はサーバー側の記録からだけ取り出す。試行結果は Agent に渡さない。 */
+  /** 画像とツール定義は元の記録から復元する。試行結果は Agent に渡さない。 */
   async preview(trace: GenerationTrace, edit: Preview, signal: AbortSignal): Promise<ToolCall> {
     const request = trace.request as ResponseCreateParamsNonStreaming | null;
     if (!request?.model || !Array.isArray(request.tools) || !request.tools.every((tool) => tool.type === "function")) {
@@ -313,7 +313,8 @@ export class OpenAIModels implements Models {
       }
     }
     return this.selectTool("preview", {
-      model: request.model, reasoning: request.reasoning, tools: request.tools,
+      model: edit.model, tools: request.tools,
+      ...(edit.reasoningEffort === null ? {} : { reasoning: { effort: edit.reasoningEffort } }),
       instructions: edit.instructions, input: this.responseInput(edit.input, ids),
     }, signal);
   }
