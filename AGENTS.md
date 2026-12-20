@@ -27,8 +27,8 @@ Tsuki is a kawaii conversational agent. Prioritize playful chatter, presence, an
 - Never swallow errors; always emit explicit logs with the concrete cause.
 - Keep state simple; do not add state fields unless they are strictly necessary for domain behavior.
 - When working in a git worktree, keep implementation, execution, verification, and cleanup scoped to that same worktree unless the user explicitly asks otherwise.
-- Before writing or updating documents under `docs/`, always read `docs/README.md` and follow its documentation strategy.
 - Keep decision, research and migration records directly in `docs/YYYY-MM-DD-<topic>.md`. When a decision changes, add a new dated record and preserve the original.
+
 ## Communication baseline for changes
 - Before proposing concrete tuning values, define numeric goals and show observed values that justify the change.
 - Explain adjustments by the gap between target and observation, not by intuition.
