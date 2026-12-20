@@ -18,7 +18,7 @@ jq '. + {host:"0.0.0.0", port:4310, seedDir:"/run/tsuki/seed", dataDir:"/data"}'
   sudo install -m 0600 -o 1000 -g 1000 /dev/stdin /etc/tsuki/config/config.json
 ```
 
-heartbeat・作業記憶・トレース・ログの設定（`heartbeatIntervalSeconds`、`workingMemoryChars`、`recall`、`traceLimit`、`traceRetentionDays`、`logRetentionDays`）が無い設定ファイルには、起動時に決めた値を書き足し、ログに `settings_migrated` を残す。各値の根拠は [現行ランタイムの記憶・保存・入出力](../../core/spec/realtime-runtime.md) を参照する。
+heartbeat・作業記憶・トレース・ログの設定（`heartbeatIntervalSeconds`、`workingMemoryChars`、`recall`、`traceLimit`、`traceRetentionDays`、`logRetentionDays`、`mcpServers`）が無い設定ファイルには、起動時に決めた値を書き足し、ログに `settings_migrated` を残す。各値の根拠は [現行ランタイムの記憶・保存・入出力](../../core/spec/realtime-runtime.md) を参照する。
 
 ## 初回の配備前に初期データを置く
 
@@ -47,6 +47,13 @@ Compose はこのディレクトリを `/run/tsuki/seed` に読み取り専用�
 - 旧「会話したい」の誘起・充足条件は、起動時に初期データと保存済み状態のどちらからも移行する。誘起条件が空で、充足条件が `counterpart` の「続きを返す」（0.1）と「話したかったことを十分にやり取りできた」（0.4）の2件に完全一致する D が対象。呼びかけを誘起条件に加え、小さい充足を自分の発話への返事に限定し、履歴・B・D の水準と数値を保持する。`desire_conditions_migrated` の `source`・`desireId`・変更前後の条件を確認する。`--check-seed` はメモリ上の移行だけを検証し、通常起動時の保存で運用状態に反映する。初期ファイルは書き換えない。移行後の状態は次回から再移行しない。
 
 - ヘッドレス Chromium はビルド時にイメージへ組み込み、`tsuki` サービスの node ユーザーで必要なときだけ起動する。公開 HTTPS の資料を読むため、サーバーには DNS と外向き TCP 443 の接続が必要。調査の URL・結果・失敗の原因は内部イベントの tool 詳細で確認できる。
+
+## MCP サーバー
+
+- MCP サーバーは Tsuki とは別の Compose プロジェクトで動かし、`tsuki_default` ネットワークに参加させる。認証の無いサーバーはホストにポートを公開しない。
+- Tsuki の設定画面の「MCP サーバー」に、名前とネットワーク内の URL（grafana-mcp なら `http://grafana-mcp:8000/mcp`）を入れて接続し、見せるリソースと変化を知らせるリソースを選ぶ。選択は `config.json` に保存し、再配備でも引き継ぐ。
+- Grafana の閲覧トークンなど、読む先の認証情報は MCP サーバーだけに渡す。URL に認証情報を入れた設定は拒否する。
+- 接続と読み取りの失敗は `mcp_failed`、変化の確認は `mcp_event_checked`・`mcp_event_check_failed`、選んでいないリソースの呼び出しは `mcp_call_rejected` で確認する。
 
 ## 通知
 

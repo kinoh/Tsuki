@@ -57,7 +57,7 @@ WebSocket の snapshot は `arousal`（low / high）と `execution` で覚醒と
 | 観測 | 初期データの B は 204 件・約 16.5k 文字。このとき評価 1 回の入力は約 15k トークン（手元のログ、n=3） |
 | 設定 | `workingMemoryChars: 24000`。実際の入力トークン数はログの `openai_usage` で確かめる |
 
-設定ファイルに後から加えた項目（`workingMemoryChars`、`heartbeatIntervalSeconds`、`recall`、`traceLimit`、`traceRetentionDays`、`logRetentionDays`）が無ければ、起動時にこの値で書き足し、`settings_migrated` を記録する。既にある値は変えない。
+設定ファイルに後から加えた項目（`workingMemoryChars`、`heartbeatIntervalSeconds`、`recall`、`traceLimit`、`traceRetentionDays`、`logRetentionDays`、`mcpServers`）が無ければ、起動時にこの値で書き足し、`settings_migrated` を記録する。既にある値は変えない。
 
 ## 保存
 
@@ -71,6 +71,7 @@ WebSocket の snapshot は `arousal`（low / high）と `execution` で覚醒と
 | `traces/YYYY-MM-DD/<id>.json` | 確定した判断・生成・ツールの記録 | `traceRetentionDays`（14 日）を過ぎた日を消す |
 | `logs/*.jsonl` | 全イベントのログ。起動時と日付の変わり目でファイルを分ける | `logRetentionDays`（30 日）を過ぎたファイルを消す |
 | `media/<sha256>.<ext>` | ユーザーが見せた画像 | 同じ画像は一度だけ保存する |
+| `mcp-events.json` | イベントにするリソースの前回の内容 | 選んだリソースの分だけ。外したら消す |
 | `push-tokens.json` | 通知を受け取る端末 | FCM が無効と返した端末は外す |
 
 - 書き込みは 1 本の待ち行列で、要求の順に非同期で行う。state が除いた履歴や B は、必ず追記を終えてから state を書く。
@@ -82,6 +83,18 @@ WebSocket の snapshot は `arousal`（low / high）と `execution` で覚醒と
 ## 会話画面
 
 会話を開くと、ユーザー入力（画像だけの入力を含む）と本文が届いたツキの発話を合わせて、直近 20 件を表示する。「内部」がオンなら判断・生成・ツールの記録も表示件数に含める。履歴の上端へ戻るたびに、読んでいる位置を保ったまま古い側を 20 件ずつ表示する。GUI は確定した発言を `GET /history?view=messages` から読み、配信中の発話は WebSocket で更新する。
+
+## MCP サーバー
+
+Tsuki は汎用の MCP クライアントとして外部のサーバーにつなぐ。サーバー固有の知識は持たず、クエリや表示の事情はサーバー側に閉じ込める。接続先と選んだリソースは設定ファイルの `mcpServers` にあり、設定画面（`/mcp/servers`）から変える。モデルからは変えられない。
+
+- **見せる**: 選んだリソースだけを `resources` として応答側に渡し、`read_resource` と、そのサーバーのツール（`<サーバー名>__<ツール名>`）で読ませる。一覧を絞るだけでは URI を直接渡して読めるため、呼び出すたびに `uri` が選んだリソースかを `McpConnections` が確かめ、違えばサーバーへ送らずに失敗させる。
+- **使えるツール**: 読む先を必須の `uri` 引数で示し、`readOnlyHint` で読み取り専用と宣言したものだけ。ほかのツールは、選んだ範囲に収まるかを確かめられないため渡さない。外したツールはログの `mcp_listed` の `skippedTools` でわかる。
+- **イベント**: 選んだリソースを `server.ts` が項目ごとの間隔で読み、`McpEvents` が前回の内容と比べる。見出しごとの節を単位に、変わった節だけを `Agent` に観測（`resource_changed`）として渡す。行だけを渡すと、表の列名などの文脈が失われる。反応するかは、ほかの新しい B と同じ 3 問の判定で決める。
+  - 最初の読み取りは比較の基準にするだけで、イベントにしない。前回の内容は保存し、止まっていた間の変化は次の起動で届ける。節が消えただけの変化は届けない。
+  - 届くたびに判定の利用料がかかるため、間隔は項目ごとに選び、その間の変化は 1 回にまとまる。「自発行動」がオフの間は確かめない。
+- 読んだ内容は 12,000 文字まで B に入れる。ブラウザで読む本文と同じ上限。
+- 接続は操作ごとに開いて閉じる。1 台に届かなくても、会話とほかのサーバーは続ける。ツールの一覧を取れていないサーバーには 60 秒ごとにつなぎ直す。
 
 ## 画像
 
