@@ -25,12 +25,13 @@ test("指定先へ更新時に保存し、強制終了後も同じ覚醒状態�
   assert.equal((await command(f.base, { type: "advance_clock", seconds: 3600 })).error, "clock advance requires dataDir: null");
   await command(f.base, { type: "input", text: "GENERATE_REPLY 保存する会話" });
   await first.waitLog((log) => log.event === "evaluation_completed" && log.trace.context.observation?.type === "agent_utterance");
+  // 保存はログの後も続く。止めてから読み、再開の起点になる状態と比べる。
+  await first.stop("SIGKILL");
   const saved: AgentState = JSON.parse(await readFile(statePath, "utf8"));
   assert.equal(saved.version, 6);
   assert.ok(saved.activationId);
   assert.ok(saved.beliefs.some((b) => b.source === "user" && b.text.includes("保存する会話")));
   assert.ok(saved.history.some((h) => h.type === "execution" && h.status === "completed" && h.output === "こんにちは"));
-  await first.stop("SIGKILL");
   const second = f.start(stateDirectory);
   await second.waitLog((log) => log.event === "listening");
   const restored = await f.snapshot();
@@ -39,7 +40,11 @@ test("指定先へ更新時に保存し、強制終了後も同じ覚醒状態�
   assert.equal(restored.arousal, "high");
   assert.equal(restored.execution, null);
   assert.equal(restored.clock.advancedMs, 0);
-  assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")).desires, saved.desires);
+  // 再開したサーバーが保存し直した状態を、保存時刻を除いて丸ごと比べる。
+  await second.waitLog((log) => log.event === "state_saved");
+  const resumed: AgentState = JSON.parse(await readFile(statePath, "utf8"));
+  assert.notEqual(resumed.savedAt, saved.savedAt);
+  assert.deepEqual({ ...resumed, savedAt: saved.savedAt }, saved);
   assert.equal(second.logs.some((log) => log.event === "evaluation_start" || log.event === "generation_start"), false);
   await second.stop();
   const beforeDebug = await readFile(statePath, "utf8");
