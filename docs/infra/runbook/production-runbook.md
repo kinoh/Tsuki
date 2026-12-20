@@ -39,9 +39,10 @@ Compose はこのディレクトリを `/run/tsuki/seed` に読み取り専用�
 
 ## 配備
 
-- Deploy はイメージのビルド後、同じサービス定義と実行ユーザーで `--check-seed` を実行し、起動時と同じ条件で必要なファイルを確認する。マウントまたは読み込みに失敗したらサービスの切り替え前に停止する。読み込みエラーの詳細は運用ボリュームの `/data/logs/` で確認する。
+- イメージは GitHub Actions でビルドし、完成したものを SSH 経由で配備先へ送る（`task deploy`）。配備先ではビルドしない。
+- Deploy はイメージを送った後、同じサービス定義と実行ユーザーで `--check-seed` を実行し、起動時と同じ条件で必要なファイルを確認する。マウントまたは読み込みに失敗したらサービスの切り替え前に停止する。読み込みエラーの詳細は運用ボリュームの `/data/logs/` で確認する。
 - GitHub Actions の Deploy が型チェックとテストを通したコミットを SSH 経由で Compose に配備し、コンテナ内の `GET /health` が 204 を返すまで待つ。
-- GitHub Secrets に `OPENAI_API_KEY`、通知用の `FCM_PROJECT_ID`・`GCP_SERVICE_ACCOUNT_KEY`（Android のビルドには加えて `FCM_APPLICATION_ID`・`FCM_API_KEY`）、接続用の `SSH_PRIVATE_KEY`、`SERVER_HOST`、`SERVER_USER`、配備記録用の `GRAFANA_HOST`、`GRAFANA_TOKEN` を設定する。
+- GitHub Secrets に `OPENAI_API_KEY`、Grafana を読む `GRAFANA_READ_TOKEN`（Viewer ロールのサービスアカウントのトークン）、通知用の `FCM_PROJECT_ID`・`GCP_SERVICE_ACCOUNT_KEY`（Android のビルドには加えて `FCM_APPLICATION_ID`・`FCM_API_KEY`）、接続用の `SSH_PRIVATE_KEY`、`SERVER_HOST`、`SERVER_USER`、Grafana の URL の `GRAFANA_HOST`、配備記録用の `GRAFANA_TOKEN` を設定する。
 - 画面で切り替えた「自発行動」は即時に反映され、配備先の `/etc/tsuki/config/config.json` に保存される。通常の再配備でも値を引き継ぐ。
 - Compose の `data` ボリューム（ホスト上の名前は `tsuki_data`）に、状態・会話のジャーナル・長期記憶・トレース・ログ・画像・通知の端末を保存する。中身と保持期間は [現行ランタイムの記憶・保存・入出力](../../core/spec/realtime-runtime.md) を参照する。初回は非公開の初期データで開始し、次回はこのボリュームから復元する。旧サービスのボリュームは移行対象外。
 - 旧「会話したい」の誘起・充足条件は、起動時に初期データと保存済み状態のどちらからも移行する。誘起条件が空で、充足条件が `counterpart` の「続きを返す」（0.1）と「話したかったことを十分にやり取りできた」（0.4）の2件に完全一致する D が対象。呼びかけを誘起条件に加え、小さい充足を自分の発話への返事に限定し、履歴・B・D の水準と数値を保持する。`desire_conditions_migrated` の `source`・`desireId`・変更前後の条件を確認する。`--check-seed` はメモリ上の移行だけを検証し、通常起動時の保存で運用状態に反映する。初期ファイルは書き換えない。移行後の状態は次回から再移行しない。
@@ -50,7 +51,7 @@ Compose はこのディレクトリを `/run/tsuki/seed` に読み取り専用�
 
 ## MCP サーバー
 
-- MCP サーバーは Tsuki とは別の Compose プロジェクトで動かし、`tsuki_default` ネットワークに参加させる。認証の無いサーバーはホストにポートを公開しない。
+- `grafana-mcp` は `compose.yaml` の独立したサービスとして Tsuki と一緒に配備する。MCP の接続に認証が無いため、ホストにはポートを公開しない。止まっていても Tsuki の会話は続く。
 - Tsuki の設定画面の「MCP サーバー」に、名前とネットワーク内の URL（grafana-mcp なら `http://grafana-mcp:8000/mcp`）を入れて接続し、見せるリソースと変化を知らせるリソースを選ぶ。選択は `config.json` に保存し、再配備でも引き継ぐ。
 - Grafana の閲覧トークンなど、読む先の認証情報は MCP サーバーだけに渡す。URL に認証情報を入れた設定は拒否する。
 - 接続と読み取りの失敗は `mcp_failed`、変化の確認は `mcp_event_checked`・`mcp_event_check_failed`、選んでいないリソースの呼び出しは `mcp_call_rejected` で確認する。
@@ -74,4 +75,4 @@ Compose はこのディレクトリを `/run/tsuki/seed` に読み取り専用�
   3. 本番と同じイメージ・起動設定・初期データで、展開したデータから `--check-seed` を通す。通らなければ止まる。ここまでは稼働中のサービスに触れない。
   4. サービスを止め、運用ボリュームの中身を照合済みのデータで置き換えて起動し、`/health` が通るまで待つ。
 - 4 の途中で失敗した場合、サービスは止まったままになる。1 で残したアーカイブを `task backup:fetch` で取り、`task restore` をやり直す。
-- `task restore` は止めたコンテナをそのまま起動し直すため、配備時の環境変数を引き継ぐ。Compose の設定を読むために `OPENAI_API_KEY` を環境に設定してから実行する。
+- `task restore` は止めたコンテナをそのまま起動し直すため、配備時の環境変数を引き継ぐ。Compose の設定を読むために `OPENAI_API_KEY`・`GRAFANA_HOST`・`GRAFANA_READ_TOKEN` を環境に設定してから実行する。

@@ -46,6 +46,7 @@ Open **MCP サーバー** on the settings page (`/`), enter a name and a Streama
 ### Architecture
 
 - **Backend** (`src/`): TypeScript agent runtime and HTTP/WebSocket server
+- **Grafana MCP server** (`grafana-mcp/`): Rust service that reads Grafana dashboards and alerts
 - **GUI Client** (`public/gui/`, `gui/`): Browser UI, Tauri desktop and Android apps
 - **Deployment**: Docker Compose behind conoha-admin authentication
 
