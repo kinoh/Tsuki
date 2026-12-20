@@ -22,3 +22,14 @@ jobs:
       - run: npm run typecheck
       - run: npx --no-install playwright-core install --with-deps --only-shell chromium
       - run: npm test
+  grafana-mcp:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: grafana-mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: grafana-mcp
+      - run: cargo test --locked

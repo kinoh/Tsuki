@@ -2,7 +2,8 @@ import type { BrowserReading, browsePage } from "./browser.ts";
 import { randomUUID } from "node:crypto";
 import type { Clock } from "./clock.ts";
 import type { AgentStore } from "./state-store.ts";
-import { parseToolCall, type ToolName, type ToolCall } from "./tools.ts";
+import type { McpReading } from "./mcp.ts";
+import { isMcpCall, parseToolCall, type McpCall, type ToolName, type ToolCall } from "./tools.ts";
 
 export type Belief = {
   id: string;
@@ -47,6 +48,9 @@ export type Observation =
     }
   | { type: "page_read"; executionId: string; page: BrowserReading }
   | { type: "recalled"; executionId: string; recall: RecallResult }
+  | { type: "resource_read"; executionId: string; reading: McpReading }
+  /** 行動の結果ではなく、外から届いたリソースの変化。reading は変わった部分 */
+  | { type: "resource_changed"; reading: McpReading }
   | { type: "execution_ended"; executionId: string; call: ToolCall | null; error?: string; status: "failed" | "interrupted" };
 
 export type DesireEffect = "satisfied" | "induced" | "none";
@@ -211,7 +215,7 @@ export type ToolTrace = TraceBase & ModelIO & {
   evaluationId: string;
   generationId: string;
   executionId: string;
-  result: { output: string } | BrowserReading | (RecallResult & { beliefs: { id: string; text: string }[] }) | null;
+  result: { output: string } | BrowserReading | McpReading | (RecallResult & { beliefs: { id: string; text: string }[] }) | null;
 };
 export type InternalTrace = EvaluationTrace | GenerationTrace | ToolTrace;
 /** 本文は詳細取得で返す。更新は同じ ID の行へ反映する */
@@ -281,6 +285,7 @@ export type AgentOptions = {
   clock: Clock;
   models: Models;
   browse: typeof browsePage;
+  readMcp: (call: McpCall, signal: AbortSignal) => Promise<McpReading>;
   logger: Logger;
   initialBeliefs: (string | Omit<Belief, "source">)[];
   initialDesires: DesireConfig[];
@@ -325,6 +330,7 @@ type Running = { entry: ExecutionEntry; abort: AbortController; done: Promise<vo
 export class Agent {
   private readonly models: Models;
   private readonly browse: typeof browsePage;
+  private readonly readMcp: AgentOptions["readMcp"];
   private readonly logger: Logger;
   private readonly emit: (event: AgentEvent) => void;
   private readonly charIntervalMs: number;
@@ -388,6 +394,7 @@ export class Agent {
     });
     this.models = options.models;
     this.browse = options.browse;
+    this.readMcp = options.readMcp;
     this.logger = options.logger;
     this.emit = options.emit;
     this.store = options.store;
@@ -524,6 +531,11 @@ export class Agent {
     });
   }
 
+  /** イベントに選んだリソースが変わった。反応するかは、ほかの観測と同じ判定で決める */
+  resourceChanged(reading: McpReading): void {
+    this.observe({ type: "resource_changed", reading }, { type: "belief_update" });
+  }
+
   private async perceive(text: string, images: string[]): Promise<Belief> {
     const said = text ? `「${text}」と発言し、画像を${images.length}枚見せた` : `画像を${images.length}枚見せた`;
     this.log("perception_start", { images });
@@ -599,7 +611,8 @@ export class Agent {
   }
 
   private enqueue(task: Task): void {
-    if (task.input.type === "belief_update" && task.observation && !("status" in task.observation && task.observation.status === "interrupted")
+    // 外から届いた変化は、判定中の入力への応答を兼ねないため、その判定を止めない。
+    if (task.input.type === "belief_update" && task.observation && task.observation.type !== "resource_changed" && !("status" in task.observation && task.observation.status === "interrupted")
       && !(task.observation.type === "execution_ended" && !task.observation.call)) {
       this.deciding?.abort();
     }
@@ -641,7 +654,7 @@ export class Agent {
     const trace: EvaluationTrace = {
       id, kind: "evaluation", at: context.now, status: "running", context: evaluationTraceContext(context),
       decision: null, appraisal: null, gate: null, calls: {}, executionId: null, generationId: null,
-      causeExecutionId: observation && observation.type !== "user_message" ? observation.executionId : null,
+      causeExecutionId: observation && "executionId" in observation ? observation.executionId : null,
       error: null, latencyMs: null,
     };
     this.rememberTrace(trace);
@@ -706,6 +719,7 @@ export class Agent {
       case "heartbeat": return true;
       case "belief_update": {
         const feedback = task.observation;
+        if (feedback?.type === "resource_changed") break;
         if (!this.activationId || task.activationId !== this.activationId || !feedback) return false;
         if (feedback.type === "execution_ended") return feedback.status === "failed" && feedback.call !== null;
         return feedback.type !== "agent_utterance" || feedback.status !== "interrupted";
@@ -872,6 +886,7 @@ export class Agent {
     const elapsed = this.clock.stopwatch();
     let failure: string | null = null;
     let page: BrowserReading | null = null;
+    let resource: McpReading | null = null;
     let recalled: { result: RecallResult; beliefs: Belief[] } | null = null;
     const tool: ToolTrace = {
       id: entry.id, kind: "tool", evaluationId, generationId: generation.id, executionId: entry.id,
@@ -890,6 +905,10 @@ export class Agent {
         const reading = await this.browse(call.arguments.url, signal);
         signal.throwIfAborted();
         page = reading;
+      } else if (isMcpCall(call)) {
+        const reading = await this.readMcp(call, signal);
+        signal.throwIfAborted();
+        resource = reading;
       } else if (call.name === "recall") {
         recalled = this.recall(call.arguments.query);
       } else if (call.name === "emit_message") {
@@ -919,6 +938,7 @@ export class Agent {
     tool.status = entry.status;
     tool.latencyMs = elapsed();
     tool.result = entry.call?.name === "browse_page" ? page
+      : entry.call && isMcpCall(entry.call) ? resource
       : entry.call?.name === "recall" ? (recalled ? { ...recalled.result, beliefs: recalled.beliefs.map((b) => ({ id: b.id, text: b.text })) } : null)
       : { output: entry.output };
     tool.response = tool.result;
@@ -942,6 +962,8 @@ export class Agent {
         { type: "belief_update" }, [running.deliveryBelief]);
     } else if (page && entry.status === "completed") {
       this.observe({ type: "page_read", ...identity, page }, { type: "belief_update" });
+    } else if (resource && entry.status === "completed") {
+      this.observe({ type: "resource_read", ...identity, reading: resource }, { type: "belief_update" });
     } else if (recalled && entry.status === "completed") {
       this.observe({ type: "recalled", ...identity, recall: recalled.result }, { type: "belief_update" }, undefined, recalled.beliefs);
     } else {
@@ -978,7 +1000,7 @@ export class Agent {
   /** すべての観測を B へ反映してから、共通の判断キューへ渡す */
   private observe(observation: Observation, input: Input, existing?: Belief[], recalled: Belief[] = []): void {
     const metadata = observation.type === "user_message" ? undefined
-      : { executionId: observation.executionId, activationId: this.activationId ?? undefined };
+      : { ..."executionId" in observation ? { executionId: observation.executionId } : {}, activationId: this.activationId ?? undefined };
     let observedBeliefs: Belief[];
     if (existing) observedBeliefs = existing;
     else if (observation.type === "user_message") {
@@ -987,6 +1009,10 @@ export class Agent {
       const page = observation.page;
       const evidence = JSON.stringify({ title: page.title, url: page.url, text: page.text, truncated: page.truncated, links: page.links });
       observedBeliefs = [this.addBelief(`ブラウザで読んだページの記載: ${evidence}`, "external", metadata)];
+    } else if (observation.type === "resource_read" || observation.type === "resource_changed") {
+      const { name, uri, text, truncated } = observation.reading;
+      const heading = observation.type === "resource_read" ? "読んだ内容" : "新しく変わった部分";
+      observedBeliefs = [this.addBelief(`「${name}」（${uri}）の${heading}${truncated ? "（途中まで）" : ""}:\n${text}`, "external", metadata)];
     } else if (observation.type === "recalled") {
       const { query, total, beliefIds } = observation.recall;
       const text = total === 0 ? `「${query}」で思い出そうとしたが、何も思い出せなかった`
@@ -1077,6 +1103,8 @@ export class Agent {
       ? trace.context.observation?.type === "user_message" ? trace.context.observation.text || "画像"
         : trace.context.observation?.type === "agent_utterance" ? "自分の発話"
         : trace.context.observation?.type === "page_read" ? trace.context.observation.page.url
+        : trace.context.observation?.type === "resource_read" ? trace.context.observation.reading.name
+        : trace.context.observation?.type === "resource_changed" ? `変化: ${trace.context.observation.reading.name}`
         : trace.context.observation?.type === "recalled" ? `思い出す: ${trace.context.observation.recall.query}`
         : trace.context.observation?.type === "execution_ended" ? "実行の終了" : "時間経過"
       : trace.kind === "generation" ? trace.context.trigger.type : (trace.request as ToolCall).name;

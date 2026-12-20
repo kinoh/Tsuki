@@ -36,6 +36,19 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+  # Grafana の読み取り。閲覧トークンを持つのはこのサービスだけ。
+  # ホストには公開せず、tsuki から http://grafana-mcp:8000/mcp で使う
+  grafana-mcp:
+    build: ./grafana-mcp
+    image: grafana-mcp
+    init: true
+    environment:
+      GRAFANA_URL: ${GRAFANA_HOST:?required}
+      GRAFANA_READ_TOKEN: ${GRAFANA_READ_TOKEN:?required}
+      TZ: Asia/Tokyo
+      MCP_LISTEN_ADDRESS: 0.0.0.0:8000
+    mem_limit: 64m
+    restart: always
   # 復元するデータで起動できるかを、運用中のデータに触れずに確かめる
   restore-check:
     profiles: [tools]

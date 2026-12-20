@@ -89,6 +89,7 @@ function setup(testModels: TestModels, desires: DesireConfig[] = [desire()], out
   const clock = new Clock(Date.now);
   const agent = new Agent({
     browse: async () => { throw new Error("unexpected browser action"); },
+    readMcp: async () => { throw new Error("unexpected MCP read"); },
     clock,
     models,
     logger: { log: (event, data) => logs.push({ event, data }) },

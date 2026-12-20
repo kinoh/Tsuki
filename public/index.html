@@ -51,6 +51,20 @@
   #clock-now { font: 16px ui-monospace, monospace; margin-right: 4px; }
   #clock button { padding: 2px 10px; background: none; color: inherit; border-color: var(--line); }
   #clock input { flex: none; width: 5em; padding: 2px 6px; }
+  #mcp { border-bottom: 1px solid var(--line); padding: 8px 16px; max-height: 50vh; overflow: auto; flex: none; }
+  #mcp button { padding: 2px 10px; background: none; color: inherit; border-color: var(--line); }
+  #mcp fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  #mcp form { padding: 8px 0 0; border: 0; flex-wrap: wrap; }
+  #mcp input { min-width: 0; padding: 2px 6px; }
+  #mcp input[name=id] { flex: 0 1 8em; }
+  #mcp input[name=url] { flex: 1 1 16em; }
+  #mcp input[type=checkbox] { flex: none; margin: 0; }
+  #mcp header { display: flex; align-items: baseline; gap: 8px; margin-top: 8px; }
+  #mcp header .meta { flex: 1; overflow-wrap: anywhere; }
+  #mcp table { width: 100%; border-collapse: collapse; }
+  #mcp th { font-size: 11px; font-weight: normal; color: var(--dim); text-align: left; }
+  #mcp td { padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+  #mcp select { font: inherit; }
   #mode { display: flex; align-items: center; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
 </style>
 </head>
@@ -68,6 +82,18 @@
     <label><input id="spontaneous" type="checkbox" disabled> 自発行動</label>
     <span id="mode-error" role="alert"></span>
   </div>
+  <details id="mcp">
+    <summary>MCP サーバー</summary>
+    <div id="mcp-error" class="err" role="alert"></div>
+    <fieldset id="mcp-fields">
+      <div id="mcp-servers"></div>
+      <form id="mcp-add">
+        <input name="id" aria-label="サーバー名" placeholder="grafana" pattern="[a-z0-9\-]{1,20}" title="英小文字・数字・ハイフンで20文字まで" autocomplete="off" required>
+        <input name="url" type="url" aria-label="URL" placeholder="http://grafana-mcp:8000/mcp" autocomplete="off" required>
+        <button>接続</button>
+      </form>
+    </fieldset>
+  </details>
   <div id="clock">
     <span id="clock-now">--:--:--</span>
     <span class="meta" id="clock-advanced"></span>
@@ -87,6 +113,7 @@
   </div>
 </section>
 <script src="/gui/realtime.js"></script>
+<script defer src="/gui/mcp.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
@@ -152,7 +179,7 @@ function renderChat() {
       link.rel = "noopener";
       meta.append(link);
     }
-    const text = h.call?.name === "browse_page" ? h.call.arguments.url : h.output;
+    const text = h.call?.arguments.url ?? h.call?.arguments.uri ?? h.output;
     m.append(meta, el("div", "", text + (h.status === "running" ? "▍" : "")));
     return m;
   }));

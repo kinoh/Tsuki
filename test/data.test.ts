@@ -124,9 +124,10 @@ test("人格・B・D を使って応答し、発話の結果を同じ期間の�
   });
   const agent = new Agent({
     browse: async () => { throw new Error("unexpected browser action"); },
+    readMcp: async () => { throw new Error("unexpected MCP read"); },
     clock: new Clock(Date.now), logger: f.logger, emit() {}, outputCharsPerSecond: 10000,
     initialBeliefs: [...config.initialBeliefs, ...data.beliefs], initialDesires: data.desires,
-    models: new OpenAIModels({
+    models: new OpenAIModels({ offer: () => ({ resources: [], tools: [] }), 
       apiKey: "test-only", decisionModel: config.decisionModel, response: config.responseModel,
       persona: data.persona, logger: f.logger, loadImage: () => { throw new Error("unexpected image"); },
     }),

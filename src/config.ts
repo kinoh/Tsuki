@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import type { DesireDynamics } from "./agent.ts";
 import { parseDynamics } from "./data.ts";
+import { parseMcpServers, type McpServerSetting } from "./mcp.ts";
 import type { ModelConfig } from "./openai-models.ts";
 
 export type Config = {
@@ -26,6 +27,7 @@ export type Config = {
   traceLimit: number;
   traceRetentionDays: number;
   logRetentionDays: number;
+  mcpServers: McpServerSetting[];
 };
 
 /** settings は移行済みの設定。省略するとファイルから読む */
@@ -61,6 +63,13 @@ export function loadConfig(path: string, settings?: Record<string, unknown>): Co
     const value = str(key);
     return value.trim() ? resolve(dirname(path), value) : fail(key);
   };
+  const mcpServers = () => {
+    try {
+      return parseMcpServers(raw.mcpServers);
+    } catch (error) {
+      throw new Error(`${path}: "mcpServers" is missing or invalid: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
   return {
     seedDir: directory("seedDir"),
     dataDir: raw.dataDir === null ? null : directory("dataDir"),
@@ -79,13 +88,13 @@ export function loadConfig(path: string, settings?: Record<string, unknown>): Co
     traceLimit: count(raw.traceLimit, "traceLimit"),
     traceRetentionDays: count(raw.traceRetentionDays, "traceRetentionDays"),
     logRetentionDays: count(raw.logRetentionDays, "logRetentionDays"),
+    mcpServers: mcpServers(),
   };
 }
 
-export function saveMode(path: string, mode: Config["mode"]): void {
-  const settings = JSON.parse(readFileSync(path, "utf8"));
-  settings.mode = mode;
-  writeSettings(path, settings);
+/** 画面から変えた項目だけを書き換える */
+export function saveSettings(path: string, changed: Partial<Pick<Config, "mode" | "mcpServers">>): void {
+  writeJsonFile(path, { ...JSON.parse(readFileSync(path, "utf8")), ...changed });
 }
 
 /** 後から加えた設定項目と、その値。根拠は docs/core/spec/realtime-runtime.md */
@@ -96,6 +105,7 @@ export const ADDED_SETTINGS = {
   traceLimit: 200,
   traceRetentionDays: 14,
   logRetentionDays: 30,
+  mcpServers: [],
 } as const;
 
 /**
@@ -106,14 +116,15 @@ export function migrateSettings(path: string, write: boolean): { settings: Recor
   const settings = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   const added = Object.keys(ADDED_SETTINGS).filter((key) => !(key in settings));
   for (const key of added) settings[key] = structuredClone(ADDED_SETTINGS[key as keyof typeof ADDED_SETTINGS]);
-  if (write && added.length) writeSettings(path, settings);
+  if (write && added.length) writeJsonFile(path, settings);
   return { settings, added };
 }
 
-function writeSettings(path: string, settings: unknown): void {
+/** 途中で止まっても壊れないように、書き終えてから置き換える */
+export function writeJsonFile(path: string, value: unknown): void {
   const temp = `${path}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temp, JSON.stringify(settings, null, 2) + "\n", { flag: "wx", mode: 0o600, flush: true });
+    writeFileSync(temp, JSON.stringify(value, null, 2) + "\n", { flag: "wx", mode: 0o600, flush: true });
     renameSync(temp, path);
   } finally {
     rmSync(temp, { force: true });

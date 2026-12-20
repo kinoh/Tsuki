@@ -30,6 +30,24 @@ jobs:
             }' > /tmp/response.json
             echo "ANNOTATION_ID=$(jq -r '.id' /tmp/response.json)" >> $GITHUB_ENV
       - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Build images
+        uses: docker/bake-action@v7
+        env:
+          # compose.yaml の必須項目を満たすだけの値。イメージには入らない
+          OPENAI_API_KEY: unused-at-build
+          GRAFANA_HOST: unused-at-build
+          GRAFANA_READ_TOKEN: unused-at-build
+        with:
+          source: .
+          files: compose.yaml
+          targets: tsuki,grafana-mcp
+          load: true
+          set: |
+            tsuki.cache-from=type=gha,scope=tsuki
+            tsuki.cache-to=type=gha,scope=tsuki,mode=max
+            grafana-mcp.cache-from=type=gha,scope=grafana-mcp
+            grafana-mcp.cache-to=type=gha,scope=grafana-mcp,mode=max
       - name: Install Task
         uses: arduino/setup-task@v2
         with:
@@ -45,12 +63,14 @@ jobs:
           eval $(ssh-agent -s)
           ssh-add ~/.ssh/id_rsa
           ssh-keyscan -H ${{ secrets.SERVER_HOST }} >> ~/.ssh/known_hosts 2> /dev/null
-      - name: Build and deploy
+      - name: Deploy
         env:
           DOCKER_HOST: ssh://${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           FCM_PROJECT_ID: ${{ secrets.FCM_PROJECT_ID }}
           GCP_SERVICE_ACCOUNT_KEY: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
+          GRAFANA_HOST: ${{ secrets.GRAFANA_HOST }}
+          GRAFANA_READ_TOKEN: ${{ secrets.GRAFANA_READ_TOKEN }}
         run: task deploy
       - name: Annotate deployment success
         run: |

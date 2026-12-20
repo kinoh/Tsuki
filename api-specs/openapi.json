@@ -3,7 +3,7 @@
   "info": {
     "title": "Tsuki HTTP API",
     "version": "1.0.0",
-    "description": "画面・履歴・画像・内部記録の取得と返答生成の試行。認証は前段の conoha-admin が行う。"
+    "description": "画面・履歴・画像・内部記録の取得、返答生成の試行、MCP サーバーの設定。認証は前段の conoha-admin が行う。"
   },
   "paths": {
     "/health": {
@@ -143,6 +143,20 @@
               }
             }
           }
+        }
+      }
+    },
+    "/mcp/servers": {
+      "get": {
+        "summary": "接続する MCP サーバーと、選べるリソースの一覧",
+        "responses": { "200": { "description": "サーバーごとのリソースと設定", "content": { "application/json": { "schema": { "$ref": "./http.schema.json#/$defs/McpServers" } } } } }
+      },
+      "put": {
+        "summary": "MCP サーバーの接続先と選んだリソースを、送った内容で置き換える",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "./http.schema.json#/$defs/McpServerSettings" } } } },
+        "responses": {
+          "200": { "description": "サーバーごとのリソースと設定", "content": { "application/json": { "schema": { "$ref": "./http.schema.json#/$defs/McpServers" } } } },
+          "default": { "description": "400 入力不正、403 オリジン不正、413 サイズ超過、415 JSON 以外、500 保存失敗", "content": { "application/json": { "schema": { "$ref": "./http.schema.json#/$defs/Error" } } } }
         }
       }
     },

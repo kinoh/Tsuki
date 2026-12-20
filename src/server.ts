@@ -7,11 +7,13 @@ import { parseArgs } from "node:util";
 import { browsePage } from "./browser.ts";
 import { Agent, type AgentEvent, type Utterance } from "./agent.ts";
 import { Clock } from "./clock.ts";
-import { loadConfig, migrateSettings, saveMode } from "./config.ts";
+import { loadConfig, migrateSettings, saveSettings } from "./config.ts";
 import { checkCommand, checkPreview, type Command } from "./contract.ts";
 import { loadPersona, loadSeedState } from "./data.ts";
 import { migrateConversationDesireConditions } from "./desire-migrations.ts";
 import { FileLogger } from "./logger.ts";
+import { McpConnections, parseMcpServers, type McpServerSetting } from "./mcp.ts";
+import { McpEvents } from "./mcp-events.ts";
 import { ImageRejectedError, IMAGE_LIMITS, MediaStore } from "./media-store.ts";
 import { OpenAIModels, PreviewUnavailable } from "./openai-models.ts";
 import { FcmSender, pushConfigFromEnv, PushTokens } from "./push.ts";
@@ -133,9 +135,16 @@ function notify(utterance: Utterance): void {
   }
 }
 
+const mcp = new McpConnections(config.mcpServers, logger);
 let agent: Agent;
 let models: OpenAIModels;
+let mcpEvents: McpEvents;
 try {
+  mcpEvents = new McpEvents({
+    path: dataDirectory === null ? null : join(dataDirectory, "mcp-events.json"), logger,
+    read: (uri, signal) => mcp.readForEvent(uri, signal),
+    onChange: (change) => agent.resourceChanged(change),
+  });
   models = new OpenAIModels({
     apiKey,
     decisionModel: config.decisionModel,
@@ -147,10 +156,12 @@ try {
       if (!image) throw new Error(`image not found: ${id}`);
       return image;
     },
+    offer: () => mcp.offer(),
   });
   agent = new Agent({
     clock,
     browse: browsePage,
+    readMcp: (call, signal) => mcp.call(call, signal),
     models,
     logger,
     initialBeliefs: [...config.initialBeliefs, ...data.beliefs],
@@ -195,6 +206,25 @@ function applyMode(mode: typeof config.mode): void {
     ticker = undefined;
     logger.log("tick_stopped", {});
   }
+  watchResources();
+}
+
+let watching: AbortController | undefined;
+/** イベントに選んだリソースを、それぞれの間隔で確かめる。自発行動を止めている間は確かめない */
+function watchResources(): void {
+  watching?.abort();
+  watching = undefined;
+  const resources = config.mcpServers.flatMap((server) => server.resources);
+  mcpEvents.retain(resources.filter((r) => r.eventIntervalSeconds !== null).map((r) => r.uri));
+  if (config.mode !== "active") return;
+  watching = new AbortController();
+  const { signal } = watching;
+  for (const { uri, eventIntervalSeconds } of resources) {
+    if (eventIntervalSeconds === null) continue;
+    const check = () => void mcpEvents.check(uri, signal);
+    check();
+    void runTimer(signal, eventIntervalSeconds, check);
+  }
 }
 async function runTimer(signal: AbortSignal, intervalSeconds: number, fire: () => void): Promise<void> {
   while (!signal.aborted) {
@@ -228,7 +258,7 @@ function runCommand(command: Command, client: WebSocket): string | undefined {
       const mode = command.mode;
       if (mode === config.mode) return;
       try {
-        saveMode(configPath, mode);
+        saveSettings(configPath, { mode });
       } catch (error) {
         logger.log("mode_save_failed", { mode, message: String(error) });
         return "could not save mode";
@@ -265,6 +295,7 @@ const guiAssets = new Map<string, [string, string]>([
   ["/gui/realtime.js", ["realtime.js", "text/javascript; charset=utf-8"]],
   ["/gui/chat.css", ["chat.css", "text/css; charset=utf-8"]],
   ["/gui/chat.js", ["chat.js", "text/javascript; charset=utf-8"]],
+  ["/gui/mcp.js", ["mcp.js", "text/javascript; charset=utf-8"]],
   ["/gui/client-log.js", ["client-log.js", "text/javascript; charset=utf-8"]],
   ["/gui/tsuki_default.png", ["tsuki_default.png", "image/png"]],
   ["/gui/tsuki_blink.png", ["tsuki_blink.png", "image/png"]],
@@ -301,29 +332,59 @@ async function playgroundModels(res: ServerResponse, signal: AbortSignal): Promi
   }
 }
 
-async function preview(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
-  const reject = (status: number, error: string) => {
-    logger.log("preview_rejected", { id, status, error });
-    json(res, status, { error });
-  };
-  if (!allowedOrigin(req)) return reject(403, "origin rejected");
+/** 同じ画面から送られた JSON の本文だけを受け取る */
+async function readJson(req: IncomingMessage): Promise<{ body: unknown } | { status: number; error: string }> {
+  if (!allowedOrigin(req)) return { status: 403, error: "origin rejected" };
   if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
-    return reject(415, "application/json required");
+    return { status: 415, error: "application/json required" };
   }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_PAYLOAD) return reject(413, "request too large");
+    if (size > MAX_PAYLOAD) return { status: 413, error: "request too large" };
     chunks.push(chunk);
   }
-  let body: unknown;
   try {
-    body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return { body: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+  } catch (error) {
+    return { status: 400, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function setMcpServers(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const reject = (status: number, error: string) => {
+    logger.log("mcp_settings_rejected", { status, error });
+    json(res, status, { error });
+  };
+  const received = await readJson(req);
+  if ("error" in received) return reject(received.status, received.error);
+  let servers: McpServerSetting[];
+  try {
+    servers = parseMcpServers(received.body);
   } catch (error) {
     return reject(400, error instanceof Error ? error.message : String(error));
   }
-  const checked = checkPreview(body);
+  try {
+    saveSettings(configPath, { mcpServers: servers });
+  } catch (error) {
+    return reject(500, `設定を保存できなかった: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  config.mcpServers = servers;
+  mcp.configure(servers);
+  watchResources();
+  logger.log("mcp_settings_changed", { servers });
+  json(res, 200, await mcp.inspect());
+}
+
+async function preview(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
+  const reject = (status: number, error: string) => {
+    logger.log("preview_rejected", { id, status, error });
+    json(res, status, { error });
+  };
+  const received = await readJson(req);
+  if ("error" in received) return reject(received.status, received.error);
+  const checked = checkPreview(received.body);
   if (!checked.ok) return reject(400, checked.error);
   const trace = await readTrace(id);
   if (!trace) return reject(404, "生成記録が見つからない");
@@ -351,12 +412,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const url = new URL(req.url ?? "/", "http://localhost");
   const previewPath = url.pathname.match(/^\/internal-events\/([0-9a-f-]{36})\/preview$/);
   if (req.method === "POST" && previewPath && !url.search) return preview(req, res, previewPath[1]);
+  if (req.method === "PUT" && req.url === "/mcp/servers") return setMcpServers(req, res);
   if (req.method !== "GET") {
     res.writeHead(404).end();
     return;
   }
   if (url.pathname === "/health" && !url.search) {
     res.writeHead(204).end();
+    return;
+  }
+  if (req.url === "/mcp/servers") {
+    json(res, 200, await mcp.inspect());
     return;
   }
   if (req.url === "/playground/models") {
@@ -485,6 +551,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
     stopping = true;
     heartbeat?.abort();
     ticker?.abort();
+    watching?.abort();
     logger.log("shutdown", { signal });
     store?.requestSave("now");
     Promise.all([journal.flush(), traceStore?.flush()]).then(() => process.exit(0), (error: unknown) => {
@@ -502,6 +569,9 @@ server.on("error", (error) => {
 server.listen(config.port, config.host, () => {
   syncHeartbeat(agent.arousal);
   applyMode(config.mode);
+  void mcp.connectMissing();
+  // 起動順や再起動で届かなかったサーバーへ、届くまでつなぎ直す。
+  setInterval(() => void mcp.connectMissing(), 60 * 1000).unref();
   logger.log("listening", {
     mode: config.mode,
     url: `http://${config.host}:${config.port}/`,

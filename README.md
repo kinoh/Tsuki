@@ -4,6 +4,7 @@
 
 - **Conversation**: Chat and spontaneous speech guided by beliefs, desires, and low or high arousal
 - **Web Research**: Read public web pages during conversations
+- **MCP servers**: Read the resources you choose, and react when they change
 - **Memory**: Keep recent beliefs in working memory and recall older ones by searching for them
 - **Images**: Look at images shown in the conversation
 - **Notifications**: Notify the Android app of speech while no screen is watching
@@ -38,9 +39,14 @@ High arousal delivers a heartbeat to the response model every `heartbeatInterval
 
 Choose **返答を試す** on a reply in the chat, or open `/playground` to pick a past reply. The original generation must still be available. You can also open completed generations under **内部**. Edit the structured fields on the left and review the instructions and serialized input in the center. Choose an available model from GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra and GPT-6 Luna and set the reasoning effort below, review **差分**, then choose **生成する**. Each run makes a billable model request and shows the result on the right. The chosen action is displayed without executing it or updating the conversation. Closing or reloading the page discards the trials.
 
+### Connect an MCP server
+
+Open **MCP サーバー** on the settings page (`/`), enter a name and a Streamable HTTP URL, then choose **接続**. For each resource, choose whether Tsuki can read it (**ツキに見せる**) and how often to check it for changes (**変化を知らせる**). Each detected change makes billable model requests. Changes are not checked while **自発行動** is off.
+
 ### Architecture
 
 - **Backend** (`src/`): TypeScript agent runtime and HTTP/WebSocket server
+- **Grafana MCP server** (`grafana-mcp/`): Rust service that reads Grafana dashboards and alerts
 - **GUI Client** (`public/gui/`, `gui/`): Browser UI, Tauri desktop and Android apps
 - **Deployment**: Docker Compose behind conoha-admin authentication
 
