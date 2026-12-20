@@ -53,8 +53,6 @@ Open **MCP サーバー** on the settings page (`/`), enter a name and a Streama
 ### Documentation
 
 - **[AGENTS.md](AGENTS.md)**: Development guidelines
-- **[docs/README.md](docs/README.md)**: Documentation strategy and historical design documents
-- **[Runtime memory, storage and I/O](docs/core/spec/realtime-runtime.md)**: Working memory, recall, persistence layout, images and notifications
+- **[docs/](docs/)** records past decisions, experiments and migrations.
 - **[api-specs/](api-specs/)**: AsyncAPI and OpenAPI contracts with the JSON Schemas the server validates against
 - **[gui/README.md](gui/README.md)**: Desktop and Android setup
-- **[Production runbook](docs/infra/runbook/production-runbook.md)**: Production setup and deployment

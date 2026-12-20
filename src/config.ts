@@ -97,7 +97,7 @@ export function saveSettings(path: string, changed: Partial<Pick<Config, "mode" 
   writeJsonFile(path, { ...JSON.parse(readFileSync(path, "utf8")), ...changed });
 }
 
-/** 後から加えた設定項目と、その値。根拠は docs/core/spec/realtime-runtime.md */
+/** 後から加えた設定項目と、その値。 */
 export const ADDED_SETTINGS = {
   heartbeatIntervalSeconds: 60,
   workingMemoryChars: 24000,
