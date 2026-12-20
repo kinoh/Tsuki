@@ -10,6 +10,9 @@ tasks:
     set: [pipefail]
     requires:
       vars: [DOCKER_HOST, OPENAI_API_KEY, GRAFANA_HOST, GRAFANA_READ_TOKEN]
+    preconditions:
+      - sh: case "$GRAFANA_HOST" in https://*) ;; *) exit 1 ;; esac
+        msg: "GRAFANA_HOST must start with https://"
     cmds:
       # 本番サーバーではビルドしない。手元（CI）の Docker にある完成したイメージを送る
       - env -u DOCKER_HOST docker save tsuki grafana-mcp | gzip -1 | docker load
