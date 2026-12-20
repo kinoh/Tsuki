@@ -31,7 +31,7 @@ test("実行リクエストは行動と覚醒制御のツールを渡し、分�
   });
   const call = await models().act(context(), new AbortController().signal);
   assert.deepEqual(call, { name: "emit_message", arguments: { text: "紅茶" } });
-  assert.deepEqual(request!.tools.map((tool: { name: string }) => tool.name), ["emit_message", "browse_page", "recall", "wait_for_input", "end_activity"]);
+  assert.deepEqual(request!.tools.map((tool: { name: string }) => tool.name), ["emit_message", "browse_page", "recall", "reflect", "wait_for_input", "end_activity"]);
   assert.equal(request!.tool_choice, "required");
   assert.equal(request!.parallel_tool_calls, false);
   assert.equal(request!.store, false);
@@ -42,7 +42,7 @@ test("実行リクエストは行動と覚醒制御のツールを渡し、分�
   assert.equal(input.history, undefined);
   assert.equal(input.observation, undefined);
   assert.equal(input.trigger, undefined);
-  assert.deepEqual(input.beliefs, [context().beliefs[0].text]);
+  assert.deepEqual(input.beliefs, [{ ref: "b1", text: context().beliefs[0].text }]);
 });
 
 test("decisionModel は更新済み B を受け、新しい B を観点ごとに独立に問う", async (t) => {

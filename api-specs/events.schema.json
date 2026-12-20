@@ -103,7 +103,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/Id" },
         "text": { "type": "string", "minLength": 1 },
-        "source": { "enum": ["initial", "action", "user", "external"] },
+        "source": { "enum": ["initial", "action", "user", "external", "reflection"] },
         "recordedAt": { "type": "string", "minLength": 1 },
         "keys": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "metadata": {
@@ -138,7 +138,7 @@
       }
     },
     "ToolName": { "oneOf": [
-      { "enum": ["emit_message", "browse_page", "recall", "read_resource", "wait_for_input", "end_activity"] },
+      { "enum": ["emit_message", "browse_page", "recall", "reflect", "read_resource", "wait_for_input", "end_activity"] },
       { "$ref": "#/$defs/McpToolName" }
     ] },
     "McpToolName": { "description": "MCP サーバーのツール。<サーバー名>__<ツール名>", "type": "string", "pattern": "^[a-z0-9-]+__[A-Za-z0-9_-]+$" },
@@ -160,6 +160,23 @@
           "properties": {
             "name": { "const": "browse_page" },
             "arguments": { "type": "object", "required": ["url"], "additionalProperties": false, "properties": { "url": { "type": "string", "pattern": "^https://" } } }
+          }
+        },
+        {
+          "type": "object", "required": ["name", "arguments"], "additionalProperties": false,
+          "properties": {
+            "name": { "const": "reflect" },
+            "arguments": {
+              "type": "object", "required": ["beliefs", "archive"], "additionalProperties": false,
+              "properties": {
+                "beliefs": { "type": "array", "items": { "type": "string", "pattern": "\\S" } },
+                "archive": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^b[1-9][0-9]*$" } }
+              },
+              "anyOf": [
+                { "properties": { "beliefs": { "type": "array", "minItems": 1 } } },
+                { "properties": { "archive": { "type": "array", "minItems": 1 } } }
+              ]
+            }
           }
         },
         {

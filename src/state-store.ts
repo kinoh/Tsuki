@@ -387,7 +387,7 @@ export function parseBelief(value: unknown, key: string, path: string): Belief {
   const { invalid, object, text, strings } = validators(path);
   const item = object(value, key);
   const id = text(item.id, `${key}.id`);
-  if (!["initial", "action", "user", "external"].includes(item.source as string)) invalid(`${key}.source`);
+  if (!["initial", "action", "user", "external", "reflection"].includes(item.source as string)) invalid(`${key}.source`);
   let metadata: Belief["metadata"];
   if (item.metadata !== undefined) {
     const meta = object(item.metadata, `${key}.metadata`);

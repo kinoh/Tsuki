@@ -71,6 +71,8 @@ function appraisalOptions(conditions: SatisfactionCondition[] = []): EffectOptio
 
 const EXECUTION_INSTRUCTIONS = `あなたは会話エージェントの行動実行担当です。人格、作業記憶 B、願望 D、届いた入力と直前のツール結果をもとに次の一手を選びます。
 emit_message で発話を届け、browse_page で相手から受け取った公開資料やそのリンクを読み、recall で過去の B を思い出せます。結果を受けて次の一手を選べます。
+作業の成果や、会話と思い出から得た理解・気づきは、必要に応じて発話前に reflect で簡潔に残します。推測は事実と区別し、未解決の依頼や必要な出典は残します。特に末尾の新しい B のうち、まとめ終えた長い資料や経過は今回の beliefs の ref で退避します。
+reflect は相手に届きません。同じ内容を再び蒸留せず、更新後の B から次の行動を選び、伝えることがあれば発話します。
 フィードバックを待つときは wait_for_input。heartbeat では経過時間と観測から、まだ用事があるか見直します。用件が済んだら end_activity で低覚醒へ戻れます。待機と終了に発話は不要です。
 別の操作が進行中に呼ばれたとき、wait_for_input はその操作を継続し、新しい行動または end_activity はその操作を中断します。`;
 
@@ -306,6 +308,7 @@ export class OpenAIModels implements Models {
     const { resources, tools } = this.offer();
     const input = {
       ...stateForModel(ctx), ...personaForPrompt(this.persona),
+      beliefs: ctx.beliefs.map((b, i) => ({ ref: `b${i + 1}`, text: b.text })),
       input: inputForModel(ctx.trigger), messages: ctx.messages.map((m) => ({ text: m.text, imageCount: m.images?.length ?? 0 })),
       feedback: ctx.feedback && ctx.feedback.type !== "user_message" ? feedbackForResponse(ctx.feedback) : null,
       ...(resources.length ? { resources } : {}),
@@ -371,6 +374,7 @@ function feedbackForResponse(feedback: Exclude<ExecutionContext["feedback"], nul
     case "page_read": return { type: feedback.type, page: feedback.page };
     case "resource_read":
     case "resource_changed": return { type: feedback.type, resource: feedback.reading };
+    case "reflected": return { type: feedback.type };
     case "recalled": return { type: feedback.type, query: feedback.recall.query, total: feedback.recall.total };
     case "execution_ended": return { type: feedback.type, status: feedback.status, tool: feedback.call?.name, error: feedback.error };
   }

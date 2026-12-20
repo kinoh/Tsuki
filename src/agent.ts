@@ -8,7 +8,7 @@ import { isMcpCall, parseToolCall, type McpCall, type ToolName, type ToolCall } 
 export type Belief = {
   id: string;
   text: string;
-  source: "initial" | "action" | "user" | "external";
+  source: "initial" | "action" | "user" | "external" | "reflection";
   /** 分析用。LLM には渡さない */
   metadata?: { executionId?: string; activationId?: string };
   recordedAt?: string;
@@ -47,6 +47,7 @@ export type Observation =
       output: string;
     }
   | { type: "page_read"; executionId: string; page: BrowserReading }
+  | { type: "reflected"; executionId: string }
   | { type: "recalled"; executionId: string; recall: RecallResult }
   | { type: "resource_read"; executionId: string; reading: McpReading }
   /** 行動の結果ではなく、外から届いたリソースの変化。reading は変わった部分 */
@@ -215,7 +216,7 @@ export type ToolTrace = TraceBase & ModelIO & {
   evaluationId: string;
   generationId: string;
   executionId: string;
-  result: { output: string } | BrowserReading | McpReading | (RecallResult & { beliefs: { id: string; text: string }[] }) | null;
+  result: { output: string } | { beliefIds: string[]; archivedIds: string[] } | BrowserReading | McpReading | (RecallResult & { beliefs: { id: string; text: string }[] }) | null;
 };
 export type InternalTrace = EvaluationTrace | GenerationTrace | ToolTrace;
 /** 本文は詳細取得で返す。更新は同じ ID の行へ反映する */
@@ -667,7 +668,7 @@ export class Agent {
     };
 
     // 願望の更新は観測順。失敗や応答時間でユーザー入力の配送を止めない。
-    const appraisal = observation && this.desires.length ? this.appraising.then(async () => {
+    const appraisal = observation && task.observedBeliefs.length && this.desires.length ? this.appraising.then(async () => {
       try {
         const ctx = { ...context, desires: this.desireLevels(this.clock.now()) };
         const results = await this.models.appraise(ctx, capture("appraisal"));
@@ -875,10 +876,10 @@ export class Agent {
     const running: Running = { entry, abort: new AbortController(), done: Promise.resolve() };
     this.current = running;
     this.checkpoint();
-    running.done = this.execute(running, generation);
+    running.done = this.execute(running, generation, ctx.beliefs);
   }
 
-  private async execute(running: Running, generation: GenerationTrace): Promise<void> {
+  private async execute(running: Running, generation: GenerationTrace, shown: Belief[]): Promise<void> {
     const { entry, abort } = running;
     const call = entry.call!;
     const evaluationId = generation.evaluationId;
@@ -887,6 +888,7 @@ export class Agent {
     let failure: string | null = null;
     let page: BrowserReading | null = null;
     let resource: McpReading | null = null;
+    let reflected: { beliefs: Belief[]; archivedIds: string[] } | null = null;
     let recalled: { result: RecallResult; beliefs: Belief[] } | null = null;
     const tool: ToolTrace = {
       id: entry.id, kind: "tool", evaluationId, generationId: generation.id, executionId: entry.id,
@@ -909,6 +911,8 @@ export class Agent {
         const reading = await this.readMcp(call, signal);
         signal.throwIfAborted();
         resource = reading;
+      } else if (call.name === "reflect") {
+        reflected = this.reflect(call.arguments, shown, entry);
       } else if (call.name === "recall") {
         recalled = this.recall(call.arguments.query);
       } else if (call.name === "emit_message") {
@@ -939,6 +943,7 @@ export class Agent {
     tool.latencyMs = elapsed();
     tool.result = entry.call?.name === "browse_page" ? page
       : entry.call && isMcpCall(entry.call) ? resource
+      : entry.call?.name === "reflect" ? (reflected ? { beliefIds: reflected.beliefs.map((b) => b.id), archivedIds: reflected.archivedIds } : null)
       : entry.call?.name === "recall" ? (recalled ? { ...recalled.result, beliefs: recalled.beliefs.map((b) => ({ id: b.id, text: b.text })) } : null)
       : { output: entry.output };
     tool.response = tool.result;
@@ -964,6 +969,8 @@ export class Agent {
       this.observe({ type: "page_read", ...identity, page }, { type: "belief_update" });
     } else if (resource && entry.status === "completed") {
       this.observe({ type: "resource_read", ...identity, reading: resource }, { type: "belief_update" });
+    } else if (reflected && entry.status === "completed") {
+      this.observe({ type: "reflected", ...identity }, { type: "belief_update" }, reflected.beliefs);
     } else if (recalled && entry.status === "completed") {
       this.observe({ type: "recalled", ...identity, recall: recalled.result }, { type: "belief_update" }, undefined, recalled.beliefs);
     } else {
@@ -976,6 +983,28 @@ export class Agent {
    * 長期記憶から、本文か keys に語句を含む B を新しい順に探し、上限まで作業記憶へ戻す。
    * 語句は大文字・小文字と全角・半角を区別せず、文字列として照合する。
    */
+  private reflect(args: Extract<ToolCall, { name: "reflect" }>["arguments"], shown: Belief[], entry: ExecutionEntry) {
+    // ref は生成時の並びにだけ有効。全件を確認してから作業記憶を変更する。
+    const protectedIds = this.protectedBeliefIds();
+    const current = new Map(this.beliefs.map((b) => [b.id, b]));
+    const archived = args.archive.map((ref) => {
+      const original = shown[Number(ref.slice(1)) - 1];
+      const belief = original && current.get(original.id);
+      if (!belief || belief.text !== original.text) throw new Error(`reflect: unknown or stale ref ${ref}`);
+      if (protectedIds.has(belief.id)) throw new Error(`reflect: protected ref ${ref}`);
+      return belief;
+    });
+    const ids = new Set(archived.map((b) => b.id));
+    this.beliefs = this.beliefs.filter((b) => !ids.has(b.id));
+    for (const b of archived) this.archive.set(b.id, b);
+    this.store?.archiveBeliefs(archived);
+    const beliefs = args.beliefs.map((text) => this.addBelief(text, "reflection",
+      { executionId: entry.id, activationId: entry.activationId }));
+    const archivedIds = [...ids];
+    this.log("reflected", { executionId: entry.id, archivedIds, beliefIds: beliefs.map((b) => b.id) });
+    return { beliefs, archivedIds };
+  }
+
   private recall(query: string): { result: RecallResult; beliefs: Belief[] } {
     const needle = normalizeForSearch(query);
     const matches = [...this.archive.values()].reverse().filter((b) =>
@@ -1031,16 +1060,21 @@ export class Agent {
     this.emitSnapshot();
   }
 
-  /**
-   * 作業記憶を予算の中に収める。判断を待つ観測と配信中の発話の B は残し、
-   * それ以外を古い順に長期記憶へ移す。
-   */
-  private enforceWorkingMemory(): void {
+  private protectedBeliefIds(): Set<string> {
     const protectedIds = new Set<string>();
     for (const task of [...this.queue, ...(this.evaluating ? [this.evaluating] : [])]) {
       for (const belief of task.observedBeliefs) protectedIds.add(belief.id);
     }
     if (this.current?.deliveryBelief) protectedIds.add(this.current.deliveryBelief.id);
+    return protectedIds;
+  }
+
+  /**
+   * 作業記憶を予算の中に収める。判断を待つ観測と配信中の発話の B は残し、
+   * それ以外を古い順に長期記憶へ移す。
+   */
+  private enforceWorkingMemory(): void {
+    const protectedIds = this.protectedBeliefIds();
     let used = beliefChars(this.beliefs);
     const archived: Belief[] = [];
     for (let i = 0; used > this.workingMemoryChars && i < this.beliefs.length;) {
@@ -1105,6 +1139,7 @@ export class Agent {
         : trace.context.observation?.type === "page_read" ? trace.context.observation.page.url
         : trace.context.observation?.type === "resource_read" ? trace.context.observation.reading.name
         : trace.context.observation?.type === "resource_changed" ? `変化: ${trace.context.observation.reading.name}`
+        : trace.context.observation?.type === "reflected" ? "考えをまとめる"
         : trace.context.observation?.type === "recalled" ? `思い出す: ${trace.context.observation.recall.query}`
         : trace.context.observation?.type === "execution_ended" ? "実行の終了" : "時間経過"
       : trace.kind === "generation" ? trace.context.trigger.type : (trace.request as ToolCall).name;

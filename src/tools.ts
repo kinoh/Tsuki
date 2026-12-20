@@ -2,7 +2,7 @@ import { pageUrl } from "./browser.ts";
 import type { FunctionTool } from "openai/resources/responses/responses";
 
 /** いつでも使えるツール。read_resource は読めるリソースがあるときだけ加える */
-export const TOOL_NAMES = ["emit_message", "browse_page", "recall", "wait_for_input", "end_activity"] as const;
+export const TOOL_NAMES = ["emit_message", "browse_page", "recall", "reflect", "wait_for_input", "end_activity"] as const;
 type BuiltInTool = (typeof TOOL_NAMES)[number] | "read_resource";
 /** MCP サーバーのツールは `<サーバー名>__<ツール名>` で呼ぶ */
 export type McpToolName = `${string}__${string}`;
@@ -14,6 +14,7 @@ export type McpCall =
 export type ToolCall =
   | { name: "emit_message"; arguments: { text: string } }
   | { name: "browse_page"; arguments: { url: string } }
+  | { name: "reflect"; arguments: { beliefs: string[]; archive: string[] } }
   | { name: "recall"; arguments: { query: string } }
   | { name: "wait_for_input" | "end_activity"; arguments: Record<string, never> }
   | McpCall;
@@ -39,6 +40,17 @@ const definitions: Record<BuiltInTool, FunctionTool> = {
     type: "function", name: "read_resource", description: "resources にあるリソースの今の内容を読む。", strict: true,
     parameters: { type: "object", properties: { uri: { type: "string", minLength: 1 } }, required: ["uri"], additionalProperties: false },
   },
+  reflect: {
+    type: "function", name: "reflect", strict: true,
+    description: "理解・気づきを短い B として beliefs に記録し、役目を終えた B の ref を archive で長期記憶へ移す。片方は空でもよい。",
+    parameters: {
+      type: "object", additionalProperties: false, required: ["beliefs", "archive"],
+      properties: {
+        beliefs: { type: "array", items: { type: "string", minLength: 1 } },
+        archive: { type: "array", items: { type: "string", pattern: "^b[1-9][0-9]*$" } },
+      },
+    },
+  },
   recall: {
     type: "function", name: "recall", strict: true,
     description: "作業記憶に無い過去の B を思い出す。本文か keys に query を含む B を新しい順に作業記憶へ戻す。query は文字列としてそのまま照合するので、正規表現や複数語の組み合わせは使わず、含まれていそうな短い語句を1つ渡す。見つからなければ別の語で試す。",
@@ -62,6 +74,13 @@ export function parseToolCall(name: string, value: unknown): ToolCall {
   }
   if (name === "browse_page" && Object.keys(args).length === 1 && nonempty(args.url)) {
     return { name, arguments: { url: pageUrl(args.url).href } };
+  }
+  if (name === "reflect" && Object.keys(args).length === 2) {
+    const { beliefs, archive } = args;
+    if (!Array.isArray(beliefs) || !beliefs.every(nonempty) || !Array.isArray(archive)
+      || !archive.every((ref) => nonempty(ref) && /^b[1-9][0-9]*$/.test(ref))
+      || new Set(archive).size !== archive.length || !(beliefs.length || archive.length)) return fail();
+    return { name, arguments: { beliefs: beliefs.map((text) => text.trim()), archive } };
   }
   if (name === "recall" && Object.keys(args).length === 1 && nonempty(args.query)) {
     return { name, arguments: { query: args.query.trim() } };

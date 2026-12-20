@@ -577,3 +577,55 @@ test("v5 の保存状態は発話本文と ID を保って一度だけ高覚醒�
   assert.deepEqual([step.id, step.output], [entry.id, entry.output]);
   assert.deepEqual(f.store.load()!.state, state);
 });
+
+test("reflect の気づきを評価し、返答に使い、再起動後も元の B を思い出せる", async (t) => {
+  const f = fixture(t);
+  const insight = "お茶を飲むとほっとするのかもしれない";
+  const agent = f.create({ models: { ...f.models, act: async (ctx) => {
+    if (ctx.trigger.type === "user_message") return { name: "reflect", arguments: { beliefs: [insight], archive: ["b1"] } };
+    if (ctx.feedback?.type === "reflected") {
+      const thought = ctx.beliefs.find((b) => b.source === "reflection");
+      if (thought && !ctx.beliefs.some((b) => b.id === "memory")) return { name: "emit_message", arguments: { text: thought.text } };
+    }
+    return endActivity;
+  } } });
+  agent.userMessage("今日もお茶で一息ついた");
+  await agent.idle();
+  const appraisal = f.evaluations.filter((ctx) => ctx.observation?.type === "reflected");
+  assert.deepEqual(appraisal.map((ctx) => ctx.observedBeliefs.map((b) => b.text)), [[insight]]);
+  assert.ok(agent.snapshot().history.some((e) => e.type === "execution" && e.output === insight));
+  await f.store.flush();
+  const { state, archive } = f.store.load()!;
+  assert.ok(state.beliefs.some((b) => b.source === "reflection" && b.text === insight));
+  const restored = f.create({ restoredState: state, archivedBeliefs: archive, store: undefined,
+    models: { ...f.models, act: async (ctx) => ctx.feedback?.type === "recalled" ? endActivity
+      : { name: "recall", arguments: { query: "お茶" } } } });
+  restored.userMessage("前のこと覚えてる？");
+  await restored.idle();
+  assert.ok(restored.snapshot().beliefs.some((b) => b.id === "memory"));
+});
+
+test("reflect に存在しない参照が混じったら一部だけを退避したり気づきを追加したりしない", async (t) => {
+  const f = fixture(t);
+  const agent = f.create({ models: { ...f.models, act: async (ctx) => ctx.trigger.type === "user_message"
+    ? { name: "reflect", arguments: { beliefs: ["不成立"], archive: ["b1", "b999"] } } : endActivity } });
+  agent.userMessage("考えて");
+  await agent.idle();
+  const { beliefs, history } = agent.snapshot();
+  assert.ok(history.some((e) => e.type === "execution" && e.call?.name === "reflect" && e.status === "failed"));
+  assert.ok(beliefs.some((b) => b.id === "memory"));
+  assert.ok(!beliefs.some((b) => b.source === "reflection"));
+});
+
+test("退避だけの reflect は D を再評価せず発話なしで活動を終えられる", async (t) => {
+  const f = fixture(t);
+  const agent = f.create({ models: { ...f.models, act: async (ctx) => ctx.trigger.type === "user_message"
+    ? { name: "reflect", arguments: { beliefs: [], archive: ["b1"] } } : endActivity } });
+  agent.userMessage("整理して");
+  await agent.idle();
+  const snapshot = agent.snapshot();
+  assert.equal(snapshot.memory.archivedBeliefs, 1);
+  assert.equal(snapshot.arousal, "low");
+  assert.deepEqual(snapshot.history.flatMap((e) => e.type === "execution" ? [e.call?.name] : []), ["reflect", "end_activity"]);
+  assert.equal(f.evaluations.filter((ctx) => ctx.observation?.type === "reflected").length, 0);
+});
