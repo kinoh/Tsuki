@@ -313,7 +313,7 @@ function resultCard(title, call, edit) {
   heading.append(el("h3", "", title), el("span", "badge", call.name));
   const args = call.arguments;
   const text = call.name === "wait_for_input" ? "入力を待つ" : call.name === "end_activity" ? "活動を終える"
-    : call.name === "browse_page" ? `ページを読む　${args.url}` : call.name === "recall" ? `思い出す　${args.query}` : args.text;
+    : call.name === "browse_page" ? `ページを読む　${args.url}` : call.name === "recall" ? `思い出す　${args.query}` : args.uri ? `${call.name}　${JSON.stringify(args)}` : args.text;
   card.append(heading, el("div", "meta", `${edit.model} · 推論 ${edit.reasoningEffort ?? "未指定"}`), el("p", "answer", text));
   if (edit !== original) {
     const diff = changes(original, edit);

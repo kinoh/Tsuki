@@ -1,5 +1,8 @@
 // 子プロセスの通信を全て止め、実際の SDK へ評価と生成の応答だけを返す。
+const networkFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
+  // テストが手元で動かす MCP サーバーとは、実際に通信する。
+  if (new URL(url).hostname === "127.0.0.1") return networkFetch(url, init);
   // 通知の送信先。アクセストークンの発行と送信だけを受け、端末の登録が切れた体の宛先は 404 を返す。
   if (String(url) === "https://oauth2.example.test/token") {
     if (!String(init.body).includes("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer")) return new Response("bad grant", { status: 400 });
@@ -27,6 +30,11 @@ globalThis.fetch = async (url, init) => {
     if (input.messages.some((m) => m.text.includes("FAIL_GENERATION"))) return new Response("生成失敗の本文", { status: 502 });
     const name = input.input.type === "heartbeat" ? "end_activity"
       : input.messages.some((m) => m.text.includes("GENERATE_REPLY")) ? "emit_message" : "wait_for_input";
+    // 「MCP <ツール名> <引数の JSON>」という発言には、そのとおりにツールを呼ぶ。
+    const mcp = input.messages.map((m) => m.text.match(/^MCP (\S+) (.*)$/)).find(Boolean);
+    if (mcp) {
+      return Response.json({ status: "completed", usage: { total_tokens: 24 }, output: [{ type: "function_call", call_id: "provider-call", name: mcp[1], arguments: mcp[2] }] });
+    }
     return Response.json({ status: "completed", usage: { total_tokens: 24 }, extra: "生成応答の末尾", output: [
       { type: "function_call", call_id: "provider-call", name, arguments: JSON.stringify(name === "emit_message" ? { text: "こんにちは" } : {}) },
     ] });
@@ -36,7 +44,8 @@ globalThis.fetch = async (url, init) => {
   if (beliefs.some((text) => text.includes("FAIL_EVALUATION"))) {
     return Response.json({ error: { message: "評価失敗", type: "test_error" }, extra: "エラー本文の末尾" }, { status: 400 });
   }
-  const shouldAct = beliefs.some((text) => text.startsWith("ユーザーは") && (text.includes("GENERATE_REPLY") || text.includes("FAIL_GENERATION")));
+  const shouldAct = beliefs.some((text) => text.startsWith("ユーザーは") && (text.includes("GENERATE_REPLY") || text.includes("FAIL_GENERATION") || text.includes("「MCP ")))
+    || beliefs.some((text) => text.includes("の新しく変わった部分") && text.includes("発火中"));
   const effect = shouldAct ? "induced" : beliefs.some((text) => text.startsWith("自分は") || text.includes("失敗した")) ? "satisfied" : "none";
   return Response.json({
     model: "test", extra: "応答の末尾", usage: { total_tokens: 42 },

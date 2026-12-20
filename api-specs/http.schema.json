@@ -30,6 +30,50 @@
         "reasoningEffort": { "description": "null は推論設定を送信しない", "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max", null] }
       }
     },
+    "McpResourceSetting": {
+      "type": "object", "required": ["uri", "name", "visible", "eventIntervalSeconds"], "additionalProperties": false,
+      "properties": {
+        "uri": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "visible": { "description": "ツキが会話の中で読めるか", "type": "boolean" },
+        "eventIntervalSeconds": { "description": "変化を確かめる間隔。null はイベントにしない", "type": ["integer", "null"], "minimum": 60, "maximum": 604800 }
+      }
+    },
+    "McpServerSettings": {
+      "description": "PUT /mcp/servers の本文と、設定ファイルの mcpServers。resources には選んだものだけを入れる。",
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["id", "url", "resources"], "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9-]{1,20}$" },
+          "url": { "type": "string", "minLength": 1 },
+          "resources": { "type": "array", "items": { "$ref": "#/$defs/McpResourceSetting" } }
+        }
+      }
+    },
+    "McpServers": {
+      "description": "サーバーの今の一覧に、選んだ設定を重ねたもの。",
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["id", "url", "error", "resources"], "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "url": { "type": "string" },
+          "error": { "description": "一覧を取れなかった理由", "type": ["string", "null"] },
+          "resources": {
+            "type": "array",
+            "items": {
+              "type": "object", "required": ["uri", "name", "visible", "eventIntervalSeconds", "available"], "additionalProperties": false,
+              "properties": {
+                "uri": { "type": "string" }, "name": { "type": "string" }, "visible": { "type": "boolean" },
+                "eventIntervalSeconds": { "type": ["integer", "null"] },
+                "available": { "description": "false は、選んであるがサーバーの一覧に無いもの", "type": "boolean" }
+              }
+            }
+          }
+        }
+      }
+    },
     "Error": {
       "type": "object", "required": ["error"], "additionalProperties": false,
       "properties": { "error": { "type": "string", "minLength": 1 } }

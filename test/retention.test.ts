@@ -62,7 +62,7 @@ test("メモリに置くトレースは上限までで、確定した古いも�
     act: async () => ({ name: "end_activity", arguments: {} }),
   };
   const agent = new Agent({
-    clock: new Clock(Date.now), models, browse: async () => { throw new Error("unexpected"); }, logger: { log() {} },
+    clock: new Clock(Date.now), models, browse: async () => { throw new Error("unexpected"); }, readMcp: async () => { throw new Error("unexpected MCP read"); }, logger: { log() {} },
     initialBeliefs: [], initialDesires: [{ text: "会話", baseline: 0.1, returnSeconds: 60, tickThreshold: 0.9, satisfyAmount: 0.1, induceAmount: 0.1 }],
     outputCharsPerSecond: 1000,
     workingMemoryChars: 10000, recallLimits: { maxBeliefs: 1, maxChars: 100 }, traceLimit: 3,

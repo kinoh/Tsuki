@@ -17,7 +17,7 @@ function context(): ExecutionContext {
     trigger: { type: "user_message", text: "ANALYTICS_TRIGGER_ONLY" }, messages: [], feedback: null,
   };
 }
-const models = () => new OpenAIModels({ apiKey: "test-only", decisionModel: "stub", response: { model: "stub" },
+const models = () => new OpenAIModels({ offer: () => ({ resources: [], tools: [] }), apiKey: "test-only", decisionModel: "stub", response: { model: "stub" },
   persona: { personality: "短く話す", subject: "つき", counterpart: "相手" }, logger: { log() {} },
   loadImage: (id) => ({ mimeType: "image/png", data: Buffer.from(`IMAGE_BYTES_${id}`) }) });
 const toolOutput = (name: string, args: unknown) => ({ type: "function_call", call_id: "ANALYTICS_PROVIDER_CALL", name, arguments: JSON.stringify(args) });

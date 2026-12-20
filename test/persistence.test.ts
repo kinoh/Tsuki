@@ -46,6 +46,7 @@ function fixture(t: TestContext, options: { throttleMs?: number; expectSaveFailu
   const create = (overrides: Partial<AgentOptions> = {}) => {
     const agent = new Agent({
       browse: async () => { throw new Error("unexpected browser action"); },
+      readMcp: async () => { throw new Error("unexpected MCP read"); },
       clock: new Clock(() => now, false), models, logger,
       initialBeliefs: [{ id: "memory", text: "お茶が好き", recordedAt: "2026-02-09", keys: ["お茶"] }],
       initialDesires: [{

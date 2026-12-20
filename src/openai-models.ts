@@ -4,6 +4,7 @@ import type { Preview } from "./contract.ts";
 import type { DecisionCreateParams } from "openai/resources/decisions";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Persona } from "./data.ts";
+import type { McpOffer } from "./mcp.ts";
 import { stateForModel, inputForModel } from "./model-state.ts";
 import { parseToolCall, TOOL_NAMES, toolDefinitions, type ToolCall } from "./tools.ts";
 import type {
@@ -45,6 +46,7 @@ const DECISION_INSTRUCTIONS = `あなたは、対話エージェントの応答�
 - 話しかける: 話しかける相手がいる
 - 資料を読む: 相手から受け取った資料やそのリンクがある
 - 過去の B を思い出す: 作業記憶に無い過去の B が関わりそうである`;
+const DECISION_RESOURCES = "- リソースの今の内容を読む: resources に関わりそうなものがある";
 
 const RESPOND_CHOICES = (respond: string, skip: string) => [
   { value: "respond", description: respond },
@@ -71,6 +73,8 @@ const EXECUTION_INSTRUCTIONS = `あなたは会話エージェントの行動実
 emit_message で発話を届け、browse_page で相手から受け取った公開資料やそのリンクを読み、recall で過去の B を思い出せます。結果を受けて次の一手を選べます。
 フィードバックを待つときは wait_for_input。heartbeat では経過時間と観測から、まだ用事があるか見直します。用件が済んだら end_activity で低覚醒へ戻れます。待機と終了に発話は不要です。
 別の操作が進行中に呼ばれたとき、wait_for_input はその操作を継続し、新しい行動または end_activity はその操作を中断します。`;
+
+const EXECUTION_RESOURCES = "resources は今の内容を読めるリソースです。リソースの内容は read_resource や、その URI を受け取るツールで読めます。";
 
 const PERCEPTION_INSTRUCTIONS = `あなたは対話エージェントの知覚です。ユーザーが会話の中で見せた画像を、後から文章だけで思い出せるように記述します。
 画像ごとに、写っているもの・文字・場面・雰囲気を、推測と見て分かることを区別して日本語で簡潔に書きます。
@@ -100,6 +104,7 @@ export class OpenAIModels implements Models {
   private readonly logger: Logger;
   private readonly persona: Persona;
   private readonly loadImage: (id: string) => StoredImage;
+  private readonly offer: () => McpOffer;
 
   constructor(options: {
     apiKey: string;
@@ -108,6 +113,8 @@ export class OpenAIModels implements Models {
     logger: Logger;
     persona: Persona;
     loadImage: (id: string) => StoredImage;
+    /** 今モデルに読ませてよい MCP のリソースとツール */
+    offer: () => McpOffer;
   }) {
     this.client = new OpenAI({
       apiKey: options.apiKey, maxRetries: 0,
@@ -132,6 +139,7 @@ export class OpenAIModels implements Models {
     this.logger = options.logger;
     this.persona = options.persona;
     this.loadImage = options.loadImage;
+    this.offer = options.offer;
   }
 
   async availableModels(signal: AbortSignal): Promise<string[]> {
@@ -188,10 +196,11 @@ export class OpenAIModels implements Models {
 
   private async ask(stage: "appraisal" | "decision", ctx: EvaluationContext, instructions: string,
     questions: DecisionCreateParams.QuestionParamChoice[], capture?: (io: ModelIO) => void, signal?: AbortSignal) {
+    const resources = stage === "decision" ? this.offer().resources : [];
     const result = await this.capture.run(capture, () => this.client.decisions.create({
       model: this.decisionModel,
       input: [
-        { role: "developer", content: `${EVALUATION_INSTRUCTIONS}\n${instructions}\n\n評価対象の人格・方針:\n${personaInstructions(this.persona)}` },
+        { role: "developer", content: `${EVALUATION_INSTRUCTIONS}\n${instructions}${resources.length ? `\n${DECISION_RESOURCES}` : ""}\n\n評価対象の人格・方針:\n${personaInstructions(this.persona)}` },
         {
           role: "user",
           content: [
@@ -202,6 +211,7 @@ export class OpenAIModels implements Models {
                 ...personaForPrompt(this.persona),
                 input: inputForModel(ctx.input),
                 new_beliefs: ctx.observedBeliefs.map((b) => b.text),
+                ...(resources.length ? { resources } : {}),
               },
             },
             ...this.imageParts(ctx.observation?.type === "user_message" ? ctx.observation.images : undefined),
@@ -293,16 +303,18 @@ export class OpenAIModels implements Models {
   }
 
   async act(ctx: ExecutionContext, signal: AbortSignal, capture?: (io: ModelIO) => void): Promise<ToolCall> {
+    const { resources, tools } = this.offer();
     const input = {
       ...stateForModel(ctx), ...personaForPrompt(this.persona),
       input: inputForModel(ctx.trigger), messages: ctx.messages.map((m) => ({ text: m.text, imageCount: m.images?.length ?? 0 })),
       feedback: ctx.feedback && ctx.feedback.type !== "user_message" ? feedbackForResponse(ctx.feedback) : null,
+      ...(resources.length ? { resources } : {}),
     };
     return this.selectTool("execution", {
       model: this.response.model, ...reasoning(this.response),
-      instructions: `${EXECUTION_INSTRUCTIONS}\n\n${personaInstructions(this.persona)}`,
+      instructions: `${EXECUTION_INSTRUCTIONS}${resources.length ? `\n${EXECUTION_RESOURCES}` : ""}\n\n${personaInstructions(this.persona)}`,
       input: this.responseInput(input, ctx.messages.flatMap((m) => m.images ?? [])),
-      tools: toolDefinitions(TOOL_NAMES),
+      tools: [...toolDefinitions(resources.length ? [...TOOL_NAMES, "read_resource"] : TOOL_NAMES), ...tools],
     }, signal, capture);
   }
 
@@ -357,6 +369,8 @@ function feedbackForResponse(feedback: Exclude<ExecutionContext["feedback"], nul
   switch (feedback.type) {
     case "agent_utterance": return { type: feedback.type, status: feedback.status, output: feedback.output };
     case "page_read": return { type: feedback.type, page: feedback.page };
+    case "resource_read":
+    case "resource_changed": return { type: feedback.type, resource: feedback.reading };
     case "recalled": return { type: feedback.type, query: feedback.recall.query, total: feedback.recall.total };
     case "execution_ended": return { type: feedback.type, status: feedback.status, tool: feedback.call?.name, error: feedback.error };
   }
