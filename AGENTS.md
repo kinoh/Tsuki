@@ -7,7 +7,7 @@ Tsuki is a kawaii conversational agent. Prioritize playful chatter, presence, an
 - Node.js 24+, TypeScript, and a browser UI. Run `npm ci`, `npm run typecheck`, and focused stub tests with `node --test test/<name>.test.ts`.
 - `src/agent.ts` owns arousal, desire appraisal, and action execution. `src/server.ts` owns HTTP, the realtime WebSocket, and the timers controlled by `config.json`.
 - Run `task dev` locally. Configure private state and personality files via `seedDir` in ignored `config.json`. The public test seed is under `test/fixtures/seed/`. Production mounts its seed read-only and persists runtime state and logs under `dataDir`. conoha-admin authenticates production requests before proxying them to Tsuki.
-- Deploy production through CI/CD only. Propagate runtime secrets through Compose and the deploy workflow. Never inspect or hardcode the production Docker host.
+- Deploy production through CI/CD only. Propagate runtime secrets through Compose and the deploy workflow. Never expose the production host's address or other identifying details in code, documentation, logs, or any other public output. Investigating the production host directly is allowed.
 - Never incorporate private data into public code or documentation.
 
 ## Architecture Principles
