@@ -145,7 +145,11 @@ test("人格・B・D を使って応答し、発話の結果を同じ期間の�
     assert.ok(instructions.includes(f.personality));
     assert.equal(context.subject, f.identity.subject);
     assert.equal(context.counterpart, f.identity.counterpart);
-    assert.ok(context.beliefs.includes(f.state.beliefs[0].text));
+    // 評価入力は本文の配列、生成入力は手がかり ref 付きのオブジェクトの配列で B を渡す。
+    const beliefs: string[] = request.questions
+      ? context.beliefs
+      : context.beliefs.map((b: { ref: string; text: string }) => b.text);
+    assert.ok(beliefs.includes(f.state.beliefs[0].text));
     for (const metadata of ["memory-1", "plan-1", "plan-2", "desire-1", "desire-2", "provider-response-id", "provider-call-id", "recordedAt", "executionId", "history"]) {
       assert.ok(!JSON.stringify(request).includes(metadata), `metadata leaked: ${metadata}`);
     }

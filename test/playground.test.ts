@@ -35,15 +35,28 @@ test("生成記録からフォームで条件を変え、差分と試行結果�
   const original = JSON.parse(trace.request.input);
   const button = (name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
   const field = (path: string) => page.getByLabel(path, { exact: true });
+  const open = async (path: string) => {
+    const details = page.locator(`details[data-path="${path}"]`);
+    if (!await details.evaluate(node => (node as HTMLDetailsElement).open)) await details.locator("summary").first().click();
+  };
   assert.equal(await page.locator("#instructions").textContent(), trace.request.instructions);
   assert.equal(await page.locator("#input").textContent(), JSON.stringify(original, null, 2));
   assert.equal(await page.locator("#model").inputValue(), trace.request.model);
-  assert.equal(await field("beliefs[0]").inputValue(), original.beliefs[0]);
+  await open("beliefs[0]");
+  assert.equal(await field("beliefs[0].ref").inputValue(), original.beliefs[0].ref);
+  assert.equal(await field("beliefs[0].text").inputValue(), original.beliefs[0].text);
   assert.equal(sent.length, 0);
   const belief = '朝は "紅茶"\n夜はミルク';
   await button("beliefs に追加").click();
+  await page.locator("#apply").click();
   const index = original.beliefs.length;
-  await field(`beliefs[${index}]`).fill(belief);
+  await open(`beliefs[${index}]`);
+  for (const [key, value] of [["ref", "b-new"], ["text", belief]] as const) {
+    await button(`beliefs[${index}] に追加`).click();
+    await page.locator("#key").fill(key);
+    await page.locator("#apply").click();
+    await field(`beliefs[${index}].${key}`).fill(value);
+  }
   await button(`beliefs[${index}] を上へ`).click();
   await button(`beliefs[${index}] を削除`).click();
   await button(/^願望/).click();
@@ -73,7 +86,7 @@ test("生成記録からフォームで条件を変え、差分と試行結果�
   const results = page.locator("#trials article");
   assert.equal(await results.first().locator(".answer").innerText(), "こんにちは");
   const expected = structuredClone(original);
-  expected.beliefs[index - 1] = belief;
+  expected.beliefs[index - 1] = { ref: "b-new", text: belief };
   expected.desires[0].level = 0.75;
   expected.test_flag = true;
   expected.messages[0].text = "GENERATE_REPLY";
